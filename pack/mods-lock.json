@@ -1,17 +1,7 @@
 {
-  "generatedAt": "2026-12-03T10:53:30.206Z",
+  "generatedAt": "2026-12-03T11:48:33.533Z",
   "profiles": {
     "aeronautics-s1": [
-      {
-        "path": "mods/CreateDragonsPlus-1.11.9.jar",
-        "policy": "managed",
-        "size": 1085674,
-        "sha256": "37f05a6775bbe811fe8c2833fa6289a1c704d0b25bdd5f239d343a5c6f62ed8a",
-        "sha1": "67ffcb61207a7dbc6b1e70f0473ddbacb19d44eb",
-        "urls": [
-          "https://cdn.modrinth.com/data/dzb1a5WV/versions/b0u9vk8C/CreateDragonsPlus-1.11.9.jar"
-        ]
-      },
       {
         "path": "mods/ImmediatelyFast-NeoForge-1.6.15+1.21.1.jar",
         "policy": "managed",
@@ -83,36 +73,6 @@
         ]
       },
       {
-        "path": "mods/create-enchantment-industry-2.5.4b.jar",
-        "policy": "managed",
-        "size": 1607432,
-        "sha256": "0230b4dfa5af59bc91aef6a26f13165aeeec7026969ce39c823fc3d198e2241d",
-        "sha1": "48be078caf6be2b3e43787418625618dc39b7ae1",
-        "urls": [
-          "https://cdn.modrinth.com/data/JWGBpFUP/versions/L6VSDdC4/create-enchantment-industry-2.5.4b.jar"
-        ]
-      },
-      {
-        "path": "mods/create_aeronautics_transmission_linkage-0.2.9.jar",
-        "policy": "managed",
-        "size": 736565,
-        "sha256": "2b1015c61e66e6e9df0e74e819e2797882b9ca246afc431984858fce95752c41",
-        "sha1": "408317e1fe8b44512007df662a342888acf67871",
-        "urls": [
-          "https://cdn.modrinth.com/data/Y1dq5ioE/versions/WoUjC6d4/create_aeronautics_transmission_linkage-0.2.9.jar"
-        ]
-      },
-      {
-        "path": "mods/create_connected-1.3.4-mc1.21.1.jar",
-        "policy": "managed",
-        "size": 6806594,
-        "sha256": "3b270005503a0bad5912d20e58414e1e627cc394bb0bf34f9dd07c4bc2116ffe",
-        "sha1": "62d5040bc2411dda50b09187d721388255b285a1",
-        "urls": [
-          "https://cdn.modrinth.com/data/Vg5TIO6d/versions/nu0SRAzo/create_connected-1.3.4-mc1.21.1.jar"
-        ]
-      },
-      {
         "path": "mods/createaddition-1.7.2.jar",
         "policy": "managed",
         "size": 1772844,
@@ -120,26 +80,6 @@
         "sha1": "8e7158d3144b1ee97e58092fe006675b0e09f6d8",
         "urls": [
           "https://cdn.modrinth.com/data/kU1G12Nn/versions/hsjVajlP/createaddition-1.7.2.jar"
-        ]
-      },
-      {
-        "path": "mods/createdeco-2.1.3.jar",
-        "policy": "managed",
-        "size": 3328498,
-        "sha256": "edacf1ad0bd6b9f1667d711650dc0cde604356d91caca7ca1ec428c2f9400c6e",
-        "sha1": "93d9eff58b46c6953e907d071e6be4e3ce07be38",
-        "urls": [
-          "https://cdn.modrinth.com/data/sMvUb4Rb/versions/qrcMVoBD/createdeco-2.1.3.jar"
-        ]
-      },
-      {
-        "path": "mods/createdieselgenerators-1.21.1-1.3.16.jar",
-        "policy": "managed",
-        "size": 3155795,
-        "sha256": "e04eba6ea9b959f0e8fdfe2aeceafd445ccd777a0a0e5aacd011123d49cdffcd",
-        "sha1": "93e12d7febbe8b032b8609a5994db90a928cf556",
-        "urls": [
-          "https://cdn.modrinth.com/data/ZM3tt6p1/versions/yzsE99E2/createdieselgenerators-1.21.1-1.3.16.jar"
         ]
       },
       {

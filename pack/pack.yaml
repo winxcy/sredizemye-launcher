@@ -17,10 +17,10 @@ profiles:
   - profileId: aeronautics-s1
     displayName: "Create: Aeronautics"
     subtitle: "Дирижабли, заводы Create, 3D-карта и голосовой чат"
-    announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Все 25 модов обновляются автоматически."
+    announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Все 19 модов синхронизированы с сервером и обновляются автоматически."
     instanceId: sredizemye-s1-1.21.1
     copyUserPrefsFrom: null
-    version: "1.0.0"
+    version: "1.0.1"
     minecraft: "1.21.1"
     loader:
       type: neoforge      # neoforge | fabric | forge | vanilla
