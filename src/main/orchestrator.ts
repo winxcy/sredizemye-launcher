@@ -187,26 +187,43 @@ export class LauncherOrchestrator {
     this.hydrateFromCache();
   }
 
+  private isPlaceholderFeed(url: string): boolean {
+    return /https?:\/\/OWNER\.github\.io\b/i.test(url.trim());
+  }
+
   private getEffectiveFeeds(): string[] {
     const envFeed = process.env.SREDIZEMYE_FEED_URL?.trim();
-    if (envFeed) {
-      return [envFeed, ...this.settings.feedBaseUrls];
-    }
+    const raw: string[] = [];
+    if (envFeed) raw.push(envFeed);
     if (this.opts.defaultFeedOverride && this.opts.defaultFeedOverride.length > 0) {
-      return [...this.opts.defaultFeedOverride, ...this.settings.feedBaseUrls];
+      raw.push(...this.opts.defaultFeedOverride);
     }
-    return this.settings.feedBaseUrls;
+    raw.push(...this.settings.feedBaseUrls);
+    return Array.from(
+      new Set(raw.map((u) => u.trim()).filter((u) => /^https?:\/\//i.test(u) && !this.isPlaceholderFeed(u))),
+    );
   }
 
   private loadSettings(): LauncherSettings {
     const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
     const defaults = createDefaultSettings(totalRamMb);
+    const realOverrideFeeds = (this.opts.defaultFeedOverride ?? []).filter(
+      (u) => /^https?:\/\//i.test(u) && !this.isPlaceholderFeed(u),
+    );
+    if (realOverrideFeeds.length > 0) {
+      defaults.feedBaseUrls = realOverrideFeeds;
+    }
+
     try {
       if (fs.existsSync(this.settingsPath)) {
         const saved = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) as Partial<LauncherSettings>;
+        const cleanedSavedFeeds = Array.isArray(saved.feedBaseUrls)
+          ? saved.feedBaseUrls.filter((u) => typeof u === 'string' && !this.isPlaceholderFeed(u))
+          : [];
         return {
           ...defaults,
           ...saved,
+          feedBaseUrls: cleanedSavedFeeds.length > 0 ? cleanedSavedFeeds : defaults.feedBaseUrls,
           ramMb: Math.min(Math.max(saved.ramMb ?? defaults.ramMb, 2048), Math.max(2048, totalRamMb - 1024)),
         };
       }

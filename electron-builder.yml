@@ -24,6 +24,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  language: "1049"
   shortcutName: СРЕДИЗЕМЬЕ
   uninstallDisplayName: Лаунчер СРЕДИЗЕМЬЕ
 mac:

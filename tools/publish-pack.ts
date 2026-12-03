@@ -491,6 +491,12 @@ async function main(): Promise<void> {
 
   const channelJson = JSON.stringify(channelPointer, null, 2);
   const channelOutPath = path.join(outDir, 'channels', `${cfg.channel}.json`);
+  fs.writeFileSync(path.join(outDir, '.nojekyll'), '', 'utf8');
+  fs.writeFileSync(
+    path.join(outDir, 'index.html'),
+    `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>СРЕДИЗЕМЬЕ — Обновления сборки</title></head><body style="background:#0d100f;color:#eef1ef;font-family:sans-serif;padding:40px"><h1>СРЕДИЗЕМЬЕ</h1><p>Статический сервер обновлений работает (sequence #${sequence}).</p><p><a style="color:#64bd86" href="./channels/${cfg.channel}.json">channels/${cfg.channel}.json</a></p></body></html>\n`,
+    'utf8',
+  );
   fs.writeFileSync(channelOutPath, channelJson, 'utf8');
 
   const sig = signEd25519(canonicalJson(channelPointer), privKeyPem);

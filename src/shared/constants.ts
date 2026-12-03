@@ -48,7 +48,6 @@ export const MIRRORS = {
  */
 export const DEFAULT_FEED_BASE_URLS: string[] = [
   'https://OWNER.github.io/sredizemye-launcher',
-  'https://sredizemye-pack.pages.dev',
 ];
 
 export const BUILTIN_USER_PRESERVED: string[] = [

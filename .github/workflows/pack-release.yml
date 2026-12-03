@@ -33,8 +33,8 @@ jobs:
         env:
           PACK_SIGNING_PRIVATE_KEY: ${{ secrets.PACK_SIGNING_PRIVATE_KEY }}
           FEED_BASE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
-          FORCE_SEQUENCE: ${{ github.run_number }}
-        run: npm run publish-pack
+        run: |
+          FORCE_SEQUENCE=$((100 + ${{ github.run_number }})) npm run publish-pack
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
