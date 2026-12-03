@@ -73,7 +73,7 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/65 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex justify-end bg-black/68 backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -84,12 +84,12 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
         aria-modal="true"
         aria-labelledby="logs-drawer-title"
         tabIndex={-1}
-        className="mc-panel w-full max-w-2xl h-full flex flex-col"
+        className="mc-panel w-full max-w-2xl h-full flex flex-col border-y-0 border-r-0"
       >
-        <div className="px-4 py-3 border-b border-[#283528] flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-emerald-400" />
-            <span id="logs-drawer-title" className="text-sm font-extrabold uppercase tracking-wider text-white">
+            <Terminal className="w-4 h-4 text-[#dfaa4c]" />
+            <span id="logs-drawer-title" className="text-sm font-extrabold uppercase tracking-wider text-[#f3d691]">
               Консоль и журнал
             </span>
           </div>
@@ -98,18 +98,18 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
               type="button"
               onClick={handleCopy}
               title="Скопировать показанные строки с полным временем"
-              className="mc-btn-stone px-2.5 py-1 text-xs text-zinc-100 inline-flex items-center gap-1"
+              className="mc-btn-matte px-2.5 py-1 text-xs text-zinc-200 inline-flex items-center gap-1.5"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? <Check className="w-3.5 h-3.5 text-[#6ec08d]" /> : <Copy className="w-3.5 h-3.5 text-zinc-400" />}
               {copied ? 'Скопировано' : 'Копировать показанное'}
             </button>
             <button
               type="button"
               onClick={onExportDiagnostics}
               title="Сохранить полный архив логов лаунчера и краш-репортов Minecraft"
-              className="mc-btn-stone px-2.5 py-1 text-xs text-zinc-100 inline-flex items-center gap-1"
+              className="mc-btn-matte px-2.5 py-1 text-xs text-zinc-200 inline-flex items-center gap-1.5"
             >
-              <FileArchive className="w-3.5 h-3.5 text-sky-400" />
+              <FileArchive className="w-3.5 h-3.5 text-[#dfaa4c]" />
               Диагностика ZIP
             </button>
             <button
@@ -123,7 +123,7 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
           </div>
         </div>
 
-        <div role="tablist" className="px-4 py-2 border-b border-[#222d22] flex gap-1.5 bg-[#121712]">
+        <div role="tablist" className="px-4 py-2 border-b border-white/[0.07] flex gap-1.5 bg-[#0f1312]">
           {(
             [
               ['all', 'Все'],
@@ -138,10 +138,10 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
               role="tab"
               aria-selected={filter === id}
               onClick={() => setFilter(id)}
-              className={`px-3 py-1 text-xs font-bold border transition ${
+              className={`px-3 py-1 text-xs font-bold transition ${
                 filter === id
-                  ? 'bg-[#0e4b11] border-[#4bd442] text-white'
-                  : 'bg-[#192019] border-[#2e3c2e] text-zinc-300 hover:text-white'
+                  ? 'bg-[#2f7d4e]/35 text-white border-b-2 border-[#dfaa4c]'
+                  : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
               }`}
             >
               {label}
@@ -152,10 +152,10 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="flex-1 overflow-y-auto p-3.5 font-mono text-xs leading-relaxed bg-[#0c100c] select-text"
+          className="flex-1 overflow-y-auto p-4 font-mono text-xs leading-relaxed bg-[#0a0d0c] select-text"
         >
           {filtered.length === 0 ? (
-            <div className="text-zinc-300 text-center py-10">{emptyMessage}</div>
+            <div className="text-zinc-400 text-center py-10">{emptyMessage}</div>
           ) : (
             filtered.map((entry, idx) => (
               <div
@@ -164,16 +164,16 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
                   entry.level === 'error'
                     ? 'text-red-300'
                     : entry.level === 'warn'
-                      ? 'text-amber-300'
+                      ? 'text-[#f0c774]'
                       : entry.level === 'game'
                         ? 'text-zinc-200'
-                        : 'text-emerald-300'
+                        : 'text-[#8ad0a4]'
                 }`}
               >
-                <span className="text-[#9cb09c]">[{formatLocalTime(entry.ts)}]</span>{' '}
-                <span className="text-[#b6c9b6]">[{entry.source}]</span>{' '}
+                <span className="text-[#96a49d]">[{formatLocalTime(entry.ts)}]</span>{' '}
+                <span className="text-[#b3c0b9]">[{entry.source}]</span>{' '}
                 {entry.level === 'error' && <span className="font-bold text-red-400">[ОШИБКА] </span>}
-                {entry.level === 'warn' && <span className="font-bold text-amber-400">[ПРЕДУПР.] </span>}
+                {entry.level === 'warn' && <span className="font-bold text-[#dfaa4c]">[ПРЕДУПР.] </span>}
                 {entry.text}
               </div>
             ))

@@ -82,7 +82,6 @@ export const LoginModal: React.FC<Props> = ({
 
     if (res.requires2FA) {
       if (!needs2FA) {
-        // First step requesting 2FA is a normal expected step — show calm instruction, not a red error box!
         setNeeds2FA(true);
         setError(null);
       } else {
@@ -110,7 +109,7 @@ export const LoginModal: React.FC<Props> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-xs p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -132,27 +131,27 @@ export const LoginModal: React.FC<Props> = ({
           <X className="w-5 h-5" />
         </button>
 
-        <div className="flex items-center gap-2.5 mb-5">
-          <div className="w-8 h-8 bg-[#0e4b11] border border-[#3c9e35] flex items-center justify-center">
-            <ShieldCheck className="w-5 h-5 text-white" />
+        <div className="flex items-center gap-3 mb-5">
+          <div className="w-9 h-9 bg-[#2f7d4e]/25 border border-[#dfaa4c]/45 flex items-center justify-center">
+            <ShieldCheck className="w-5 h-5 text-[#e9c473]" />
           </div>
           <div>
-            <h2 id="login-modal-title" className="text-lg font-bold tracking-wide text-white">
+            <h2 id="login-modal-title" className="text-base font-extrabold uppercase tracking-wider text-[#f3d691]">
               Вход в СРЕДИЗЕМЬЕ
             </h2>
-            <p className="text-xs text-zinc-300">Единый аккаунт и скины через Ely.by</p>
+            <p className="text-xs text-zinc-400">Единый аккаунт и скины через Ely.by</p>
           </div>
         </div>
 
         {initialNotice && (
-          <div className="mb-4 flex items-start gap-2 bg-amber-950/60 border border-amber-600/80 px-3 py-2 text-xs text-amber-100">
-            <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="mb-4 flex items-start gap-2 bg-[#dfaa4c]/12 border-l-2 border-[#dfaa4c] px-3 py-2 text-xs text-[#f6dfa8]">
+            <Info className="w-4 h-4 text-[#dfaa4c] shrink-0 mt-0.5" />
             <span>{initialNotice}</span>
           </div>
         )}
 
         {/* Mode switch tabs */}
-        <div role="tablist" className="grid grid-cols-2 gap-2 mb-5">
+        <div role="tablist" className="grid grid-cols-2 gap-1.5 mb-5 p-1 bg-black/35">
           <button
             type="button"
             role="tab"
@@ -161,10 +160,10 @@ export const LoginModal: React.FC<Props> = ({
               setTab('ely');
               setError(null);
             }}
-            className={`py-2 text-xs font-bold uppercase tracking-wider border-2 transition ${
+            className={`py-2 text-xs font-bold uppercase tracking-wider transition ${
               tab === 'ely'
-                ? 'bg-[#0e4b11] border-[#4bd442] text-white'
-                : 'bg-[#121712] border-[#2e3d2e] text-zinc-300 hover:text-white'
+                ? 'bg-[#2f7d4e]/35 text-white border-b-2 border-[#dfaa4c]'
+                : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             Ely.by (рекомендуется)
@@ -177,10 +176,10 @@ export const LoginModal: React.FC<Props> = ({
               setTab('offline');
               setError(null);
             }}
-            className={`py-2 text-xs font-bold uppercase tracking-wider border-2 transition ${
+            className={`py-2 text-xs font-bold uppercase tracking-wider transition ${
               tab === 'offline'
-                ? 'bg-[#2a342a] border-[#6b866b] text-white'
-                : 'bg-[#121712] border-[#2e3d2e] text-zinc-300 hover:text-white'
+                ? 'bg-white/[0.08] text-white border-b-2 border-zinc-400'
+                : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             Оффлайн / тест
@@ -190,7 +189,7 @@ export const LoginModal: React.FC<Props> = ({
         {tab === 'ely' ? (
           <form onSubmit={handleElySubmit} className="space-y-3.5">
             <div>
-              <label htmlFor="login-ely-user" className="block text-xs font-semibold text-zinc-200 mb-1">
+              <label htmlFor="login-ely-user" className="block text-xs font-semibold text-zinc-300 mb-1.5">
                 Никнейм или Email Ely.by
               </label>
               <div className="relative">
@@ -204,13 +203,13 @@ export const LoginModal: React.FC<Props> = ({
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="PlayerName или email@example.com"
-                  className="w-full bg-[#0f140f] border-2 border-[#3c4f3c] focus:border-[#62cf55] pl-9 pr-3 py-2 text-sm text-white placeholder:text-zinc-500"
+                  className="w-full bg-[#0c0f0e] border border-white/[0.15] focus:border-[#dfaa4c] pl-9 pr-3 py-2 text-sm text-white placeholder:text-zinc-500"
                 />
               </div>
             </div>
 
             <div>
-              <label htmlFor="login-ely-pass" className="block text-xs font-semibold text-zinc-200 mb-1">
+              <label htmlFor="login-ely-pass" className="block text-xs font-semibold text-zinc-300 mb-1.5">
                 Пароль
               </label>
               <div className="relative">
@@ -224,14 +223,14 @@ export const LoginModal: React.FC<Props> = ({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full bg-[#0f140f] border-2 border-[#3c4f3c] focus:border-[#62cf55] pl-9 pr-3 py-2 text-sm text-white placeholder:text-zinc-500"
+                  className="w-full bg-[#0c0f0e] border border-white/[0.15] focus:border-[#dfaa4c] pl-9 pr-3 py-2 text-sm text-white placeholder:text-zinc-500"
                 />
               </div>
             </div>
 
             {needs2FA && (
-              <div className="p-3.5 bg-[#152216] border-2 border-[#3c9e35] space-y-2">
-                <label htmlFor="login-ely-totp" className="block text-xs font-bold text-emerald-300">
+              <div className="p-3.5 bg-[#2f7d4e]/14 border-l-2 border-[#dfaa4c] space-y-2">
+                <label htmlFor="login-ely-totp" className="block text-xs font-bold text-[#f3d691]">
                   Код двухфакторной защиты (2FA)
                 </label>
                 <p className="text-xs text-zinc-300 leading-snug">
@@ -248,7 +247,7 @@ export const LoginModal: React.FC<Props> = ({
                   value={totp}
                   onChange={(e) => setTotp(e.target.value.replace(/[^\d]/g, '').slice(0, 6))}
                   placeholder="123456"
-                  className="w-full bg-[#0c110c] border-2 border-[#4a664a] focus:border-[#62cf55] px-3 py-2 text-sm font-mono tracking-[0.25em] text-white placeholder:text-zinc-500"
+                  className="w-full bg-[#0b0e0d] border border-[#dfaa4c]/55 focus:border-[#f3d691] px-3 py-2 text-sm font-mono tracking-[0.25em] text-white placeholder:text-zinc-500"
                 />
               </div>
             )}
@@ -256,7 +255,7 @@ export const LoginModal: React.FC<Props> = ({
             {error && (
               <div
                 role="alert"
-                className="text-xs text-red-200 bg-red-950/70 border border-red-700 px-3 py-2"
+                className="text-xs text-red-200 bg-red-950/65 border-l-2 border-red-500 px-3 py-2"
               >
                 {error}
               </div>
@@ -270,12 +269,12 @@ export const LoginModal: React.FC<Props> = ({
               {loading ? 'Вход…' : needs2FA ? 'Подтвердить код 2FA' : 'Войти через Ely.by'}
             </button>
 
-            <div className="pt-2 border-t border-[#263226] flex items-center justify-between text-xs">
-              <span className="text-zinc-300">Ещё нет аккаунта?</span>
+            <div className="pt-3 border-t border-white/[0.08] flex items-center justify-between text-xs">
+              <span className="text-zinc-400">Ещё нет аккаунта?</span>
               <button
                 type="button"
                 onClick={() => onOpenExternal(ELY_BY.registerUrl)}
-                className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 font-semibold"
+                className="inline-flex items-center gap-1 text-[#e9c473] hover:text-[#f6d992] font-semibold transition"
               >
                 Регистрация на Ely.by
                 <ExternalLink className="w-3.5 h-3.5" />
@@ -284,17 +283,17 @@ export const LoginModal: React.FC<Props> = ({
           </form>
         ) : (
           <form onSubmit={handleOfflineSubmit} className="space-y-3.5">
-            <div className="flex items-start gap-2.5 p-3 bg-[#151c15] border border-[#324232] text-xs text-zinc-200">
-              <WifiOff className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2.5 p-3 bg-white/[0.03] border-l-2 border-[#dfaa4c]/70 text-xs text-zinc-300">
+              <WifiOff className="w-4 h-4 text-[#dfaa4c] shrink-0 mt-0.5" />
               <span>
                 Оффлайн-профиль подходит для одиночной игры или сервера без проверки Ely.by. Для
                 автоматических скинов и входа без{' '}
-                <code className="text-emerald-300">/register</code> используйте Ely.by.
+                <code className="text-[#e9c473]">/register</code> используйте Ely.by.
               </span>
             </div>
 
             <div>
-              <label htmlFor="login-offline-nick" className="block text-xs font-semibold text-zinc-200 mb-1">
+              <label htmlFor="login-offline-nick" className="block text-xs font-semibold text-zinc-300 mb-1.5">
                 Игровой ник
               </label>
               <input
@@ -306,14 +305,14 @@ export const LoginModal: React.FC<Props> = ({
                 value={offlineNick}
                 onChange={(e) => setOfflineNick(e.target.value)}
                 placeholder="Steve"
-                className="w-full bg-[#0f140f] border-2 border-[#3c4f3c] focus:border-[#62cf55] px-3 py-2 text-sm text-white placeholder:text-zinc-500"
+                className="w-full bg-[#0c0f0e] border border-white/[0.15] focus:border-[#dfaa4c] px-3 py-2 text-sm text-white placeholder:text-zinc-500"
               />
             </div>
 
             {error && (
               <div
                 role="alert"
-                className="text-xs text-red-200 bg-red-950/70 border border-red-700 px-3 py-2"
+                className="text-xs text-red-200 bg-red-950/65 border-l-2 border-red-500 px-3 py-2"
               >
                 {error}
               </div>
@@ -322,7 +321,7 @@ export const LoginModal: React.FC<Props> = ({
             <button
               type="submit"
               disabled={loading}
-              className="mc-btn-stone w-full py-2.5 text-sm font-bold uppercase tracking-wider text-white"
+              className="mc-btn-matte w-full py-2.5 text-sm font-bold uppercase tracking-wider text-white"
             >
               Продолжить оффлайн
             </button>

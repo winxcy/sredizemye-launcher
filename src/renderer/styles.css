@@ -1,15 +1,23 @@
 @import "tailwindcss";
 
 :root {
-  --pine-deep: #0e4b11;
-  --pine-mid: #1c6b20;
-  --pine-bright: #3c9e35;
-  --pine-highlight: #62cf55;
-  --stone-bg: #111611;
-  --stone-panel: #171d17;
-  --stone-card: #1d251d;
-  --stone-border: #2c382c;
-  --amber-lantern: #e5a93c;
+  --obsidian-bg: #0d100f;
+  --obsidian-sidebar: #111514;
+  --obsidian-surface: #171c1a;
+  --obsidian-elevated: #1f2623;
+  --hairline: rgba(255, 255, 255, 0.08);
+  --hairline-gold: rgba(223, 170, 76, 0.34);
+
+  /* Muted Emerald (Minecraft Dungeons matte play emerald) */
+  --emerald-deep: #1e5234;
+  --emerald-base: #2f7d4e;
+  --emerald-hover: #38925c;
+  --emerald-soft: #6ec08d;
+
+  /* Burnished Gold (Minecraft Dungeons emblem gold) */
+  --gold-light: #f6d992;
+  --gold-base: #dfaa4c;
+  --gold-deep: #9e6d22;
 }
 
 * {
@@ -18,7 +26,8 @@
 
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  background-color: var(--stone-bg);
+  background-color: var(--obsidian-bg);
+  color: #eef1ef;
 }
 
 /* Crisp keyboard focus outline for desktop accessibility */
@@ -27,108 +36,137 @@ input:focus-visible,
 textarea:focus-visible,
 a:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--pine-highlight);
+  outline: 2px solid var(--gold-base);
   outline-offset: 2px;
 }
 
-.mc-title {
+/* Sculpted Dungeons-inspired warm gilded title */
+.mc-title-gold {
   font-weight: 900;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  text-shadow:
-    0 3px 0 #0a1f0b,
-    0 6px 18px rgba(0, 0, 0, 0.75);
+  background: linear-gradient(180deg, #fff1c9 0%, #ecc065 48%, #c9862a 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 3px 0 rgba(28, 16, 6, 0.92)) drop-shadow(0 10px 24px rgba(0, 0, 0, 0.65));
 }
 
+/* Minimal modern matte dialog surface (reduced borders, subtle depth) */
 .mc-panel {
-  background: rgba(23, 29, 23, 0.92);
-  border: 2px solid #2b372b;
+  background: rgba(18, 22, 20, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.45),
-    0 8px 24px rgba(0, 0, 0, 0.45);
+    0 24px 60px rgba(0, 0, 0, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(16px);
 }
 
-/* Iconic Minecraft 3D-beveled emerald/pine Play button */
+/* Modern matte muted-emerald Play CTA (no dated glossy gradients) */
 .mc-btn-play {
   position: relative;
-  background: linear-gradient(180deg, #3c9c35 0%, #2b7b27 52%, #236820 100%);
-  border: 2px solid #0b240c;
+  background-color: var(--emerald-base);
+  border: 1px solid rgba(110, 192, 141, 0.32);
   box-shadow:
-    inset 0 3px 0 #68d25d,
-    inset 0 -4px 0 #184a16,
-    inset 2px 0 0 rgba(255, 255, 255, 0.16),
-    inset -2px 0 0 rgba(0, 0, 0, 0.25),
-    0 6px 20px rgba(14, 75, 17, 0.55);
-  text-shadow: 0 2px 0 #103511;
-  transition: transform 80ms ease, filter 120ms ease, box-shadow 80ms ease;
+    inset 0 -3px 0 var(--emerald-deep),
+    0 10px 28px rgba(10, 26, 17, 0.55);
+  transition: background-color 140ms ease, transform 90ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .mc-btn-play:hover:not(:disabled) {
-  filter: brightness(1.08);
+  background-color: var(--emerald-hover);
+  border-color: rgba(223, 170, 76, 0.45);
+  box-shadow:
+    inset 0 -3px 0 var(--emerald-deep),
+    0 12px 32px rgba(18, 52, 33, 0.65);
 }
 
 .mc-btn-play:active:not(:disabled) {
-  transform: translateY(2px);
+  transform: translateY(1px);
   box-shadow:
-    inset 0 2px 0 #53ba49,
-    inset 0 -2px 0 #184a16,
-    0 2px 10px rgba(14, 75, 17, 0.45);
+    inset 0 -1px 0 var(--emerald-deep),
+    0 4px 14px rgba(10, 26, 17, 0.45);
 }
 
 .mc-btn-play:disabled {
-  opacity: 0.65;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
-.mc-btn-stone {
-  background: linear-gradient(180deg, #2a342a 0%, #1f271f 100%);
-  border: 2px solid #0d120d;
-  box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.1),
-    inset 0 -3px 0 rgba(0, 0, 0, 0.45);
-  transition: transform 80ms ease, background 120ms ease, border-color 120ms ease;
+/* Modern flat matte slate button */
+.mc-btn-matte {
+  background-color: rgba(28, 34, 31, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, transform 80ms ease;
 }
 
-.mc-btn-stone:hover:not(:disabled) {
-  background: linear-gradient(180deg, #334033 0%, #263026 100%);
-  border-color: #3a4f3a;
+.mc-btn-matte:hover:not(:disabled) {
+  background-color: rgba(39, 47, 43, 0.96);
+  border-color: rgba(223, 170, 76, 0.32);
 }
 
-.mc-btn-stone:active:not(:disabled) {
+.mc-btn-matte:active:not(:disabled) {
   transform: translateY(1px);
 }
 
+.mc-btn-matte:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* Subtle frameless ghost action button (for sidebar & quiet links) */
+.mc-btn-ghost {
+  background-color: transparent;
+  border: 1px solid transparent;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.mc-btn-ghost:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.mc-btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Modern matte crimson danger button */
 .mc-btn-danger {
-  background: linear-gradient(180deg, #a83333 0%, #7d2121 100%);
-  border: 2px solid #2a0a0a;
-  box-shadow:
-    inset 0 2px 0 rgba(255, 160, 160, 0.3),
-    inset 0 -3px 0 rgba(0, 0, 0, 0.45);
+  background-color: #8f3232;
+  border: 1px solid rgba(255, 165, 165, 0.2);
+  box-shadow: inset 0 -2px 0 #5e1d1d;
+  transition: background-color 130ms ease, transform 80ms ease;
 }
 
 .mc-btn-danger:hover:not(:disabled) {
-  filter: brightness(1.1);
+  background-color: #a63b3b;
 }
 
-/* Minecraft XP-bar inspired progress track */
+.mc-btn-danger:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* Clean matte progress bar (muted emerald with warm gold leading edge) */
 .mc-xp-track {
-  background: #0d120d;
-  border: 2px solid #2b382b;
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.75);
+  background: rgba(12, 16, 14, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .mc-xp-fill {
-  background: repeating-linear-gradient(
+  background: linear-gradient(90deg, #2b7349 0%, #449c69 78%, #dfaa4c 100%);
+}
+
+/* Dungeons-inspired thin geometric stepped corner brackets */
+.dungeons-ornament-line {
+  position: relative;
+  height: 1px;
+  background: linear-gradient(
     90deg,
-    #4bd442 0px,
-    #4bd442 14px,
-    #3cb835 14px,
-    #3cb835 16px
+    transparent 0%,
+    rgba(223, 170, 76, 0.42) 15%,
+    rgba(223, 170, 76, 0.42) 85%,
+    transparent 100%
   );
-  box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.35),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.25);
 }
 
 .drag-region {
@@ -139,18 +177,17 @@ a:focus-visible,
   -webkit-app-region: no-drag;
 }
 
-/* Pixel-clean dark scrollbar */
+/* Minimal dark scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #101510;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2c3b2c;
-  border: 1px solid #101510;
+  background: rgba(255, 255, 255, 0.14);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3d543d;
+  background: rgba(223, 170, 76, 0.35);
 }

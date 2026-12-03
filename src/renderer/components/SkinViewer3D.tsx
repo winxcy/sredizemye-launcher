@@ -91,7 +91,7 @@ const Fallback2DHead: React.FC<{ skinSrc: string; width: number; height: number 
         ref={headCanvasRef}
         width={96}
         height={96}
-        className="w-24 h-24 border-2 border-[#3c9e35] bg-[#101510]"
+        className="w-24 h-24 border border-[#dfaa4c]/40 bg-[#111514]"
         style={{ imageRendering: 'pixelated' }}
       />
       <span className="text-[10px] text-zinc-400">2D-превью скина</span>
@@ -135,12 +135,12 @@ export const SkinViewer3D: React.FC<Props> = ({
         height,
         skin: skinDataUrl || fallbackSkinRef.current,
       });
-      viewer.zoom = 0.84;
-      viewer.fov = 50;
+      viewer.zoom = 0.88;
+      viewer.fov = 48;
       // Start at a flattering front three-quarter angle instead of side-on
-      viewer.playerObject.rotation.y = 0.42;
+      viewer.playerObject.rotation.y = 0.38;
       viewer.autoRotate = !reducedMotion;
-      viewer.autoRotateSpeed = 0.45;
+      viewer.autoRotateSpeed = 0.4;
       viewer.animation = reducedMotion ? null : new IdleAnimation();
       viewer.controls.enableZoom = false;
       viewer.controls.enablePan = false;
