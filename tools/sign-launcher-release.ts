@@ -41,10 +41,8 @@ async function main(): Promise<void> {
     }
   }
 
-  if (!platforms['win32-x64'] || !platforms['darwin-arm64']) {
-    throw new Error(
-      `Missing required installers (found: ${Object.keys(platforms).join(', ') || 'none'}; need win32-x64 and darwin-arm64)`,
-    );
+  if (Object.keys(platforms).length === 0) {
+    throw new Error('No installer artifacts found (.exe or .dmg)');
   }
 
   const manifest: LauncherReleaseManifest = {

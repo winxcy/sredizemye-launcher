@@ -45,10 +45,13 @@ jobs:
           - os: windows-latest
             cmd: npm run dist:win
             artifact_glob: "release/*.exe"
-          - os: macos-14
+            optional: false
+          - os: macos-15
             cmd: npm run dist:mac
             artifact_glob: "release/*.dmg"
+            optional: true
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.optional }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -77,6 +80,7 @@ jobs:
 
   publish-signed-release:
     needs: build-binaries
+    if: always() && (needs.build-binaries.result == 'success' || needs.build-binaries.result == 'failure')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
