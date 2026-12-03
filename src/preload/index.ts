@@ -28,6 +28,7 @@ const api: SredizemyeApi = {
   openInstanceFolder: () => ipcRenderer.invoke('launcher:openInstanceFolder'),
   getRecentLogs: () => ipcRenderer.invoke('launcher:getRecentLogs'),
   windowMinimize: () => ipcRenderer.invoke('window:minimize'),
+  windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
   windowClose: () => ipcRenderer.invoke('window:close'),
   onProgress: (cb: (progress: LaunchProgress) => void) => {
     const handler = (_ev: Electron.IpcRendererEvent, data: LaunchProgress) => cb(data);

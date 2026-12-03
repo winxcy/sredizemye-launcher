@@ -107,8 +107,14 @@ export class LauncherLogger {
     this.log('error', source, text);
   }
 
-  game(text: string): void {
-    this.log('game', 'minecraft', text);
+  game(text: string, isStderr = false): void {
+    const level: LogEntry['level'] =
+      isStderr || /\/(?:ERROR|FATAL)\]|(?:^|\s)(?:Exception|Crash):|Caused by:/i.test(text)
+        ? 'error'
+        : /\/WARN\]/i.test(text)
+          ? 'warn'
+          : 'game';
+    this.log(level, 'minecraft', text);
   }
 
   exportDiagnosticsZip(outputPath: string, gameDir: string, extraSummary: Record<string, unknown>): string {

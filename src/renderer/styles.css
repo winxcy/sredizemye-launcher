@@ -21,6 +21,16 @@ body {
   background-color: var(--stone-bg);
 }
 
+/* Crisp keyboard focus outline for desktop accessibility */
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--pine-highlight);
+  outline-offset: 2px;
+}
+
 .mc-title {
   font-weight: 900;
   letter-spacing: 0.14em;

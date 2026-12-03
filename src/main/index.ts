@@ -287,19 +287,22 @@ if (!gotSingleLock) {
     handleTrusted('launcher:getRecentLogs', () => orchestrator!.logger.getRecent());
 
     handleTrusted('launcher:applyLauncherUpdate', async () => {
-      return orchestrator!.updater.downloadAndApplyUpdate(
+      return orchestrator!.applyLauncherUpdate(
         (p) => shell.openPath(p),
         () => app.quit(),
-        (dl, tot, src) => {
-          mainWindow?.webContents.send('launcher:progress', {
-            stage: 'checking-update',
-            message: 'Загрузка обновления лаунчера…',
-            detail: `Источник: ${src}`,
-            percent: tot > 0 ? Math.round((dl / tot) * 100) : 50,
-            bytesDownloaded: dl,
-            bytesTotal: tot,
-            source: src,
+        async (version) => {
+          if (!mainWindow || mainWindow.isDestroyed()) return true;
+          const choice = await dialog.showMessageBox(mainWindow, {
+            type: 'info',
+            title: `Обновление СРЕДИЗЕМЬЕ v${version}`,
+            message: `Образ установки v${version} открыт в Finder`,
+            detail:
+              'Перетащите «СРЕДИЗЕМЬЕ» в папку «Программы» (Applications). Чтобы система дала заменить работающее приложение, закройте текущий лаунчер.',
+            buttons: ['Закрыть лаунчер сейчас', 'Оставить открытым'],
+            defaultId: 0,
+            cancelId: 1,
           });
+          return choice.response === 0;
         },
       );
     });
@@ -333,6 +336,16 @@ if (!gotSingleLock) {
 
     handleTrusted('window:minimize', () => {
       mainWindow?.minimize();
+    });
+
+    handleTrusted('window:toggleMaximize', () => {
+      if (!mainWindow) return false;
+      if (mainWindow.isMaximized()) {
+        mainWindow.unmaximize();
+        return false;
+      }
+      mainWindow.maximize();
+      return true;
     });
 
     handleTrusted('window:close', () => {

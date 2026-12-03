@@ -249,26 +249,41 @@ export interface AppBootstrapState {
   displacedMods: string[];
 }
 
+export interface PlayResult {
+  ok: boolean;
+  error?: string;
+  cancelled?: boolean;
+  sessionExpired?: boolean;
+}
+
+export interface RefreshSkinResult {
+  ok: boolean;
+  fromCache?: boolean;
+  account: AccountProfile | null;
+  error?: string;
+}
+
 export interface SredizemyeApi {
   getBootstrapState: () => Promise<AppBootstrapState>;
   loginEly: (req: LoginRequest) => Promise<LoginResult>;
   loginOffline: (username: string) => Promise<LoginResult>;
   logout: () => Promise<void>;
-  refreshSkin: () => Promise<AccountProfile | null>;
+  refreshSkin: () => Promise<RefreshSkinResult>;
   updateSettings: (patch: Partial<LauncherSettings>) => Promise<LauncherSettings>;
   selectProfile: (profileId: string) => Promise<AppBootstrapState>;
   checkForUpdates: () => Promise<AppBootstrapState>;
   pingServer: () => Promise<ServerPingResult>;
-  play: () => Promise<{ ok: boolean; error?: string }>;
+  play: () => Promise<PlayResult>;
   cancelLaunch: () => Promise<void>;
   killGame: () => Promise<void>;
-  repairPack: () => Promise<{ ok: boolean; error?: string }>;
+  repairPack: () => Promise<PlayResult>;
   applyLauncherUpdate: () => Promise<{ ok: boolean; message?: string; error?: string }>;
   exportDiagnostics: () => Promise<{ ok: boolean; path?: string; error?: string }>;
   openExternal: (url: string) => Promise<void>;
   openInstanceFolder: () => Promise<void>;
   getRecentLogs: () => Promise<LogEntry[]>;
   windowMinimize: () => Promise<void>;
+  windowToggleMaximize: () => Promise<boolean>;
   windowClose: () => Promise<void>;
   onProgress: (cb: (progress: LaunchProgress) => void) => () => void;
   onLog: (cb: (entry: LogEntry) => void) => () => void;

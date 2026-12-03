@@ -114,6 +114,7 @@ export class Ed25519LauncherUpdater {
     openPathFn: (p: string) => Promise<string>,
     quitAppFn: () => void,
     onProgress?: (downloaded: number, total: number, source: string) => void,
+    confirmMacQuitFn?: (version: string) => Promise<boolean>,
   ): Promise<{ ok: boolean; message?: string; error?: string }> {
     const manifest = this.lastVerifiedManifest;
     if (!manifest) {
@@ -158,12 +159,22 @@ export class Ed25519LauncherUpdater {
         return { ok: true, message: 'Установщик обновления запущен.' };
       }
 
-      // macOS ARM64 DMG: open in Finder, then quit shortly so user can replace running .app cleanly
+      // macOS ARM64 DMG: open in Finder, show explicit guidance before quitting so user isn't surprised
       const openErr = await openPathFn(dest);
       if (openErr) {
         return { ok: false, error: `Файл проверен (${dest}), но не удалось открыть: ${openErr}` };
       }
       if (process.platform === 'darwin') {
+        if (confirmMacQuitFn) {
+          const shouldQuit = await confirmMacQuitFn(manifest.version);
+          if (shouldQuit) {
+            quitAppFn();
+          }
+          return {
+            ok: true,
+            message: 'Образ DMG открыт — перетащите «СРЕДИЗЕМЬЕ» в папку «Программы» (Applications).',
+          };
+        }
         setTimeout(() => quitAppFn(), 1500);
         return {
           ok: true,

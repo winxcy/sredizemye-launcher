@@ -17,7 +17,7 @@ profiles:
   - profileId: aeronautics-s1
     displayName: "Create: Aeronautics"
     subtitle: "Дирижабли, заводы Create, 3D-карта и голосовой чат"
-    announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Все 19 модов синхронизированы с сервером и обновляются автоматически."
+    announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Стройте дирижабли Create: Aeronautics, общайтесь в голосовом чате и исследуйте 3D-карту мира."
     instanceId: sredizemye-s1-1.21.1
     copyUserPrefsFrom: null
     version: "1.0.1"

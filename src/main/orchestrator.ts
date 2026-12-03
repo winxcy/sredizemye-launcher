@@ -13,6 +13,8 @@ import type {
   LoginResult,
   PackManifest,
   PackUpdateDiff,
+  PlayResult,
+  RefreshSkinResult,
   ServerPingResult,
 } from '../shared/types';
 import {
@@ -75,6 +77,7 @@ export class LauncherOrchestrator {
   private currentGameProc: ChildProcess | null = null;
   private launchAbort: AbortController | null = null;
   private isBusy = false;
+  private applyingLauncherUpdate = false;
   private pollTimer: NodeJS.Timeout | null = null;
   private selectionGeneration = 0;
 
@@ -276,10 +279,10 @@ export class LauncherOrchestrator {
     this.emitState();
   }
 
-  async refreshSkin() {
-    const updated = await this.auth.refreshSkin(true);
+  async refreshSkin(): Promise<RefreshSkinResult> {
+    const res = await this.auth.refreshSkinWithStatus(true);
     this.emitState();
-    return updated;
+    return res;
   }
 
   updateSettings(patch: Partial<LauncherSettings>): LauncherSettings {
@@ -299,12 +302,64 @@ export class LauncherOrchestrator {
   }
 
   async selectProfile(profileId: string): Promise<AppBootstrapState> {
+    if (this.isBusy || this.applyingLauncherUpdate || this.currentGameProc) {
+      this.logger.warn('orchestrator', 'Переключение сборки заблокировано во время активной загрузки или игры.');
+      return this.getBootstrapState();
+    }
     this.selectionGeneration++;
     this.settings.selectedProfileId = profileId;
     this.saveSettings();
     await this.checkForUpdates();
     await this.pingServer();
     return this.getBootstrapState();
+  }
+
+  async applyLauncherUpdate(
+    openPathFn: (p: string) => Promise<string>,
+    quitAppFn: () => void,
+    confirmMacQuitFn?: (version: string) => Promise<boolean>,
+  ): Promise<{ ok: boolean; message?: string; error?: string }> {
+    if (this.isBusy || this.applyingLauncherUpdate || this.currentGameProc) {
+      return { ok: false, error: 'Дождитесь завершения текущей загрузки или закройте Minecraft.' };
+    }
+    this.applyingLauncherUpdate = true;
+    try {
+      const res = await this.updater.downloadAndApplyUpdate(
+        openPathFn,
+        quitAppFn,
+        (dl, tot, src) => {
+          this.emitProgress({
+            stage: 'checking-update',
+            message: 'Загрузка обновления лаунчера…',
+            detail: `Источник: ${src}`,
+            percent: tot > 0 ? Math.round((dl / tot) * 100) : 50,
+            bytesDownloaded: dl,
+            bytesTotal: tot,
+            source: src,
+            cancellable: false,
+          });
+        },
+        confirmMacQuitFn,
+      );
+      if (!res.ok) {
+        this.emitProgress({
+          stage: 'error',
+          message: 'Не удалось обновить лаунчер',
+          detail: res.error,
+          percent: 0,
+        });
+      } else {
+        this.emitProgress({
+          stage: 'idle',
+          message: 'Готов к запуску',
+          percent: 0,
+        });
+      }
+      return res;
+    } finally {
+      this.applyingLauncherUpdate = false;
+      this.emitState();
+    }
   }
 
   async checkForUpdates(): Promise<AppBootstrapState> {
@@ -326,19 +381,25 @@ export class LauncherOrchestrator {
       this.activeManifest = bundle.manifest;
       this.activeManifestSha256 = bundle.profileRef.manifestSha256;
       this.activeEngineLock = bundle.engineLock;
-      this.offlineModeBanner = bundle.fromCache
-        ? `Сервер обновлений недоступен — готова локальная сборка v${bundle.manifest.version} (#${bundle.manifest.sequence})`
-        : null;
 
       const installed = this.syncer.getInstalledManifest(bundle.manifest.instanceId);
+      this.offlineModeBanner = bundle.fromCache
+        ? installed
+          ? `Сборка v${installed.version} установлена. Проверить обновления не удалось.`
+          : 'Нет связи с сервером обновлений — для первой установки нужен интернет.'
+        : null;
+
       this.updateDiff = computePackDiff(installed, bundle.manifest, bundle.fromCache);
     } catch (err) {
       if (gen !== this.selectionGeneration) return this.getBootstrapState();
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn('orchestrator', `Проверка обновлений сборки: ${msg}`);
-      if (this.activeManifest) {
-        this.offlineModeBanner = `Нет связи с сервером обновлений — доступен запуск из кэша v${this.activeManifest.version}`;
-      }
+      const installed = this.activeManifest
+        ? this.syncer.getInstalledManifest(this.activeManifest.instanceId)
+        : null;
+      this.offlineModeBanner = installed
+        ? `Сборка v${installed.version} установлена. Проверить обновления не удалось.`
+        : 'Нет связи с сервером обновлений — для первой установки нужен интернет.';
     }
 
     try {
@@ -367,7 +428,12 @@ export class LauncherOrchestrator {
 
   async cancelLaunch(): Promise<void> {
     if (this.launchAbort) {
-      this.logger.warn('orchestrator', 'Запрошена отмена запуска пользователем.');
+      this.logger.info('orchestrator', 'Запрошена отмена запуска пользователем.');
+      this.emitProgress({
+        ...this.progress,
+        message: 'Отменяем загрузку…',
+        cancellable: false,
+      });
       this.launchAbort.abort();
     }
   }
@@ -379,13 +445,13 @@ export class LauncherOrchestrator {
     }
   }
 
-  async repairPack(): Promise<{ ok: boolean; error?: string }> {
+  async repairPack(): Promise<PlayResult> {
     return this.play({ forceVerify: true, skipLaunch: true });
   }
 
-  async play(opts?: { forceVerify?: boolean; skipLaunch?: boolean }): Promise<{ ok: boolean; error?: string }> {
-    if (this.isBusy || this.currentGameProc) {
-      return { ok: false, error: 'Запуск или игра уже выполняются.' };
+  async play(opts?: { forceVerify?: boolean; skipLaunch?: boolean }): Promise<PlayResult> {
+    if (this.isBusy || this.applyingLauncherUpdate || this.currentGameProc) {
+      return { ok: false, error: 'Запуск, обновление или игра уже выполняются.' };
     }
 
     this.isBusy = true;
@@ -394,7 +460,9 @@ export class LauncherOrchestrator {
     this.displacedMods = [];
     const checkAborted = () => {
       if (signal.aborted) {
-        throw new Error('Запуск отменён пользователем');
+        const abortErr = new Error('Загрузка отменена пользователем');
+        abortErr.name = 'AbortError';
+        throw abortErr;
       }
     };
 
@@ -410,6 +478,17 @@ export class LauncherOrchestrator {
       const session = await this.auth.ensureSessionForLaunch();
       checkAborted();
       if (session.status === 'invalid') {
+        if (session.sessionExpired) {
+          this.isBusy = false;
+          this.launchAbort = null;
+          this.emitProgress({
+            stage: 'idle',
+            message: 'Сессия Ely.by истекла — выполните вход заново',
+            percent: 0,
+          });
+          this.emitState();
+          return { ok: false, sessionExpired: true, error: session.reason };
+        }
         throw new Error(session.reason);
       }
       const account = session.account;
@@ -438,8 +517,11 @@ export class LauncherOrchestrator {
       this.activeManifest = bundle.manifest;
       this.activeManifestSha256 = bundle.profileRef.manifestSha256;
       this.activeEngineLock = bundle.engineLock;
+      const installedBefore = this.syncer.getInstalledManifest(bundle.manifest.instanceId);
       this.offlineModeBanner = bundle.fromCache
-        ? `Сервер обновлений недоступен — используется кэшированная сборка v${bundle.manifest.version}`
+        ? installedBefore
+          ? `Сборка v${installedBefore.version} установлена. Проверить обновления не удалось.`
+          : 'Нет связи с сервером обновлений — для первой установки нужен интернет.'
         : null;
 
       const manifest = bundle.manifest;
@@ -463,7 +545,7 @@ export class LauncherOrchestrator {
       // 4. Ensure exact-arch Java runtime
       const java = await this.javaManager.ensureJava(manifest.javaMajor, bundle.engineLock, {
         signal,
-        onProgress: (p) => this.emitProgress(p),
+        onProgress: (p) => this.emitProgress({ ...p, message: `Этап 1/4 · ${p.message}` }),
       });
       checkAborted();
 
@@ -475,7 +557,7 @@ export class LauncherOrchestrator {
         {
           engineLock: bundle.engineLock,
           signal,
-          onProgress: (p) => this.emitProgress(p),
+          onProgress: (p) => this.emitProgress({ ...p, message: `Этап 2/4 · ${p.message}` }),
         },
       );
       checkAborted();
@@ -488,7 +570,7 @@ export class LauncherOrchestrator {
         {
           signal,
           forceVerify: opts?.forceVerify ?? this.settings.verifyBeforeLaunch,
-          onProgress: (p) => this.emitProgress(p),
+          onProgress: (p) => this.emitProgress({ ...p, message: `Этап 3/4 · ${p.message}` }),
         },
       );
       this.displacedMods = syncRes.displacedMods;
@@ -530,7 +612,7 @@ export class LauncherOrchestrator {
       // 8. Spawn Minecraft JVM (never leak Ely token in offline-server / offline modes!)
       this.emitProgress({
         stage: 'launching',
-        message: `Запуск ${manifest.displayName}…`,
+        message: `Этап 4/4 · Запуск ${manifest.displayName}…`,
         detail: `${manifest.minecraft} · ${manifest.loader.type} ${manifest.loader.version}`,
         percent: 99,
         cancellable: false,
@@ -593,11 +675,24 @@ export class LauncherOrchestrator {
       this.emitState();
       return { ok: true };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.logger.error('orchestrator', `Ошибка запуска: ${msg}`);
+      const isCancelled = signal.aborted || (err instanceof Error && err.name === 'AbortError');
       this.currentGameProc = null;
       this.isBusy = false;
       this.launchAbort = null;
+
+      if (isCancelled) {
+        this.logger.info('orchestrator', 'Запуск отменён пользователем.');
+        this.emitProgress({
+          stage: 'idle',
+          message: 'Загрузка отменена',
+          percent: 0,
+        });
+        this.emitState();
+        return { ok: false, cancelled: true };
+      }
+
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error('orchestrator', `Ошибка запуска: ${msg}`);
       this.emitProgress({
         stage: 'error',
         message: 'Не удалось запустить игру',

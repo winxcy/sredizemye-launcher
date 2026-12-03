@@ -687,5 +687,26 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     expect(ping.playersOnline).toBe(3);
     expect(ping.playersMax).toBe(25);
     expect(ping.motd).toBe('СРЕДИЗЕМЬЕ');
+
+    // Closed port must map to friendly Russian error, never raw ECONNREFUSED
+    const refused = await pingMinecraftServer('127.0.0.1', port, 1000);
+    expect(refused.online).toBe(false);
+    expect(refused.error).toBe('Сервер выключен или перезагружается');
+  });
+
+  it('classifies Minecraft ERROR/WARN/stderr lines while keeping minecraft source', () => {
+    const logger = new LauncherLogger();
+    logger.game('[Render thread/INFO]: Sound engine started');
+    logger.game('[Worker-Main-1/WARN]: Missing texture fallback');
+    logger.game('[main/ERROR]: Failed to load datapack');
+    logger.game('[STDERR] java.lang.RuntimeException: boom', true);
+
+    const logs = logger.getRecent();
+    expect(logs.map((l) => [l.source, l.level])).toEqual([
+      ['minecraft', 'game'],
+      ['minecraft', 'warn'],
+      ['minecraft', 'error'],
+      ['minecraft', 'error'],
+    ]);
   });
 });

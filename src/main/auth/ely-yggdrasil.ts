@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { AccountProfile, LoginRequest, LoginResult } from '../../shared/types';
+import type { AccountProfile, LoginRequest, LoginResult, RefreshSkinResult } from '../../shared/types';
 import { ELY_BY } from '../../shared/constants';
 import { formatDashedUuid, offlineUuid, sha256Buffer } from '../../shared/crypto';
 import type { LauncherLogger } from '../logger';
@@ -32,7 +32,7 @@ interface ElySkinTexturePayload {
 export type SessionCheckStatus =
   | { status: 'valid'; account: AccountProfile; accessToken: string }
   | { status: 'offline-cached'; account: AccountProfile; accessToken: string }
-  | { status: 'invalid'; reason: string }
+  | { status: 'invalid'; reason: string; sessionExpired?: boolean }
   | { status: 'offline-account'; account: AccountProfile };
 
 export class ElyAuthService {
@@ -209,7 +209,11 @@ export class ElyAuthService {
 
     const token = this.tokenStore.getAccessToken();
     if (!token) {
-      return { status: 'invalid', reason: 'Токен сессии недоступен — войдите в Ely.by заново.' };
+      return {
+        status: 'invalid',
+        reason: 'Токен сессии недоступен — войдите в Ely.by заново.',
+        sessionExpired: true,
+      };
     }
     this.logger.registerSecret(token);
 
@@ -264,7 +268,11 @@ export class ElyAuthService {
             return { status: 'valid', account: refreshed, accessToken: data.accessToken };
           }
         }
-        return { status: 'invalid', reason: 'Сессия Ely.by истекла — выполните вход заново.' };
+        return {
+          status: 'invalid',
+          reason: 'Сессия Ely.by истекла — выполните вход заново.',
+          sessionExpired: true,
+        };
       }
 
       this.logger.warn('auth', `Ely.by вернул HTTP ${valResp.status} — используем кэшированную сессию.`);
@@ -280,12 +288,20 @@ export class ElyAuthService {
    * Fetch and cache Ely.by skin PNG; discards result if user logged out or switched accounts mid-request.
    */
   async refreshSkin(force = false): Promise<AccountProfile | null> {
+    const res = await this.refreshSkinWithStatus(force);
+    return res.account;
+  }
+
+  async refreshSkinWithStatus(force = false): Promise<RefreshSkinResult> {
     const startMeta = this.tokenStore.getMeta();
     const account = this.getCurrentAccount();
-    if (!account || !startMeta.account) return null;
+    if (!account || !startMeta.account) {
+      return { ok: false, account: null, error: 'Аккаунт не подключён' };
+    }
 
     const expectedGen = startMeta.generation;
     const bust = force ? `?t=${Date.now()}` : '';
+    let fetchedFresh = false;
     try {
       const texResp = await fetch(
         `${this.skinsBase}/textures/${encodeURIComponent(account.username)}${bust}`,
@@ -304,6 +320,7 @@ export class ElyAuthService {
 
       if (texResp.ok) {
         const payload = (await texResp.json()) as ElySkinTexturePayload;
+        fetchedFresh = true;
         if (payload.SKIN?.url) {
           skinUrl = payload.SKIN.url;
           skinModel = payload.SKIN.metadata?.model === 'slim' ? 'slim' : 'classic';
@@ -326,6 +343,7 @@ export class ElyAuthService {
         if (imgResp.ok) {
           const buf = Buffer.from(await imgResp.arrayBuffer());
           if (buf.length > 64 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+            fetchedFresh = true;
             skinHash = sha256Buffer(buf);
             const cacheFile = path.join(this.skinCacheDir, `${skinHash}.png`);
             if (!fs.existsSync(cacheFile)) {
@@ -360,20 +378,28 @@ export class ElyAuthService {
       // Guard against resurrecting a logged-out or switched account!
       const applied = this.tokenStore.updateAccountMetaIfGenerationMatches(expectedGen, metaOnly);
       if (!applied) {
-        return this.getCurrentAccount();
+        return { ok: false, fromCache: true, account: this.getCurrentAccount() };
       }
 
-      return {
+      const updated: AccountProfile = {
         ...metaOnly,
         skinDataUrl,
         capeDataUrl,
       };
+      return {
+        ok: fetchedFresh,
+        fromCache: !fetchedFresh,
+        account: updated,
+      };
     } catch (err) {
-      this.logger.warn(
-        'auth',
-        `Не удалось обновить скин Ely.by (${err instanceof Error ? err.message : String(err)}) — показан кэш.`,
-      );
-      return this.getCurrentAccount();
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn('auth', `Не удалось обновить скин Ely.by (${msg}) — показан кэш.`);
+      return {
+        ok: false,
+        fromCache: true,
+        account: this.getCurrentAccount(),
+        error: msg,
+      };
     }
   }
 

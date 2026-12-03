@@ -651,7 +651,7 @@ export class XmclGameEngine {
     });
 
     // Line-buffered stdout/stderr forwarding (prevents split-chunk secret redaction leaks!)
-    const attachLineStream = (stream: NodeJS.ReadableStream | null, prefix: string) => {
+    const attachLineStream = (stream: NodeJS.ReadableStream | null, prefix: string, isStderr: boolean) => {
       if (!stream) return;
       let remainder = '';
       stream.on('data', (chunk: Buffer) => {
@@ -659,18 +659,18 @@ export class XmclGameEngine {
         const lines = remainder.split(/\r?\n/);
         remainder = lines.pop() ?? '';
         for (const line of lines) {
-          if (line.trim()) this.logger.game(prefix ? `${prefix}${line}` : line);
+          if (line.trim()) this.logger.game(prefix ? `${prefix}${line}` : line, isStderr);
         }
       });
       stream.on('end', () => {
         if (remainder.trim()) {
-          this.logger.game(prefix ? `${prefix}${remainder}` : remainder);
+          this.logger.game(prefix ? `${prefix}${remainder}` : remainder, isStderr);
           remainder = '';
         }
       });
     };
-    attachLineStream(proc.stdout, '');
-    attachLineStream(proc.stderr, '[STDERR] ');
+    attachLineStream(proc.stdout, '', false);
+    attachLineStream(proc.stderr, '[STDERR] ', true);
 
     let exitNotified = false;
     const notifyOnce = (info: { code: number | null; signal: string | null; crashReportLocation?: string }) => {

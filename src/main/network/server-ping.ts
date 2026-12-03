@@ -45,6 +45,23 @@ function flattenMotd(desc: unknown): string {
   return '';
 }
 
+function formatPingError(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes('timeout') || lower.includes('etimedout')) {
+    return 'Сервер не ответил';
+  }
+  if (lower.includes('econnrefused')) {
+    return 'Сервер выключен или перезагружается';
+  }
+  if (lower.includes('enotfound') || lower.includes('eai_again')) {
+    return 'Нет подключения к сети';
+  }
+  if (lower.includes('ehostunreach') || lower.includes('enetunreach') || lower.includes('econnreset')) {
+    return 'Сервер недоступен';
+  }
+  return 'Сервер не ответил';
+}
+
 /**
  * Perform a non-blocking Minecraft Server List Ping (SLP, protocol 767 for MC 1.21.1)
  * with an absolute deadline, frame size cap, and clean settlement on early EOF/close.
@@ -75,7 +92,7 @@ export async function pingMinecraftServer(
         playersOnline: 0,
         playersMax: 0,
         checkedAt,
-        error: 'Таймаут ответа сервера',
+        error: 'Сервер не ответил',
       });
     }, timeoutMs);
 
@@ -165,7 +182,7 @@ export async function pingMinecraftServer(
         playersOnline: 0,
         playersMax: 0,
         checkedAt,
-        error: 'Таймаут ответа сервера',
+        error: 'Сервер не ответил',
       });
     });
 
@@ -185,7 +202,7 @@ export async function pingMinecraftServer(
         playersOnline: 0,
         playersMax: 0,
         checkedAt,
-        error: 'Соединение закрыто',
+        error: 'Сервер не ответил',
       });
     });
 
@@ -195,7 +212,7 @@ export async function pingMinecraftServer(
         playersOnline: 0,
         playersMax: 0,
         checkedAt,
-        error: err.message,
+        error: formatPingError(err.message),
       });
     });
   });

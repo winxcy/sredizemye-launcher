@@ -56,6 +56,49 @@ function createDefaultRangerSkinDataUrl(): string {
   return c.toDataURL('image/png');
 }
 
+const Fallback2DHead: React.FC<{ skinSrc: string; width: number; height: number }> = ({
+  skinSrc,
+  width,
+  height,
+}) => {
+  const headCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = headCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const img = new Image();
+    img.onload = () => {
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // Base face (8,8,8,8) + overlay helmet layer (40,8,8,8)
+      ctx.drawImage(img, 8, 8, 8, 8, 4, 4, 88, 88);
+      if (img.width >= 64) {
+        ctx.drawImage(img, 40, 8, 8, 8, 0, 0, 96, 96);
+      }
+    };
+    img.src = skinSrc;
+  }, [skinSrc]);
+
+  return (
+    <div
+      style={{ width, height }}
+      className="flex flex-col items-center justify-center gap-2 text-center p-3"
+    >
+      <canvas
+        ref={headCanvasRef}
+        width={96}
+        height={96}
+        className="w-24 h-24 border-2 border-[#3c9e35] bg-[#101510]"
+        style={{ imageRendering: 'pixelated' }}
+      />
+      <span className="text-[10px] text-zinc-400">2D-превью скина</span>
+    </div>
+  );
+};
+
 export const SkinViewer3D: React.FC<Props> = ({
   skinDataUrl,
   capeDataUrl,
@@ -69,6 +112,10 @@ export const SkinViewer3D: React.FC<Props> = ({
   const loadGenRef = useRef(0);
   const [webglFailed, setWebglFailed] = useState(false);
 
+  if (!fallbackSkinRef.current && typeof document !== 'undefined') {
+    fallbackSkinRef.current = createDefaultRangerSkinDataUrl();
+  }
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -77,6 +124,10 @@ export const SkinViewer3D: React.FC<Props> = ({
       fallbackSkinRef.current = createDefaultRangerSkinDataUrl();
     }
 
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
     try {
       const viewer = new SkinViewer({
         canvas,
@@ -84,11 +135,13 @@ export const SkinViewer3D: React.FC<Props> = ({
         height,
         skin: skinDataUrl || fallbackSkinRef.current,
       });
-      viewer.zoom = 0.82;
+      viewer.zoom = 0.84;
       viewer.fov = 50;
-      viewer.autoRotate = true;
-      viewer.autoRotateSpeed = 0.55;
-      viewer.animation = new IdleAnimation();
+      // Start at a flattering front three-quarter angle instead of side-on
+      viewer.playerObject.rotation.y = 0.42;
+      viewer.autoRotate = !reducedMotion;
+      viewer.autoRotateSpeed = 0.45;
+      viewer.animation = reducedMotion ? null : new IdleAnimation();
       viewer.controls.enableZoom = false;
       viewer.controls.enablePan = false;
       viewerRef.current = viewer;
@@ -100,7 +153,7 @@ export const SkinViewer3D: React.FC<Props> = ({
         viewerRef.current = null;
       };
     } catch {
-      // Graceful 2D fallback when WebGL is unavailable (e.g. headless/old GPU/VM)
+      // Graceful 2D head fallback when WebGL is unavailable (headless / old GPU / VM)
       setWebglFailed(true);
       return undefined;
     }
@@ -140,15 +193,11 @@ export const SkinViewer3D: React.FC<Props> = ({
 
   if (webglFailed) {
     return (
-      <div
-        style={{ width, height }}
-        className="flex flex-col items-center justify-center gap-2 text-center p-3"
-      >
-        <div className="w-16 h-16 bg-[#0e4b11] border-2 border-[#4bd442] flex items-center justify-center text-2xl font-black text-white">
-          MC
-        </div>
-        <span className="text-[10px] text-zinc-400">3D WebGL недоступен</span>
-      </div>
+      <Fallback2DHead
+        skinSrc={skinDataUrl || fallbackSkinRef.current || ''}
+        width={width}
+        height={height}
+      />
     );
   }
 
