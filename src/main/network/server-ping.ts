@@ -152,14 +152,29 @@ export async function pingMinecraftServer(
 
         const payload = JSON.parse(jsonStr) as {
           version?: { name?: string };
-          players?: { online?: number; max?: number };
+          players?: {
+            online?: number;
+            max?: number;
+            sample?: Array<{ name?: string; id?: string }>;
+          };
           description?: unknown;
         };
+
+        const playersSample = Array.isArray(payload.players?.sample)
+          ? payload.players!.sample
+              .filter((p) => typeof p?.name === 'string' && p.name.trim().length > 0)
+              .slice(0, 8)
+              .map((p) => ({
+                name: p.name!.trim(),
+                id: typeof p.id === 'string' ? p.id : p.name!.trim(),
+              }))
+          : undefined;
 
         finish({
           online: true,
           playersOnline: payload.players?.online ?? 0,
           playersMax: payload.players?.max ?? 0,
+          playersSample,
           version: payload.version?.name,
           motd: flattenMotd(payload.description),
           latencyMs: Date.now() - startedAt,

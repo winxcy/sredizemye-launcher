@@ -21,6 +21,7 @@ interface PackYamlProfile {
   displayName: string;
   subtitle?: string;
   announcement?: string;
+  changelog?: string[];
   backgroundUrl?: string;
   instanceId: string;
   copyUserPrefsFrom?: string | null;
@@ -414,6 +415,7 @@ async function main(): Promise<void> {
       displayName: prof.displayName,
       subtitle: prof.subtitle,
       announcement: prof.announcement,
+      changelog: Array.isArray(prof.changelog) ? prof.changelog.map(String) : undefined,
       backgroundUrl: prof.backgroundUrl,
       instanceId: prof.instanceId,
       copyUserPrefsFrom: prof.copyUserPrefsFrom ?? null,

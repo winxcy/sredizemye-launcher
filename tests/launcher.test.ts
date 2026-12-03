@@ -29,6 +29,7 @@ import { TokenStore, type SecretCipher } from '../src/main/auth/token-store';
 import { ElyAuthService } from '../src/main/auth/ely-yggdrasil';
 import { Ed25519LauncherUpdater, currentPlatformKey } from '../src/main/updater/ed25519-updater';
 import { pingMinecraftServer } from '../src/main/network/server-ping';
+import { diagnoseMinecraftCrash } from '../src/main/orchestrator';
 
 function mkTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -657,7 +658,14 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
   it('pings a Minecraft Server List Ping TCP server cleanly', async () => {
     const responseJson = JSON.stringify({
       version: { name: '1.21.1', protocol: 767 },
-      players: { max: 25, online: 3 },
+      players: {
+        max: 25,
+        online: 3,
+        sample: [
+          { name: 'winxcy', id: 'd4a19199-4bd1-3ff9-a40f-c50add86da08' },
+          { name: 't0nuki', id: 'd8cbe6e7-6440-365c-a833-a4fd02409919' },
+        ],
+      },
       description: { text: '§2СРЕДИЗЕМЬЕ' },
     });
     const jsonBuf = Buffer.from(responseJson, 'utf8');
@@ -686,12 +694,24 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     expect(ping.online).toBe(true);
     expect(ping.playersOnline).toBe(3);
     expect(ping.playersMax).toBe(25);
+    expect(ping.playersSample?.map((p) => p.name)).toEqual(['winxcy', 't0nuki']);
     expect(ping.motd).toBe('СРЕДИЗЕМЬЕ');
 
     // Closed port must map to friendly Russian error, never raw ECONNREFUSED
     const refused = await pingMinecraftServer('127.0.0.1', port, 1000);
     expect(refused.online).toBe(false);
     expect(refused.error).toBe('Сервер выключен или перезагружается');
+  });
+
+  it('diagnoses common Minecraft crash causes in Russian', () => {
+    const oom = diagnoseMinecraftCrash(1, 'java.lang.OutOfMemoryError: Java heap space');
+    expect(oom.probableCause).toMatch(/оперативной памяти/i);
+
+    const gl = diagnoseMinecraftCrash(-1073740791, 'GLFW error 65542: WGL: The driver does not appear to support OpenGL');
+    expect(gl.probableCause).toMatch(/графического драйвера/i);
+
+    const mod = diagnoseMinecraftCrash(1, 'net.neoforged.fml.ModLoadingException: Failed to load mod');
+    expect(mod.probableCause).toMatch(/мод/i);
   });
 
   it('classifies Minecraft ERROR/WARN/stderr lines while keeping minecraft source', () => {

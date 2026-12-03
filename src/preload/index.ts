@@ -21,6 +21,7 @@ const api: SredizemyeApi = {
   play: () => ipcRenderer.invoke('launcher:play'),
   cancelLaunch: () => ipcRenderer.invoke('launcher:cancelLaunch'),
   killGame: () => ipcRenderer.invoke('launcher:killGame'),
+  clearCrash: () => ipcRenderer.invoke('launcher:clearCrash'),
   repairPack: () => ipcRenderer.invoke('launcher:repairPack'),
   applyLauncherUpdate: () => ipcRenderer.invoke('launcher:applyLauncherUpdate'),
   exportDiagnostics: () => ipcRenderer.invoke('launcher:exportDiagnostics'),

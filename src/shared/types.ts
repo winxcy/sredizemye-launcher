@@ -64,6 +64,7 @@ export interface PackManifest {
   displayName: string;
   subtitle?: string;
   announcement?: string;
+  changelog?: string[];
   backgroundUrl?: string;
   instanceId: string;
   copyUserPrefsFrom?: string | null;
@@ -173,15 +174,30 @@ export interface LaunchProgress {
   cancellable?: boolean;
 }
 
+export interface ServerPlayerSample {
+  name: string;
+  id: string;
+}
+
 export interface ServerPingResult {
   online: boolean;
   playersOnline: number;
   playersMax: number;
+  playersSample?: ServerPlayerSample[];
   version?: string;
   motd?: string;
   latencyMs?: number;
   checkedAt: string;
   error?: string;
+}
+
+export interface CrashDiagnosis {
+  exitCode: number;
+  title: string;
+  probableCause: string;
+  suggestion: string;
+  crashFile?: string;
+  occurredAt: string;
 }
 
 export interface PackUpdateDiff {
@@ -247,6 +263,7 @@ export interface AppBootstrapState {
   serverPing: ServerPingResult | null;
   offlineModeBanner: string | null;
   displacedMods: string[];
+  lastCrash?: CrashDiagnosis | null;
 }
 
 export interface PlayResult {
@@ -276,6 +293,7 @@ export interface SredizemyeApi {
   play: () => Promise<PlayResult>;
   cancelLaunch: () => Promise<void>;
   killGame: () => Promise<void>;
+  clearCrash: () => Promise<void>;
   repairPack: () => Promise<PlayResult>;
   applyLauncherUpdate: () => Promise<{ ok: boolean; message?: string; error?: string }>;
   exportDiagnostics: () => Promise<{ ok: boolean; path?: string; error?: string }>;

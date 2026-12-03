@@ -18,6 +18,9 @@ profiles:
     displayName: "Create: Aeronautics"
     subtitle: "Дирижабли, заводы Create, 3D-карта и голосовой чат"
     announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Стройте дирижабли Create: Aeronautics, общайтесь в голосовом чате и исследуйте 3D-карту мира."
+    changelog:
+      - "Синхронизированы все 19 модов под текущий живой сервер"
+      - "Обновлён Create: Aeronautics 1.3.3 и клиентская оптимизация Sodium"
     instanceId: sredizemye-s1-1.21.1
     copyUserPrefsFrom: null
     version: "1.0.1"

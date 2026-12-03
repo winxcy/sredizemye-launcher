@@ -283,6 +283,7 @@ if (!gotSingleLock) {
     handleTrusted('launcher:play', () => orchestrator!.play());
     handleTrusted('launcher:cancelLaunch', () => orchestrator!.cancelLaunch());
     handleTrusted('launcher:killGame', () => orchestrator!.killGame());
+    handleTrusted('launcher:clearCrash', () => orchestrator!.clearCrash());
     handleTrusted('launcher:repairPack', () => orchestrator!.repairPack());
     handleTrusted('launcher:getRecentLogs', () => orchestrator!.logger.getRecent());
 

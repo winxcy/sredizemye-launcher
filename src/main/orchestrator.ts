@@ -5,6 +5,7 @@ import type { ChildProcess } from 'child_process';
 import type {
   AppBootstrapState,
   ChannelPointer,
+  CrashDiagnosis,
   EngineLock,
   LauncherSettings,
   LauncherUpdateInfo,
@@ -45,6 +46,71 @@ export interface OrchestratorOptions {
   onCloseForLaunch?: () => void;
 }
 
+export function diagnoseMinecraftCrash(
+  exitCode: number,
+  recentLogs: string,
+  crashReportLocation?: string,
+): CrashDiagnosis {
+  const crashFile = crashReportLocation ? path.basename(crashReportLocation) : undefined;
+  const occurredAt = new Date().toISOString();
+
+  if (
+    exitCode === 137 ||
+    /OutOfMemoryError|GC overhead limit exceeded|Cannot allocate memory/i.test(recentLogs)
+  ) {
+    return {
+      exitCode,
+      title: 'Игра закрылась с ошибкой',
+      probableCause: 'Не хватило оперативной памяти (RAM).',
+      suggestion: 'Выделите 6–8 ГБ в настройках лаунчера и закройте тяжёлые программы (браузер).',
+      crashFile,
+      occurredAt,
+    };
+  }
+
+  if (/UnsupportedClassVersionError|NoClassDefFoundError|could not find or load main class/i.test(recentLogs)) {
+    return {
+      exitCode,
+      title: 'Игра закрылась с ошибкой',
+      probableCause: 'Повреждена установка Java или системных библиотек игры.',
+      suggestion: 'Нажмите «Починить сборку» — лаунчер перепроверит Java и файлы игры.',
+      crashFile,
+      occurredAt,
+    };
+  }
+
+  if (/GLFW|OpenGL|Pixel format not accelerated|nvoglv|atio6axx|ig[0-9]+icd/i.test(recentLogs)) {
+    return {
+      exitCode,
+      title: 'Игра закрылась с ошибкой',
+      probableCause: 'Сбой графического драйвера (OpenGL / видеокарта).',
+      suggestion: 'Обновите драйвер видеокарты и попробуйте запустить игру снова.',
+      crashFile,
+      occurredAt,
+    };
+  }
+
+  if (/ModLoadingException|Missing or unsupported mandatory dependencies|MixinApplyError/i.test(recentLogs)) {
+    return {
+      exitCode,
+      title: 'Игра закрылась с ошибкой',
+      probableCause: 'Повреждён или конфликтует файл одного из модов.',
+      suggestion: 'Нажмите «Починить сборку» — лаунчер сверит все моды по SHA-256.',
+      crashFile,
+      occurredAt,
+    };
+  }
+
+  return {
+    exitCode,
+    title: 'Игра закрылась с ошибкой',
+    probableCause: `Процесс Minecraft неожиданно завершился (код ${exitCode}).`,
+    suggestion: 'Попробуйте «Починить сборку» или сохраните архив диагностики, чтобы отправить администратору.',
+    crashFile,
+    occurredAt,
+  };
+}
+
 export class LauncherOrchestrator {
   readonly logger: LauncherLogger;
   readonly net: MirrorNetworkClient;
@@ -67,6 +133,7 @@ export class LauncherOrchestrator {
   private serverPing: ServerPingResult | null = null;
   private offlineModeBanner: string | null = null;
   private displacedMods: string[] = [];
+  private lastCrash: CrashDiagnosis | null = null;
 
   private progress: LaunchProgress = {
     stage: 'idle',
@@ -259,6 +326,7 @@ export class LauncherOrchestrator {
       serverPing: this.serverPing,
       offlineModeBanner: this.offlineModeBanner,
       displacedMods: [...this.displacedMods],
+      lastCrash: this.lastCrash,
     };
   }
 
@@ -445,6 +513,11 @@ export class LauncherOrchestrator {
     }
   }
 
+  clearCrash(): void {
+    this.lastCrash = null;
+    this.emitState();
+  }
+
   async repairPack(): Promise<PlayResult> {
     return this.play({ forceVerify: true, skipLaunch: true });
   }
@@ -455,6 +528,7 @@ export class LauncherOrchestrator {
     }
 
     this.isBusy = true;
+    this.lastCrash = null;
     this.launchAbort = new AbortController();
     const signal = this.launchAbort.signal;
     this.displacedMods = [];
@@ -562,14 +636,14 @@ export class LauncherOrchestrator {
       );
       checkAborted();
 
-      // 6. Sync managed mods & configs transactionally
+      // 6. Sync managed mods & configs transactionally (SHA-256 verification always enforced)
       const syncRes = await this.syncer.sync(
         manifest,
         bundle.profileRef.manifestSha256,
         gameDir,
         {
           signal,
-          forceVerify: opts?.forceVerify ?? this.settings.verifyBeforeLaunch,
+          forceVerify: true,
           onProgress: (p) => this.emitProgress({ ...p, message: `Этап 3/4 · ${p.message}` }),
         },
       );
@@ -645,15 +719,30 @@ export class LauncherOrchestrator {
           this.currentGameProc = null;
           this.isBusy = false;
           if (code !== 0 && code !== null) {
+            const recentTail = this.logger
+              .getRecent()
+              .filter((e) => e.source === 'minecraft' || e.level === 'error')
+              .slice(-40)
+              .map((e) => e.text)
+              .join('\n');
+            let crashText = recentTail;
+            if (crashReportLocation && fs.existsSync(crashReportLocation)) {
+              try {
+                crashText += '\n' + fs.readFileSync(crashReportLocation, 'utf8').slice(0, 4000);
+              } catch {
+                // ignore unreadable crash file
+              }
+            }
+            const diagnosis = diagnoseMinecraftCrash(code, crashText, crashReportLocation);
+            this.lastCrash = diagnosis;
             this.emitProgress({
               stage: 'error',
-              message: `Игра завершилась с ошибкой (код ${code})`,
-              detail: crashReportLocation
-                ? `Отчёт о сбое: ${path.basename(crashReportLocation)}`
-                : 'Откройте логи или экспортируйте диагностику.',
+              message: diagnosis.title,
+              detail: diagnosis.probableCause,
               percent: 0,
             });
           } else {
+            this.lastCrash = null;
             this.emitProgress({
               stage: 'idle',
               message: 'Готов к запуску',

@@ -73,7 +73,6 @@ const Fallback2DHead: React.FC<{ skinSrc: string; width: number; height: number 
     img.onload = () => {
       ctx.imageSmoothingEnabled = false;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      // Base face (8,8,8,8) + overlay helmet layer (40,8,8,8)
       ctx.drawImage(img, 8, 8, 8, 8, 4, 4, 88, 88);
       if (img.width >= 64) {
         ctx.drawImage(img, 40, 8, 8, 8, 0, 0, 96, 96);
@@ -91,7 +90,7 @@ const Fallback2DHead: React.FC<{ skinSrc: string; width: number; height: number 
         ref={headCanvasRef}
         width={96}
         height={96}
-        className="w-24 h-24 border border-[#dfaa4c]/40 bg-[#111514]"
+        className="w-24 h-24 border border-white/15 bg-[#111514]"
         style={{ imageRendering: 'pixelated' }}
       />
       <span className="text-[10px] text-zinc-400">2D-превью скина</span>
@@ -110,6 +109,7 @@ export const SkinViewer3D: React.FC<Props> = ({
   const viewerRef = useRef<SkinViewer | null>(null);
   const fallbackSkinRef = useRef<string | null>(null);
   const loadGenRef = useRef(0);
+  const userInteractedRef = useRef(false);
   const [webglFailed, setWebglFailed] = useState(false);
 
   if (!fallbackSkinRef.current && typeof document !== 'undefined') {
@@ -128,6 +128,12 @@ export const SkinViewer3D: React.FC<Props> = ({
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
+    let swayRaf = 0;
+    const onPointerDown = () => {
+      userInteractedRef.current = true;
+    };
+    canvas.addEventListener('pointerdown', onPointerDown);
+
     try {
       const viewer = new SkinViewer({
         canvas,
@@ -136,24 +142,39 @@ export const SkinViewer3D: React.FC<Props> = ({
         skin: skinDataUrl || fallbackSkinRef.current,
       });
       viewer.zoom = 0.88;
-      viewer.fov = 48;
-      // Start at a flattering front three-quarter angle instead of side-on
-      viewer.playerObject.rotation.y = 0.38;
-      viewer.autoRotate = !reducedMotion;
-      viewer.autoRotateSpeed = 0.4;
+      viewer.fov = 46;
+      // Keep character in a flattering front 3/4 pose — never auto-spin 360° edge-on!
+      const baseYaw = 0.36; // ~21° three-quarter angle
+      const swayAmplitude = 0.38; // ±22° gentle breathing sway around 3/4 pose
+      viewer.playerObject.rotation.y = baseYaw;
+      viewer.autoRotate = false;
       viewer.animation = reducedMotion ? null : new IdleAnimation();
       viewer.controls.enableZoom = false;
       viewer.controls.enablePan = false;
       viewerRef.current = viewer;
       setWebglFailed(false);
 
+      if (!reducedMotion) {
+        const started = performance.now();
+        const tick = (now: number) => {
+          if (!userInteractedRef.current && viewerRef.current) {
+            const elapsedSec = (now - started) / 1000;
+            viewerRef.current.playerObject.rotation.y = baseYaw + Math.sin(elapsedSec * 0.55) * swayAmplitude;
+          }
+          swayRaf = requestAnimationFrame(tick);
+        };
+        swayRaf = requestAnimationFrame(tick);
+      }
+
       return () => {
+        cancelAnimationFrame(swayRaf);
+        canvas.removeEventListener('pointerdown', onPointerDown);
         loadGenRef.current++;
         viewer.dispose();
         viewerRef.current = null;
       };
     } catch {
-      // Graceful 2D head fallback when WebGL is unavailable (headless / old GPU / VM)
+      canvas.removeEventListener('pointerdown', onPointerDown);
       setWebglFailed(true);
       return undefined;
     }

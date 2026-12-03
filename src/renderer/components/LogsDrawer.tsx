@@ -88,8 +88,8 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
       >
         <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-[#dfaa4c]" />
-            <span id="logs-drawer-title" className="text-sm font-extrabold uppercase tracking-wider text-[#f3d691]">
+            <Terminal className="w-4 h-4 text-[#64bd86]" />
+            <span id="logs-drawer-title" className="text-sm font-bold text-white">
               Консоль и журнал
             </span>
           </div>
@@ -100,7 +100,7 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
               title="Скопировать показанные строки с полным временем"
               className="mc-btn-matte px-2.5 py-1 text-xs text-zinc-200 inline-flex items-center gap-1.5"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-[#6ec08d]" /> : <Copy className="w-3.5 h-3.5 text-zinc-400" />}
+              {copied ? <Check className="w-3.5 h-3.5 text-[#64bd86]" /> : <Copy className="w-3.5 h-3.5 text-zinc-400" />}
               {copied ? 'Скопировано' : 'Копировать показанное'}
             </button>
             <button
@@ -109,7 +109,7 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
               title="Сохранить полный архив логов лаунчера и краш-репортов Minecraft"
               className="mc-btn-matte px-2.5 py-1 text-xs text-zinc-200 inline-flex items-center gap-1.5"
             >
-              <FileArchive className="w-3.5 h-3.5 text-[#dfaa4c]" />
+              <FileArchive className="w-3.5 h-3.5 text-zinc-300" />
               Диагностика ZIP
             </button>
             <button
@@ -138,9 +138,9 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
               role="tab"
               aria-selected={filter === id}
               onClick={() => setFilter(id)}
-              className={`px-3 py-1 text-xs font-bold transition ${
+              className={`px-3 py-1 text-xs font-semibold transition ${
                 filter === id
-                  ? 'bg-[#2f7d4e]/35 text-white border-b-2 border-[#dfaa4c]'
+                  ? 'bg-[#2f7d4e]/30 text-white border-b-2 border-[#64bd86]'
                   : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
               }`}
             >
@@ -164,7 +164,7 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
                   entry.level === 'error'
                     ? 'text-red-300'
                     : entry.level === 'warn'
-                      ? 'text-[#f0c774]'
+                      ? 'text-amber-300'
                       : entry.level === 'game'
                         ? 'text-zinc-200'
                         : 'text-[#8ad0a4]'
@@ -172,8 +172,8 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
               >
                 <span className="text-[#96a49d]">[{formatLocalTime(entry.ts)}]</span>{' '}
                 <span className="text-[#b3c0b9]">[{entry.source}]</span>{' '}
-                {entry.level === 'error' && <span className="font-bold text-red-400">[ОШИБКА] </span>}
-                {entry.level === 'warn' && <span className="font-bold text-[#dfaa4c]">[ПРЕДУПР.] </span>}
+                {entry.level === 'error' && <span className="font-bold text-red-400">[Ошибка] </span>}
+                {entry.level === 'warn' && <span className="font-bold text-amber-400">[Предупр.] </span>}
                 {entry.text}
               </div>
             ))
