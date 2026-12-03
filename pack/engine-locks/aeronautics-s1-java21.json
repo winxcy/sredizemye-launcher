@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-03T10:53:30.210Z",
+  "minecraft": "1.21.1",
+  "minecraftVersionJsonUrl": "https://piston-meta.mojang.com/v1/packages/ff28881989ffb510d0a02b605b0aeff6aebc314b/1.21.1.json",
+  "minecraftVersionJsonSha1": "ff28881989ffb510d0a02b605b0aeff6aebc314b",
+  "loaderInstallerUrl": "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-installer.jar",
+  "loaderInstallerSha1": "616fbe33217edd12e7a74b0264176efa831a1cdd",
+  "loader": {
+    "type": "neoforge",
+    "version": "21.1.268"
+  },
+  "javaMajor": 21,
+  "javaRuntimes": {
+    "win32-x64": {
+      "major": 21,
+      "version": "jdk-21.0.13.1+2",
+      "arch": "x64",
+      "platform": "win32",
+      "archiveType": "zip",
+      "size": 205447663,
+      "sha256": "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2",
+      "urls": [
+        "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
+        "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk/x64/windows/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip"
+      ]
+    },
+    "darwin-arm64": {
+      "major": 21,
+      "version": "jdk-21.0.13.1+2",
+      "arch": "arm64",
+      "platform": "darwin",
+      "archiveType": "tar.gz",
+      "size": 199772678,
+      "sha256": "48067f2b7c958ed104a9d8a5749be7d25220b0a356b4d2d1bcfaab3e16ad0b14",
+      "urls": [
+        "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz",
+        "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk/aarch64/mac/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz"
+      ]
+    },
+    "linux-x64": {
+      "major": 21,
+      "version": "jdk-21.0.13.1+2",
+      "arch": "x64",
+      "platform": "linux",
+      "archiveType": "tar.gz",
+      "size": 207869899,
+      "sha256": "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e",
+      "urls": [
+        "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+        "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk/x64/linux/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz"
+      ]
+    }
+  },
+  "authlibInjector": {
+    "version": "1.2.8",
+    "filename": "authlib-injector-1.2.8.jar",
+    "size": 349681,
+    "sha256": "9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10",
+    "urls": [
+      "https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar",
+      "https://bmclapi2.bangbang93.com/mirrors/authlib-injector/artifact/56/authlib-injector-1.2.8.jar"
+    ]
+  }
+}

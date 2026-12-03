@@ -1,0 +1,257 @@
+{
+  "generatedAt": "2026-12-03T10:53:30.206Z",
+  "profiles": {
+    "aeronautics-s1": [
+      {
+        "path": "mods/CreateDragonsPlus-1.11.9.jar",
+        "policy": "managed",
+        "size": 1085674,
+        "sha256": "37f05a6775bbe811fe8c2833fa6289a1c704d0b25bdd5f239d343a5c6f62ed8a",
+        "sha1": "67ffcb61207a7dbc6b1e70f0473ddbacb19d44eb",
+        "urls": [
+          "https://cdn.modrinth.com/data/dzb1a5WV/versions/b0u9vk8C/CreateDragonsPlus-1.11.9.jar"
+        ]
+      },
+      {
+        "path": "mods/ImmediatelyFast-NeoForge-1.6.15+1.21.1.jar",
+        "policy": "managed",
+        "size": 368896,
+        "sha256": "7d7b1d7b9f71d5303e42b2fa45f222a5ab06e0ef5982abb6da5dd9cc449b3702",
+        "sha1": "f991166f7c82b493481c876e3c83c9fac4159671",
+        "urls": [
+          "https://cdn.modrinth.com/data/5ZwdcRci/versions/EJzmEPZV/ImmediatelyFast-NeoForge-1.6.15%2B1.21.1.jar"
+        ]
+      },
+      {
+        "path": "mods/Jade-1.21.1-NeoForge-15.10.6.jar",
+        "policy": "managed",
+        "size": 726853,
+        "sha256": "276f1f65a20d04f536989c4f311949d770b52c440c23c2b904a08860f3c93810",
+        "sha1": "88ee316e68900080b017f60c12162e2731924cf8",
+        "urls": [
+          "https://cdn.modrinth.com/data/nvQzSEkH/versions/eYz2YBGT/Jade-1.21.1-NeoForge-15.10.6.jar"
+        ]
+      },
+      {
+        "path": "mods/appleskin-neoforge-mc1.21-3.0.9.jar",
+        "policy": "managed",
+        "size": 75804,
+        "sha256": "38b48dd6231341c9f964ce6e42c57ec866c6cc8f72bec938390a59bafb3922df",
+        "sha1": "81cf0e668f991f83ac8820c386fbd6c9c3602246",
+        "urls": [
+          "https://cdn.modrinth.com/data/EsAfCjCV/versions/uAKA6Laj/appleskin-neoforge-mc1.21-3.0.9.jar"
+        ]
+      },
+      {
+        "path": "mods/climbable_ropes-2.2.3.jar",
+        "policy": "managed",
+        "size": 104389,
+        "sha256": "d227c3206393c86f03599df3c5336bb66846738496c39e95f7c7de1843524c3d",
+        "sha1": "33c67a1602e84f23fc9e54786738b2110df93d27",
+        "urls": [
+          "https://cdn.modrinth.com/data/jImqv1M5/versions/MQNJGin9/climbable_ropes-2.2.3.jar"
+        ]
+      },
+      {
+        "path": "mods/copycats-3.0.11+mc.1.21.1-neoforge.jar",
+        "policy": "managed",
+        "size": 1805121,
+        "sha256": "eab9c71e0cc133c38f1063fc9c892599207240a1f0559ce1e3ecddc4ad7aa759",
+        "sha1": "020a921b43794bb2172d48a5e6ec4a4f56a681b9",
+        "urls": [
+          "https://cdn.modrinth.com/data/UT2M39wf/versions/zLlVJXf0/copycats-3.0.11%2Bmc.1.21.1-neoforge.jar"
+        ]
+      },
+      {
+        "path": "mods/create-1.21.1-6.0.10.jar",
+        "policy": "managed",
+        "size": 19123767,
+        "sha256": "ef87fe5709f1ba1f5b8bb20a2925b5afb4669e178fd6d8bf10c167759eefe37a",
+        "sha1": "0e97e49837bed766e6f28a4c95b04885d6acc353",
+        "urls": [
+          "https://cdn.modrinth.com/data/LNytGWDc/versions/UjX6dr61/create-1.21.1-6.0.10.jar"
+        ]
+      },
+      {
+        "path": "mods/create-aeronautics-bundled-1.21.1-1.3.3.jar",
+        "policy": "managed",
+        "size": 33133981,
+        "sha256": "f430c52eedc1a20f7458c9f5b07cc212fe90869bd302c69c6dedf7b75a2a5c9f",
+        "sha1": "fc2757dad6ac888fc7624865d8ad2d2e02fad8f3",
+        "urls": [
+          "https://cdn.modrinth.com/data/oWaK0Q19/versions/demX2roU/create-aeronautics-bundled-1.21.1-1.3.3.jar"
+        ]
+      },
+      {
+        "path": "mods/create-enchantment-industry-2.5.4b.jar",
+        "policy": "managed",
+        "size": 1607432,
+        "sha256": "0230b4dfa5af59bc91aef6a26f13165aeeec7026969ce39c823fc3d198e2241d",
+        "sha1": "48be078caf6be2b3e43787418625618dc39b7ae1",
+        "urls": [
+          "https://cdn.modrinth.com/data/JWGBpFUP/versions/L6VSDdC4/create-enchantment-industry-2.5.4b.jar"
+        ]
+      },
+      {
+        "path": "mods/create_aeronautics_transmission_linkage-0.2.9.jar",
+        "policy": "managed",
+        "size": 736565,
+        "sha256": "2b1015c61e66e6e9df0e74e819e2797882b9ca246afc431984858fce95752c41",
+        "sha1": "408317e1fe8b44512007df662a342888acf67871",
+        "urls": [
+          "https://cdn.modrinth.com/data/Y1dq5ioE/versions/WoUjC6d4/create_aeronautics_transmission_linkage-0.2.9.jar"
+        ]
+      },
+      {
+        "path": "mods/create_connected-1.3.4-mc1.21.1.jar",
+        "policy": "managed",
+        "size": 6806594,
+        "sha256": "3b270005503a0bad5912d20e58414e1e627cc394bb0bf34f9dd07c4bc2116ffe",
+        "sha1": "62d5040bc2411dda50b09187d721388255b285a1",
+        "urls": [
+          "https://cdn.modrinth.com/data/Vg5TIO6d/versions/nu0SRAzo/create_connected-1.3.4-mc1.21.1.jar"
+        ]
+      },
+      {
+        "path": "mods/createaddition-1.7.2.jar",
+        "policy": "managed",
+        "size": 1772844,
+        "sha256": "71e9c3ac39089e72c1e47a129a44e41eb55efc9534eecfdead8da8fb64313414",
+        "sha1": "8e7158d3144b1ee97e58092fe006675b0e09f6d8",
+        "urls": [
+          "https://cdn.modrinth.com/data/kU1G12Nn/versions/hsjVajlP/createaddition-1.7.2.jar"
+        ]
+      },
+      {
+        "path": "mods/createdeco-2.1.3.jar",
+        "policy": "managed",
+        "size": 3328498,
+        "sha256": "edacf1ad0bd6b9f1667d711650dc0cde604356d91caca7ca1ec428c2f9400c6e",
+        "sha1": "93d9eff58b46c6953e907d071e6be4e3ce07be38",
+        "urls": [
+          "https://cdn.modrinth.com/data/sMvUb4Rb/versions/qrcMVoBD/createdeco-2.1.3.jar"
+        ]
+      },
+      {
+        "path": "mods/createdieselgenerators-1.21.1-1.3.16.jar",
+        "policy": "managed",
+        "size": 3155795,
+        "sha256": "e04eba6ea9b959f0e8fdfe2aeceafd445ccd777a0a0e5aacd011123d49cdffcd",
+        "sha1": "93e12d7febbe8b032b8609a5994db90a928cf556",
+        "urls": [
+          "https://cdn.modrinth.com/data/ZM3tt6p1/versions/yzsE99E2/createdieselgenerators-1.21.1-1.3.16.jar"
+        ]
+      },
+      {
+        "path": "mods/entityculling-neoforge-1.12.2-mc1.21.1.jar",
+        "policy": "managed",
+        "size": 1524256,
+        "sha256": "9b4cf7678e8d3e5ee6a2110ca56d5be247c89bce28269804723f2c16c4c2f914",
+        "sha1": "c99da414f58cf75b97a9e6f0f688a12e3b6ae01b",
+        "urls": [
+          "https://cdn.modrinth.com/data/NNAgCjsB/versions/8uamSG2K/entityculling-neoforge-1.12.2-mc1.21.1.jar"
+        ]
+      },
+      {
+        "path": "mods/ferritecore-7.0.3-neoforge.jar",
+        "policy": "managed",
+        "size": 121559,
+        "sha256": "d87ea28262715ebff45b8a82d493e6b468e7a4521bc021df5d88302196d030a8",
+        "sha1": "9563692efb708b6b568df27a01ec52f6311928ef",
+        "urls": [
+          "https://cdn.modrinth.com/data/uXXizFIs/versions/x7kQWVju/ferritecore-7.0.3-neoforge.jar"
+        ]
+      },
+      {
+        "path": "mods/jei-1.21.1-neoforge-19.64.0.455.jar",
+        "policy": "managed",
+        "size": 2375741,
+        "sha256": "f7a9de3d7ee07eed8d293a1a1a0f6afaac556eb43c103523457bd07ebb551e7b",
+        "sha1": "f6d6fc08d54c40752926b570a2220471e8c45c1a",
+        "urls": [
+          "https://cdn.modrinth.com/data/u6dRKJwZ/versions/iv3KiVkE/jei-1.21.1-neoforge-19.64.0.455.jar"
+        ]
+      },
+      {
+        "path": "mods/lithium-neoforge-0.15.4+mc1.21.1.jar",
+        "policy": "managed",
+        "size": 774220,
+        "sha256": "488f33216030c1cb0baa33e59de3d657d08d5795a6c2080c8c8bbbc133fc8757",
+        "sha1": "97212e45c963730bbfc7c44780df99317814c21b",
+        "urls": [
+          "https://cdn.modrinth.com/data/gvQqBUqZ/versions/DDUrRVCA/lithium-neoforge-0.15.4%2Bmc1.21.1.jar"
+        ]
+      },
+      {
+        "path": "mods/mezz_config-1.21.1-neoforge-0.7.1-standalone.jar",
+        "policy": "managed",
+        "size": 347249,
+        "sha256": "c42510938584eda0aae134003e367d745fd32ceac1836221cecac4cbc7bfa3a1",
+        "sha1": "2382e29c9a0f44d4f4b9baa4cb3f6a356e048e60",
+        "urls": [
+          "https://cdn.modrinth.com/data/7tEfOcA7/versions/V6oWFnxW/mezz_config-1.21.1-neoforge-0.7.1-standalone.jar"
+        ]
+      },
+      {
+        "path": "mods/modernfix-neoforge-5.28.0+mc1.21.1.jar",
+        "policy": "managed",
+        "size": 643128,
+        "sha256": "a2a6c96a5b56a1ab329a6dab1b1ae84eb73942df394201bb53f3904b061d153a",
+        "sha1": "394ceee6751bb4139972337828d6b2fb61272a85",
+        "urls": [
+          "https://cdn.modrinth.com/data/nmDcB62a/versions/bxqTIGhS/modernfix-neoforge-5.28.0%2Bmc1.21.1.jar"
+        ]
+      },
+      {
+        "path": "mods/packetfixer-3.3.1-1.20.5-1.21.X-merged.jar",
+        "policy": "managed",
+        "size": 46623,
+        "sha256": "2979a8a3f44e5d5df4f9f6315d18c220f3debf736bb8a2c2740acdfb13bd820f",
+        "sha1": "a8bb6e25807682e72c23bf4065f3cd5f6373ece3",
+        "urls": [
+          "https://cdn.modrinth.com/data/c7m1mi73/versions/2C41Q8WX/packetfixer-3.3.1-1.20.5-1.21.X-merged.jar"
+        ]
+      },
+      {
+        "path": "mods/sable-neoforge-1.21.1-2.0.6.jar",
+        "policy": "managed",
+        "size": 12986135,
+        "sha256": "9c199157843bf953a47dff625fc5bb41c01a90538d35ad18e6996bbcb8a617c2",
+        "sha1": "cf46f7e8c1511f170abcdbee739944f0540549bf",
+        "urls": [
+          "https://cdn.modrinth.com/data/T9PomCSv/versions/fg9dTRz9/sable-neoforge-1.21.1-2.0.6.jar"
+        ]
+      },
+      {
+        "path": "mods/sablejade-1.3.0.jar",
+        "policy": "managed",
+        "size": 301532,
+        "sha256": "f26e974115226d83ec363e3d327e739c87ded760d781ca0538181094eb4bb9a2",
+        "sha1": "beb78d81a4d5768780c8566fa869ced5dbe08263",
+        "urls": [
+          "https://cdn.modrinth.com/data/jCrJ4iGH/versions/cxUohR7A/sablejade-1.3.0.jar"
+        ]
+      },
+      {
+        "path": "mods/sodium-neoforge-0.8.13+mc1.21.1.jar",
+        "policy": "managed",
+        "size": 1292934,
+        "sha256": "575d187b15328d7bddd8a9b1bee64333c22c14735f5780ec49eac0cd5503c08d",
+        "sha1": "1757289be21ed18db5b0d90703fa3db1b2de5693",
+        "urls": [
+          "https://cdn.modrinth.com/data/AANobbMI/versions/uMOpc5uV/sodium-neoforge-0.8.13%2Bmc1.21.1.jar"
+        ]
+      },
+      {
+        "path": "mods/voicechat-neoforge-1.21.1-2.6.22.jar",
+        "policy": "managed",
+        "size": 4918442,
+        "sha256": "63116a4d21bd57221482d971dd85822f7c723c210b60411670cdb0aa26873cac",
+        "sha1": "3b2001d8df61fe6dc03dcd5f5cd4a8f49821feb0",
+        "urls": [
+          "https://cdn.modrinth.com/data/9eGKb6K1/versions/2s7zUspF/voicechat-neoforge-1.21.1-2.6.22.jar"
+        ]
+      }
+    ]
+  }
+}

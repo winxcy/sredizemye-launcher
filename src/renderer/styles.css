@@ -1,0 +1,146 @@
+@import "tailwindcss";
+
+:root {
+  --pine-deep: #0e4b11;
+  --pine-mid: #1c6b20;
+  --pine-bright: #3c9e35;
+  --pine-highlight: #62cf55;
+  --stone-bg: #111611;
+  --stone-panel: #171d17;
+  --stone-card: #1d251d;
+  --stone-border: #2c382c;
+  --amber-lantern: #e5a93c;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background-color: var(--stone-bg);
+}
+
+.mc-title {
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  text-shadow:
+    0 3px 0 #0a1f0b,
+    0 6px 18px rgba(0, 0, 0, 0.75);
+}
+
+.mc-panel {
+  background: rgba(23, 29, 23, 0.92);
+  border: 2px solid #2b372b;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.45),
+    0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* Iconic Minecraft 3D-beveled emerald/pine Play button */
+.mc-btn-play {
+  position: relative;
+  background: linear-gradient(180deg, #3c9c35 0%, #2b7b27 52%, #236820 100%);
+  border: 2px solid #0b240c;
+  box-shadow:
+    inset 0 3px 0 #68d25d,
+    inset 0 -4px 0 #184a16,
+    inset 2px 0 0 rgba(255, 255, 255, 0.16),
+    inset -2px 0 0 rgba(0, 0, 0, 0.25),
+    0 6px 20px rgba(14, 75, 17, 0.55);
+  text-shadow: 0 2px 0 #103511;
+  transition: transform 80ms ease, filter 120ms ease, box-shadow 80ms ease;
+}
+
+.mc-btn-play:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.mc-btn-play:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 2px 0 #53ba49,
+    inset 0 -2px 0 #184a16,
+    0 2px 10px rgba(14, 75, 17, 0.45);
+}
+
+.mc-btn-play:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.mc-btn-stone {
+  background: linear-gradient(180deg, #2a342a 0%, #1f271f 100%);
+  border: 2px solid #0d120d;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.45);
+  transition: transform 80ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+.mc-btn-stone:hover:not(:disabled) {
+  background: linear-gradient(180deg, #334033 0%, #263026 100%);
+  border-color: #3a4f3a;
+}
+
+.mc-btn-stone:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.mc-btn-danger {
+  background: linear-gradient(180deg, #a83333 0%, #7d2121 100%);
+  border: 2px solid #2a0a0a;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 160, 160, 0.3),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.45);
+}
+
+.mc-btn-danger:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+/* Minecraft XP-bar inspired progress track */
+.mc-xp-track {
+  background: #0d120d;
+  border: 2px solid #2b382b;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.75);
+}
+
+.mc-xp-fill {
+  background: repeating-linear-gradient(
+    90deg,
+    #4bd442 0px,
+    #4bd442 14px,
+    #3cb835 14px,
+    #3cb835 16px
+  );
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.35),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.25);
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Pixel-clean dark scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #101510;
+}
+::-webkit-scrollbar-thumb {
+  background: #2c3b2c;
+  border: 1px solid #101510;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3d543d;
+}

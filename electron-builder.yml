@@ -1,0 +1,54 @@
+appId: ru.sredizemye.launcher
+productName: СРЕДИЗЕМЬЕ
+artifactName: Sredizemye-Launcher-${version}-${os}-${arch}.${ext}
+directories:
+  buildResources: build
+  output: release
+files:
+  - dist/**/*
+  - pack/seed-once/**/*
+  - pack/public-keys.json
+  - pack/feed-config.json
+  - package.json
+asar: true
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  verifyUpdateCodeSignature: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: СРЕДИЗЕМЬЕ
+  uninstallDisplayName: Лаунчер СРЕДИЗЕМЬЕ
+mac:
+  icon: build/icon.icns
+  category: public.app-category.games
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - target: dmg
+      arch:
+        - arm64
+dmg:
+  title: СРЕДИЗЕМЬЕ
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
+linux:
+  icon: build/icon.png
+  category: Game
+  target:
+    - target: AppImage
+      arch:
+        - x64

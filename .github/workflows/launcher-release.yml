@@ -1,0 +1,107 @@
+name: Build & Release Launcher
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  validate-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - name: Verify SemVer tag matches package.json & public Ed25519 keys are valid
+        run: |
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const tag = process.env.GITHUB_REF_NAME || "";
+            const expected = "v" + pkg.version;
+            if (tag !== expected) {
+              throw new Error(`Tag ${tag} does not match package.json version ${expected}`);
+            }
+            const keys = JSON.parse(fs.readFileSync("pack/public-keys.json", "utf8"));
+            for (const k of ["packPublicKeyPem", "launcherPublicKeyPem"]) {
+              const pub = crypto.createPublicKey(keys[k]);
+              if (pub.asymmetricKeyType !== "ed25519") throw new Error(`Invalid Ed25519 key: ${k}`);
+            }
+            console.log("Verified tag", tag, "and both Ed25519 public keys.");
+          '
+
+  build-binaries:
+    needs: validate-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            cmd: npm run dist:win
+            artifact_glob: "release/*.exe"
+          - os: macos-latest
+            cmd: npm run dist:mac
+            artifact_glob: "release/*.dmg"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - name: Embed repository feed URLs into pack/feed-config.json
+        run: |
+          node -e '
+            const fs = require("fs");
+            const owner = process.env.GITHUB_REPOSITORY_OWNER;
+            const repo = process.env.GITHUB_REPOSITORY.split("/")[1];
+            const cfg = {
+              feedBaseUrls: [`https://${owner}.github.io/${repo}`],
+              launcherManifestUrls: [`https://github.com/${owner}/${repo}/releases/latest/download/launcher-latest.json`],
+            };
+            fs.writeFileSync("pack/feed-config.json", JSON.stringify(cfg, null, 2));
+          '
+      - run: npm test
+      - run: ${{ matrix.cmd }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.os }}
+          path: ${{ matrix.artifact_glob }}
+
+  publish-signed-release:
+    needs: build-binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          path: collected-artifacts
+          merge-multiple: true
+      - name: Generate & verify Ed25519-signed launcher-latest.json
+        env:
+          LAUNCHER_SIGNING_PRIVATE_KEY: ${{ secrets.LAUNCHER_SIGNING_PRIVATE_KEY }}
+          RELEASE_BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          npx tsx tools/sign-launcher-release.ts "$VERSION" collected-artifacts signed-meta
+          cp signed-meta/launcher/latest.json signed-meta/launcher-latest.json
+          cp signed-meta/launcher/latest.json.sig signed-meta/launcher-latest.json.sig
+      - name: Upload GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            collected-artifacts/*
+            signed-meta/launcher-latest.json
+            signed-meta/launcher-latest.json.sig

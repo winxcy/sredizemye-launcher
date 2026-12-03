@@ -1,0 +1,626 @@
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
+import type { ChildProcess } from 'child_process';
+import type {
+  AppBootstrapState,
+  ChannelPointer,
+  EngineLock,
+  LauncherSettings,
+  LauncherUpdateInfo,
+  LaunchProgress,
+  LoginRequest,
+  LoginResult,
+  PackManifest,
+  PackUpdateDiff,
+  ServerPingResult,
+} from '../shared/types';
+import {
+  createDefaultSettings,
+  DEFAULT_SERVER,
+  NETWORK_TIMEOUTS,
+} from '../shared/constants';
+import { LauncherLogger } from './logger';
+import { MirrorNetworkClient, renameSyncWithRetry } from './sync/mirror-net';
+import { TokenStore, type SecretCipher } from './auth/token-store';
+import { ElyAuthService } from './auth/ely-yggdrasil';
+import { computePackDiff, ManifestService } from './sync/manifest';
+import { PackSyncer } from './sync/pack-syncer';
+import { JavaRuntimeManager } from './runtime/java-manager';
+import { XmclGameEngine } from './runtime/xmcl-engine';
+import { pingMinecraftServer } from './network/server-ping';
+import { Ed25519LauncherUpdater } from './updater/ed25519-updater';
+
+export interface OrchestratorOptions {
+  dataDir: string;
+  appVersion: string;
+  cipher: SecretCipher;
+  packPublicKeyPem: string | null;
+  launcherPublicKeyPem: string | null;
+  requireSignature?: boolean;
+  defaultFeedOverride?: string[];
+  launcherManifestUrls?: string[];
+  onCloseForLaunch?: () => void;
+}
+
+export class LauncherOrchestrator {
+  readonly logger: LauncherLogger;
+  readonly net: MirrorNetworkClient;
+  readonly tokenStore: TokenStore;
+  readonly auth: ElyAuthService;
+  readonly manifestService: ManifestService;
+  readonly syncer: PackSyncer;
+  readonly javaManager: JavaRuntimeManager;
+  readonly gameEngine: XmclGameEngine;
+  readonly updater: Ed25519LauncherUpdater;
+
+  private settingsPath: string;
+  private settings: LauncherSettings;
+  private channel: ChannelPointer | null = null;
+  private activeManifest: PackManifest | null = null;
+  private activeManifestSha256: string | null = null;
+  private activeEngineLock: EngineLock | null = null;
+  private updateDiff: PackUpdateDiff | null = null;
+  private launcherUpdate: LauncherUpdateInfo | null = null;
+  private serverPing: ServerPingResult | null = null;
+  private offlineModeBanner: string | null = null;
+  private displacedMods: string[] = [];
+
+  private progress: LaunchProgress = {
+    stage: 'idle',
+    message: 'Готов к запуску',
+    percent: 0,
+  };
+
+  private currentGameProc: ChildProcess | null = null;
+  private launchAbort: AbortController | null = null;
+  private isBusy = false;
+  private pollTimer: NodeJS.Timeout | null = null;
+  private selectionGeneration = 0;
+
+  private progressListeners = new Set<(p: LaunchProgress) => void>();
+  private stateListeners = new Set<(s: AppBootstrapState) => void>();
+
+  constructor(private opts: OrchestratorOptions) {
+    fs.mkdirSync(opts.dataDir, { recursive: true });
+    const stateDir = path.join(opts.dataDir, 'state');
+    const logsDir = path.join(opts.dataDir, 'logs');
+    const skinCacheDir = path.join(opts.dataDir, 'cache', 'skins');
+    fs.mkdirSync(stateDir, { recursive: true });
+
+    this.logger = new LauncherLogger(logsDir);
+    this.settingsPath = path.join(stateDir, 'settings.json');
+    this.settings = this.loadSettings();
+
+    this.net = new MirrorNetworkClient(this.logger, this.settings.mirrorMode);
+    this.tokenStore = new TokenStore(stateDir, opts.cipher);
+    this.auth = new ElyAuthService(this.tokenStore, skinCacheDir, stateDir, this.logger);
+    this.manifestService = new ManifestService(
+      stateDir,
+      this.net,
+      this.logger,
+      opts.packPublicKeyPem,
+      opts.appVersion,
+      opts.requireSignature ?? false,
+    );
+    this.syncer = new PackSyncer(opts.dataDir, this.net, this.logger);
+    this.javaManager = new JavaRuntimeManager(opts.dataDir, this.net, this.logger);
+    this.gameEngine = new XmclGameEngine(opts.dataDir, this.net, this.logger);
+    this.updater = new Ed25519LauncherUpdater(
+      opts.appVersion,
+      opts.launcherPublicKeyPem,
+      this.net,
+      this.logger,
+      opts.requireSignature ?? false,
+    );
+
+    this.hydrateFromCache();
+  }
+
+  private getEffectiveFeeds(): string[] {
+    const envFeed = process.env.SREDIZEMYE_FEED_URL?.trim();
+    if (envFeed) {
+      return [envFeed, ...this.settings.feedBaseUrls];
+    }
+    if (this.opts.defaultFeedOverride && this.opts.defaultFeedOverride.length > 0) {
+      return [...this.opts.defaultFeedOverride, ...this.settings.feedBaseUrls];
+    }
+    return this.settings.feedBaseUrls;
+  }
+
+  private loadSettings(): LauncherSettings {
+    const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
+    const defaults = createDefaultSettings(totalRamMb);
+    try {
+      if (fs.existsSync(this.settingsPath)) {
+        const saved = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) as Partial<LauncherSettings>;
+        return {
+          ...defaults,
+          ...saved,
+          ramMb: Math.min(Math.max(saved.ramMb ?? defaults.ramMb, 2048), Math.max(2048, totalRamMb - 1024)),
+        };
+      }
+    } catch {
+      // fall back to defaults
+    }
+    return defaults;
+  }
+
+  private saveSettings(): void {
+    const tmp = `${this.settingsPath}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(this.settings, null, 2), 'utf8');
+    renameSyncWithRetry(tmp, this.settingsPath);
+  }
+
+  private hydrateFromCache(): void {
+    const cachedChannel = this.manifestService.getCachedChannel();
+    if (!cachedChannel) return;
+    this.channel = cachedChannel;
+    const ref =
+      cachedChannel.profiles.find((p) => p.profileId === this.settings.selectedProfileId) ??
+      cachedChannel.profiles.find((p) => p.profileId === cachedChannel.activeProfileId) ??
+      cachedChannel.profiles[0];
+    if (!ref) return;
+    const cachedManifest = this.manifestService.getCachedManifest(ref.manifestSha256);
+    if (cachedManifest) {
+      this.activeManifest = cachedManifest;
+      this.activeManifestSha256 = ref.manifestSha256;
+      this.activeEngineLock = this.manifestService.getCachedEngineLock(cachedManifest.engineLockSha256);
+      const installed = this.syncer.getInstalledManifest(cachedManifest.instanceId);
+      this.updateDiff = computePackDiff(installed, cachedManifest, true);
+    }
+  }
+
+  startBackgroundPolling(): void {
+    if (this.pollTimer) return;
+    setTimeout(() => {
+      this.checkForUpdates().catch(() => {});
+      this.pingServer().catch(() => {});
+    }, 500);
+
+    this.pollTimer = setInterval(() => {
+      if (!this.isBusy && !this.currentGameProc) {
+        this.checkForUpdates().catch(() => {});
+      }
+      this.pingServer().catch(() => {});
+    }, NETWORK_TIMEOUTS.pollIntervalMs);
+  }
+
+  stopBackgroundPolling(): void {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  onProgress(cb: (p: LaunchProgress) => void): () => void {
+    this.progressListeners.add(cb);
+    return () => this.progressListeners.delete(cb);
+  }
+
+  onStateChanged(cb: (s: AppBootstrapState) => void): () => void {
+    this.stateListeners.add(cb);
+    return () => this.stateListeners.delete(cb);
+  }
+
+  private emitProgress(p: LaunchProgress): void {
+    this.progress = p;
+    for (const cb of this.progressListeners) {
+      try {
+        cb(p);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private emitState(): void {
+    const state = this.getBootstrapState();
+    for (const cb of this.stateListeners) {
+      try {
+        cb(state);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  getInstanceGameDir(instanceId?: string): string {
+    const id = instanceId ?? this.activeManifest?.instanceId ?? 'sredizemye-s1-1.21.1';
+    const dir = path.join(this.opts.dataDir, 'instances', id);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  getBootstrapState(): AppBootstrapState {
+    const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
+    const installed = this.activeManifest
+      ? this.syncer.getInstalledManifest(this.activeManifest.instanceId)
+      : null;
+
+    return {
+      appVersion: this.opts.appVersion,
+      platform: process.platform,
+      arch: process.arch,
+      totalRamMb,
+      account: this.auth.getCurrentAccount(),
+      settings: { ...this.settings },
+      channel: this.channel,
+      activeManifest: this.activeManifest,
+      installedVersion: installed?.version ?? null,
+      installedSequence: installed?.sequence ?? 0,
+      updateDiff: this.updateDiff,
+      launcherUpdate: this.launcherUpdate,
+      progress: this.progress,
+      isGameRunning: this.currentGameProc !== null,
+      serverPing: this.serverPing,
+      offlineModeBanner: this.offlineModeBanner,
+      displacedMods: [...this.displacedMods],
+    };
+  }
+
+  async loginEly(req: LoginRequest): Promise<LoginResult> {
+    const res = await this.auth.loginEly(req);
+    this.emitState();
+    return res;
+  }
+
+  loginOffline(username: string): LoginResult {
+    const res = this.auth.loginOffline(username);
+    this.emitState();
+    return res;
+  }
+
+  async logout(): Promise<void> {
+    await this.auth.logout();
+    this.emitState();
+  }
+
+  async refreshSkin() {
+    const updated = await this.auth.refreshSkin(true);
+    this.emitState();
+    return updated;
+  }
+
+  updateSettings(patch: Partial<LauncherSettings>): LauncherSettings {
+    const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
+    const next: LauncherSettings = {
+      ...this.settings,
+      ...patch,
+    };
+    if (patch.ramMb !== undefined) {
+      next.ramMb = Math.min(Math.max(patch.ramMb, 2048), Math.max(2048, totalRamMb - 1024));
+    }
+    this.settings = next;
+    this.net.setMode(next.mirrorMode);
+    this.saveSettings();
+    this.emitState();
+    return { ...this.settings };
+  }
+
+  async selectProfile(profileId: string): Promise<AppBootstrapState> {
+    this.selectionGeneration++;
+    this.settings.selectedProfileId = profileId;
+    this.saveSettings();
+    await this.checkForUpdates();
+    await this.pingServer();
+    return this.getBootstrapState();
+  }
+
+  async checkForUpdates(): Promise<AppBootstrapState> {
+    const gen = this.selectionGeneration;
+    const targetProfileId = this.settings.selectedProfileId;
+    const feeds = this.getEffectiveFeeds();
+
+    try {
+      const bundle = await this.manifestService.fetchPackBundle(feeds, targetProfileId, {
+        allowCacheFallback: true,
+      });
+
+      // Discard stale poll results if user switched profile while fetch was in flight
+      if (gen !== this.selectionGeneration) {
+        return this.getBootstrapState();
+      }
+
+      this.channel = bundle.channel;
+      this.activeManifest = bundle.manifest;
+      this.activeManifestSha256 = bundle.profileRef.manifestSha256;
+      this.activeEngineLock = bundle.engineLock;
+      this.offlineModeBanner = bundle.fromCache
+        ? `Сервер обновлений недоступен — готова локальная сборка v${bundle.manifest.version} (#${bundle.manifest.sequence})`
+        : null;
+
+      const installed = this.syncer.getInstalledManifest(bundle.manifest.instanceId);
+      this.updateDiff = computePackDiff(installed, bundle.manifest, bundle.fromCache);
+    } catch (err) {
+      if (gen !== this.selectionGeneration) return this.getBootstrapState();
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn('orchestrator', `Проверка обновлений сборки: ${msg}`);
+      if (this.activeManifest) {
+        this.offlineModeBanner = `Нет связи с сервером обновлений — доступен запуск из кэша v${this.activeManifest.version}`;
+      }
+    }
+
+    try {
+      this.launcherUpdate = await this.updater.checkForUpdate(
+        feeds,
+        this.opts.launcherManifestUrls ?? [],
+      );
+    } catch {
+      // ignore
+    }
+
+    this.emitState();
+    return this.getBootstrapState();
+  }
+
+  async pingServer(): Promise<ServerPingResult> {
+    const gen = this.selectionGeneration;
+    const srv = this.activeManifest?.server ?? DEFAULT_SERVER;
+    const res = await pingMinecraftServer(srv.host, srv.port);
+    if (gen === this.selectionGeneration) {
+      this.serverPing = res;
+      this.emitState();
+    }
+    return res;
+  }
+
+  async cancelLaunch(): Promise<void> {
+    if (this.launchAbort) {
+      this.logger.warn('orchestrator', 'Запрошена отмена запуска пользователем.');
+      this.launchAbort.abort();
+    }
+  }
+
+  async killGame(): Promise<void> {
+    if (this.currentGameProc) {
+      this.logger.warn('orchestrator', 'Принудительное завершение процесса Minecraft.');
+      this.currentGameProc.kill();
+    }
+  }
+
+  async repairPack(): Promise<{ ok: boolean; error?: string }> {
+    return this.play({ forceVerify: true, skipLaunch: true });
+  }
+
+  async play(opts?: { forceVerify?: boolean; skipLaunch?: boolean }): Promise<{ ok: boolean; error?: string }> {
+    if (this.isBusy || this.currentGameProc) {
+      return { ok: false, error: 'Запуск или игра уже выполняются.' };
+    }
+
+    this.isBusy = true;
+    this.launchAbort = new AbortController();
+    const signal = this.launchAbort.signal;
+    this.displacedMods = [];
+    const checkAborted = () => {
+      if (signal.aborted) {
+        throw new Error('Запуск отменён пользователем');
+      }
+    };
+
+    try {
+      // 1. Auth refresh / offline fallback
+      this.emitProgress({
+        stage: 'authenticating',
+        message: 'Проверка сессии Ely.by…',
+        percent: 5,
+        cancellable: true,
+      });
+
+      const session = await this.auth.ensureSessionForLaunch();
+      checkAborted();
+      if (session.status === 'invalid') {
+        throw new Error(session.reason);
+      }
+      const account = session.account;
+      const rawElyToken =
+        session.status === 'valid' || session.status === 'offline-cached'
+          ? session.accessToken
+          : '';
+
+      // 2. Fetch signed manifest (with verified offline cache fallback)
+      this.emitProgress({
+        stage: 'fetching-manifest',
+        message: 'Проверка обновлений сборки…',
+        percent: 12,
+        cancellable: true,
+      });
+
+      const feeds = this.getEffectiveFeeds();
+      const bundle = await this.manifestService.fetchPackBundle(
+        feeds,
+        this.settings.selectedProfileId,
+        { signal, allowCacheFallback: true },
+      );
+      checkAborted();
+
+      this.channel = bundle.channel;
+      this.activeManifest = bundle.manifest;
+      this.activeManifestSha256 = bundle.profileRef.manifestSha256;
+      this.activeEngineLock = bundle.engineLock;
+      this.offlineModeBanner = bundle.fromCache
+        ? `Сервер обновлений недоступен — используется кэшированная сборка v${bundle.manifest.version}`
+        : null;
+
+      const manifest = bundle.manifest;
+      const gameDir = this.getInstanceGameDir(manifest.instanceId);
+
+      // 3. Recover interrupted journal if any
+      this.emitProgress({
+        stage: 'recovering',
+        message: 'Проверка целостности экземпляра…',
+        percent: 15,
+        cancellable: false,
+      });
+      this.syncer.recoverJournalIfNeeded(manifest.instanceId, gameDir);
+
+      if (manifest.copyUserPrefsFrom) {
+        const prevDir = path.join(this.opts.dataDir, 'instances', manifest.copyUserPrefsFrom);
+        this.syncer.migrateUserPrefsIfNewInstance(prevDir, gameDir);
+      }
+      checkAborted();
+
+      // 4. Ensure exact-arch Java runtime
+      const java = await this.javaManager.ensureJava(manifest.javaMajor, bundle.engineLock, {
+        signal,
+        onProgress: (p) => this.emitProgress(p),
+      });
+      checkAborted();
+
+      // 5. Ensure Vanilla Minecraft + Loader (pinned hashes in engineLock!)
+      const resolvedVersion = await this.gameEngine.ensureMinecraftAndLoader(
+        manifest.minecraft,
+        manifest.loader,
+        java.executable,
+        {
+          engineLock: bundle.engineLock,
+          signal,
+          onProgress: (p) => this.emitProgress(p),
+        },
+      );
+      checkAborted();
+
+      // 6. Sync managed mods & configs transactionally
+      const syncRes = await this.syncer.sync(
+        manifest,
+        bundle.profileRef.manifestSha256,
+        gameDir,
+        {
+          signal,
+          forceVerify: opts?.forceVerify ?? this.settings.verifyBeforeLaunch,
+          onProgress: (p) => this.emitProgress(p),
+        },
+      );
+      this.displacedMods = syncRes.displacedMods;
+      this.updateDiff = computePackDiff(manifest, manifest, bundle.fromCache);
+      checkAborted();
+
+      if (opts?.skipLaunch) {
+        this.emitProgress({
+          stage: 'idle',
+          message: `Проверка завершена (${syncRes.downloadedFiles} докачано)`,
+          percent: 100,
+        });
+        this.isBusy = false;
+        this.launchAbort = null;
+        this.emitState();
+        return { ok: true };
+      }
+
+      // 7. Preflight: authlib-injector only when ely-online
+      this.emitProgress({
+        stage: 'preflight',
+        message: 'Подготовка авторизации и запуск JVM…',
+        percent: 95,
+        cancellable: true,
+      });
+
+      let authlibJarPath: string | undefined;
+      let prefetchedMeta: string | null = null;
+      const shouldPassElyToken = manifest.authMode === 'ely-online' && account.type === 'ely';
+      if (shouldPassElyToken) {
+        authlibJarPath = await this.gameEngine.ensureAuthlibInjector(bundle.engineLock, signal);
+        prefetchedMeta =
+          session.status === 'valid'
+            ? await this.auth.refreshPrefetchedAuthlibMeta()
+            : this.auth.getCachedPrefetchedAuthlibMeta();
+      }
+      checkAborted();
+
+      // 8. Spawn Minecraft JVM (never leak Ely token in offline-server / offline modes!)
+      this.emitProgress({
+        stage: 'launching',
+        message: `Запуск ${manifest.displayName}…`,
+        detail: `${manifest.minecraft} · ${manifest.loader.type} ${manifest.loader.version}`,
+        percent: 99,
+        cancellable: false,
+      });
+
+      const proc = await this.gameEngine.launchGame({
+        manifest,
+        resolvedVersion,
+        gameDir,
+        javaPath: java.executable,
+        ramMb: this.settings.ramMb,
+        account,
+        accessToken: shouldPassElyToken ? rawElyToken : '0',
+        authlibJarPath,
+        prefetchedElyMetaBase64: prefetchedMeta,
+        customJvmArgs: this.settings.customJvmArgs,
+        onWindowReady: () => {
+          this.emitProgress({
+            stage: 'running',
+            message: 'Игра запущена',
+            detail: `${manifest.server.host}:${manifest.server.port}`,
+            percent: 100,
+          });
+          if (this.settings.closeOnLaunch) {
+            this.opts.onCloseForLaunch?.();
+          }
+          this.emitState();
+        },
+        onExit: ({ code, crashReportLocation }) => {
+          this.currentGameProc = null;
+          this.isBusy = false;
+          if (code !== 0 && code !== null) {
+            this.emitProgress({
+              stage: 'error',
+              message: `Игра завершилась с ошибкой (код ${code})`,
+              detail: crashReportLocation
+                ? `Отчёт о сбое: ${path.basename(crashReportLocation)}`
+                : 'Откройте логи или экспортируйте диагностику.',
+              percent: 0,
+            });
+          } else {
+            this.emitProgress({
+              stage: 'idle',
+              message: 'Готов к запуску',
+              percent: 0,
+            });
+          }
+          this.emitState();
+        },
+      });
+
+      this.currentGameProc = proc;
+      this.launchAbort = null;
+      this.emitProgress({
+        stage: 'running',
+        message: 'Загрузка Minecraft и модов…',
+        detail: 'Первая загрузка Create: Aeronautics занимает ~20–40 сек',
+        percent: 100,
+      });
+      this.emitState();
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error('orchestrator', `Ошибка запуска: ${msg}`);
+      this.currentGameProc = null;
+      this.isBusy = false;
+      this.launchAbort = null;
+      this.emitProgress({
+        stage: 'error',
+        message: 'Не удалось запустить игру',
+        detail: msg,
+        percent: 0,
+      });
+      this.emitState();
+      return { ok: false, error: msg };
+    }
+  }
+
+  exportDiagnostics(destZipPath: string): string {
+    const gameDir = this.getInstanceGameDir();
+    return this.logger.exportDiagnosticsZip(destZipPath, gameDir, {
+      appVersion: this.opts.appVersion,
+      platform: process.platform,
+      arch: process.arch,
+      settings: this.settings,
+      activeProfile: this.activeManifest?.profileId,
+      installedVersion: this.activeManifest?.version,
+      minecraft: this.activeManifest?.minecraft,
+      loader: this.activeManifest?.loader,
+      accountType: this.auth.getCurrentAccount()?.type ?? 'none',
+    });
+  }
+}

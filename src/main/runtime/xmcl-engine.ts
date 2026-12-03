@@ -1,0 +1,708 @@
+import fs from 'fs';
+import path from 'path';
+import type { ChildProcess } from 'child_process';
+import {
+  MinecraftFolder,
+  Version,
+  launch,
+  createMinecraftProcessWatcher,
+  type ResolvedVersion,
+} from '@xmcl/core';
+import {
+  createNodeInstallRuntime,
+  createModernForgeInstallWorkflow,
+  createFabricInstallWorkflow,
+  diagnoseInstallation,
+  executeInstallManifest,
+  executeInstallWorkflow,
+  resolveAssetMetadataInstallManifest,
+  resolveAssetObjectInstallFiles,
+  resolveForgeArtifactVersion,
+  resolveForgeInstallerFile,
+  resolveLibraryInstallFiles,
+  resolveMinecraftJarInstallFile,
+  resolveMinecraftVersionJsonInstallFile,
+  resolveNeoForgedInstallerFile,
+  type InstallFile,
+  type InstallRuntime,
+  type MinecraftVersion,
+  type MinecraftVersionList,
+} from '@xmcl/installer';
+import type {
+  AccountProfile,
+  EngineLock,
+  LaunchProgress,
+  LoaderSpec,
+  PackManifest,
+} from '../../shared/types';
+import { AUTHLIB_INJECTOR_DEFAULT, MIRRORS } from '../../shared/constants';
+import { sha256File } from '../../shared/crypto';
+import {
+  buildCategoryMirrorUrls,
+  renameSyncWithRetry,
+  type MirrorNetworkClient,
+} from '../sync/mirror-net';
+import type { LauncherLogger } from '../logger';
+
+interface LoaderInstallMarker {
+  minecraft: string;
+  loader: LoaderSpec;
+  versionId: string;
+  installedAt: string;
+}
+
+function splitJvmArgs(raw: string): string[] {
+  if (!raw.trim()) return [];
+  const matches = raw.match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
+  return matches.map((s) => s.replace(/^"|"$/g, '')).filter(Boolean);
+}
+
+function normalizePositiveSize(size?: number): number | undefined {
+  return typeof size === 'number' && size > 0 ? size : undefined;
+}
+
+export class XmclGameEngine {
+  private mcRoot: string;
+  private mcFolder: MinecraftFolder;
+  private stateDir: string;
+  private authlibDir: string;
+
+  constructor(
+    baseDataDir: string,
+    private net: MirrorNetworkClient,
+    private logger: LauncherLogger,
+  ) {
+    this.mcRoot = path.join(baseDataDir, 'minecraft');
+    this.mcFolder = MinecraftFolder.from(this.mcRoot);
+    this.stateDir = path.join(baseDataDir, 'state');
+    this.authlibDir = path.join(baseDataDir, 'runtime', 'authlib');
+    fs.mkdirSync(this.mcRoot, { recursive: true });
+    fs.mkdirSync(this.stateDir, { recursive: true });
+    fs.mkdirSync(this.authlibDir, { recursive: true });
+  }
+
+  getSharedMinecraftRoot(): string {
+    return this.mcRoot;
+  }
+
+  private loaderMarkerPath(mcVersion: string, loader: LoaderSpec): string {
+    const safe = `${mcVersion}-${loader.type}-${loader.version || 'none'}`.replace(/[^a-zA-Z0-9._-]/g, '_');
+    return path.join(this.stateDir, `loader-${safe}.json`);
+  }
+
+  private readLoaderMarker(mcVersion: string, loader: LoaderSpec): LoaderInstallMarker | null {
+    try {
+      const p = this.loaderMarkerPath(mcVersion, loader);
+      if (fs.existsSync(p)) {
+        return JSON.parse(fs.readFileSync(p, 'utf8')) as LoaderInstallMarker;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  private writeLoaderMarker(marker: LoaderInstallMarker): void {
+    const p = this.loaderMarkerPath(marker.minecraft, marker.loader);
+    const tmp = `${p}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(marker, null, 2), 'utf8');
+    renameSyncWithRetry(tmp, p);
+  }
+
+  /**
+   * Build an `@xmcl/installer` v6 InstallRuntime whose download step routes every file through
+   * `MirrorNetworkClient` with deduplication, coordinated worker cancellation, negative-size
+   * normalization (Fabric compatibility), and category-aware BMCLAPI/official fallbacks.
+   */
+  private createMirroredRuntime(
+    stage: 'installing-minecraft' | 'installing-loader',
+    label: string,
+    signal?: AbortSignal,
+    onProgress?: (p: LaunchProgress) => void,
+  ): InstallRuntime {
+    const mode = this.net.getMode();
+    return createNodeInstallRuntime({
+      signal,
+      download: async (files: InstallFile[]) => {
+        if (files.length === 0) return;
+
+        // Deduplicate by resolved destination path so two workers never race on the same target
+        const uniqueMap = new Map<string, InstallFile>();
+        for (const f of files) {
+          const key = path.resolve(f.path);
+          if (!uniqueMap.has(key)) uniqueMap.set(key, f);
+        }
+        const queue = Array.from(uniqueMap.values());
+        const totalFiles = queue.length;
+        let doneFiles = 0;
+        const concurrency = totalFiles > 100 ? 12 : totalFiles > 30 ? 8 : 4;
+
+        const batchAbort = new AbortController();
+        const onOuterAbort = () => batchAbort.abort();
+        signal?.addEventListener('abort', onOuterAbort, { once: true });
+        let firstError: unknown = null;
+
+        const worker = async () => {
+          while (queue.length > 0 && !batchAbort.signal.aborted) {
+            const f = queue.shift()!;
+            const expandedUrls: string[] = [];
+            for (const u of f.urls) {
+              for (const m of buildCategoryMirrorUrls(u, mode)) {
+                if (!expandedUrls.includes(m)) expandedUrls.push(m);
+              }
+            }
+
+            const expectedSha1 =
+              f.checksum?.algorithm?.toLowerCase() === 'sha1' ? f.checksum.value : undefined;
+            const expectedSha256 =
+              f.checksum?.algorithm?.toLowerCase() === 'sha256' ? f.checksum.value : undefined;
+
+            try {
+              const { sourceLabel } = await this.net.downloadFile({
+                urls: expandedUrls,
+                destPath: f.path,
+                expectedSize: normalizePositiveSize(f.size),
+                expectedSha1,
+                expectedSha256,
+                signal: batchAbort.signal,
+              });
+              doneFiles++;
+              const pct = Math.min(99, Math.round((doneFiles / totalFiles) * 100));
+              onProgress?.({
+                stage,
+                message: `${label} (${doneFiles}/${totalFiles})`,
+                detail: `${path.basename(f.path)} · ${sourceLabel}`,
+                percent: pct,
+                source: sourceLabel,
+                cancellable: true,
+              });
+            } catch (err) {
+              if (!firstError) firstError = err;
+              batchAbort.abort();
+              return;
+            }
+          }
+        };
+
+        try {
+          await Promise.allSettled(
+            Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()),
+          );
+        } finally {
+          signal?.removeEventListener('abort', onOuterAbort);
+        }
+
+        if (signal?.aborted) {
+          throw new Error('Установка отменена пользователем');
+        }
+        if (firstError) {
+          throw firstError;
+        }
+      },
+    });
+  }
+
+  async ensureAuthlibInjector(
+    engineLock: EngineLock | null,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const spec = engineLock?.authlibInjector ?? AUTHLIB_INJECTOR_DEFAULT;
+    const dest = path.join(this.authlibDir, spec.filename);
+    if (fs.existsSync(dest) && fs.statSync(dest).size === spec.size) {
+      const actual = await sha256File(dest);
+      if (actual === spec.sha256.toLowerCase()) {
+        return dest;
+      }
+    }
+    this.logger.info('engine', `Загрузка ${spec.filename}…`);
+    await this.net.downloadFile({
+      urls: spec.urls,
+      destPath: dest,
+      expectedSize: spec.size,
+      expectedSha256: spec.sha256,
+      signal,
+    });
+    return dest;
+  }
+
+  /**
+   * Ensure Vanilla Minecraft + configured loader (`neoforge` | `fabric` | `forge` | `vanilla`)
+   * are fully installed, authenticated against pinned digests in `engineLock`, and diagnosed.
+   * Passes with ZERO network requests when already installed & healthy on disk!
+   */
+  async ensureMinecraftAndLoader(
+    minecraftVersion: string,
+    loader: LoaderSpec,
+    javaPath: string,
+    opts: {
+      engineLock?: EngineLock | null;
+      signal?: AbortSignal;
+      onProgress?: (p: LaunchProgress) => void;
+    } = {},
+  ): Promise<ResolvedVersion> {
+    const lock = opts.engineLock;
+
+    // 1. Fast offline-first check: if marker exists and diagnoseInstallation reports 0 issues, skip network!
+    const existingMarker = this.readLoaderMarker(minecraftVersion, loader);
+    if (existingMarker) {
+      try {
+        const resolved = await Version.parse(this.mcFolder, existingMarker.versionId);
+        const issue = await diagnoseInstallation(resolved, { signal: opts.signal });
+        if (!issue) {
+          this.logger.info(
+            'engine',
+            `Локальный профиль ${existingMarker.versionId} полностью исправен (кэш, без сети).`,
+          );
+          return resolved;
+        }
+        this.logger.warn(
+          'engine',
+          `Обнаружена проблема локального профиля (${Object.keys(issue as Record<string, unknown>).join(', ')}) — запускаем докачку недостающих файлов.`,
+        );
+      } catch {
+        // Profile missing or incomplete -> proceed to install
+      }
+    }
+
+    if (opts.signal?.aborted) {
+      throw new Error('Установка отменена пользователем');
+    }
+
+    // 2. Ensure Vanilla Minecraft base version JSON (pinned SHA-1 from engineLock when available!)
+    opts.onProgress?.({
+      stage: 'installing-minecraft',
+      message: `Подготовка Minecraft ${minecraftVersion}…`,
+      percent: 5,
+      cancellable: true,
+    });
+
+    const vanillaJsonPath = this.mcFolder.getVersionJson(minecraftVersion);
+    const pinnedVerSha1 =
+      lock?.minecraft === minecraftVersion ? lock.minecraftVersionJsonSha1 : undefined;
+    const pinnedVerUrl =
+      lock?.minecraft === minecraftVersion ? lock.minecraftVersionJsonUrl : undefined;
+
+    const vanillaRuntime = this.createMirroredRuntime(
+      'installing-minecraft',
+      `Установка Minecraft ${minecraftVersion}`,
+      opts.signal,
+      opts.onProgress,
+    );
+
+    let vanillaJsonValid = fs.existsSync(vanillaJsonPath);
+    if (vanillaJsonValid && pinnedVerSha1) {
+      const actualSha1 = await vanillaRuntime.checksum(vanillaJsonPath, 'sha1');
+      if (actualSha1.toLowerCase() !== pinnedVerSha1.toLowerCase()) {
+        vanillaJsonValid = false;
+      }
+    }
+
+    if (!vanillaJsonValid) {
+      let verJsonFile: InstallFile;
+      if (pinnedVerUrl && pinnedVerSha1) {
+        verJsonFile = {
+          path: vanillaJsonPath,
+          urls: [pinnedVerUrl],
+          checksum: { algorithm: 'sha1', value: pinnedVerSha1 },
+          validator: 'json',
+        };
+      } else {
+        const manifestUrls = buildCategoryMirrorUrls(
+          `${MIRRORS.mojangMeta}/mc/game/version_manifest_v2.json`,
+          this.net.getMode(),
+        );
+        const manifestRes = await this.net.fetchTextWithFallback(manifestUrls, {
+          expectJson: true,
+          signal: opts.signal,
+        });
+        const versionList = JSON.parse(manifestRes.text) as MinecraftVersionList;
+        const mcMeta: MinecraftVersion | undefined = versionList.versions.find(
+          (v) => v.id === minecraftVersion,
+        );
+        if (!mcMeta) {
+          throw new Error(`Версия Minecraft ${minecraftVersion} не найдена в version_manifest_v2.json`);
+        }
+        verJsonFile = resolveMinecraftVersionJsonInstallFile(mcMeta, this.mcFolder);
+        const manifestSha1 = (mcMeta as MinecraftVersion & { sha1?: string }).sha1;
+        if (manifestSha1 && !verJsonFile.checksum) {
+          verJsonFile.checksum = { algorithm: 'sha1', value: manifestSha1 };
+        }
+      }
+      await vanillaRuntime.download([verJsonFile]);
+    }
+
+    const vanillaResolved = await Version.parse(this.mcFolder, minecraftVersion);
+    await this.installMissingVersionFiles(vanillaResolved, vanillaRuntime, opts.signal, opts.onProgress);
+
+    // 3. Install mod loader (with pinned installer SHA-1 from engineLock when available!)
+    let finalVersionId = minecraftVersion;
+    const pinnedInstallerSha1 =
+      lock?.loader.type === loader.type && lock?.loader.version === loader.version
+        ? lock.loaderInstallerSha1
+        : undefined;
+
+    if (loader.type === 'neoforge') {
+      opts.onProgress?.({
+        stage: 'installing-loader',
+        message: `Установка NeoForge ${loader.version} (процессоры Java)…`,
+        detail: 'Первый запуск может занять 30–60 сек',
+        percent: 15,
+        cancellable: true,
+      });
+
+      const mavenHosts =
+        this.net.getMode() === 'china'
+          ? [`${MIRRORS.bmclapi}/maven`, MIRRORS.neoforgeMaven]
+          : [MIRRORS.neoforgeMaven, `${MIRRORS.bmclapi}/maven`];
+
+      const installOptions = {
+        side: 'client' as const,
+        java: javaPath,
+        mavenHost: mavenHosts,
+        signal: opts.signal,
+      };
+
+      const { file: installerFile } = await resolveNeoForgedInstallerFile(
+        'neoforge',
+        loader.version,
+        this.mcFolder,
+        installOptions,
+      );
+      if (pinnedInstallerSha1) {
+        installerFile.checksum = { algorithm: 'sha1', value: pinnedInstallerSha1 };
+      }
+
+      const workflow = createModernForgeInstallWorkflow({
+        id: `neoforge-${loader.version}`,
+        minecraft: this.mcFolder,
+        minecraftVersion,
+        installer: installerFile,
+        artifactVersion: loader.version,
+        java: javaPath,
+        installOptions,
+        side: 'client',
+      });
+
+      const loaderRuntime = this.createMirroredRuntime(
+        'installing-loader',
+        `Установка NeoForge ${loader.version}`,
+        opts.signal,
+        opts.onProgress,
+      );
+
+      const result = await executeInstallWorkflow(workflow, loaderRuntime, {
+        signal: opts.signal,
+        onEvent: (ev) => {
+          if (ev.type === 'task-start' && ev.task.type === 'java') {
+            opts.onProgress?.({
+              stage: 'installing-loader',
+              message: `Выполнение патчеров NeoForge ${loader.version}…`,
+              detail: ev.task.id,
+              percent: 75,
+              cancellable: true,
+            });
+          }
+        },
+      });
+      finalVersionId = result.version;
+    } else if (loader.type === 'forge') {
+      opts.onProgress?.({
+        stage: 'installing-loader',
+        message: `Установка Forge ${loader.version}…`,
+        percent: 15,
+        cancellable: true,
+      });
+      const mavenHosts =
+        this.net.getMode() === 'china'
+          ? [`${MIRRORS.bmclapi}/maven`, MIRRORS.forgeMaven]
+          : [MIRRORS.forgeMaven, `${MIRRORS.bmclapi}/maven`];
+      const installOptions = {
+        side: 'client' as const,
+        java: javaPath,
+        mavenHost: mavenHosts,
+        signal: opts.signal,
+      };
+      const artifactVersion = resolveForgeArtifactVersion(minecraftVersion, loader.version);
+      const { file: installerFile } = resolveForgeInstallerFile(
+        artifactVersion,
+        undefined,
+        this.mcFolder,
+        installOptions,
+      );
+      if (pinnedInstallerSha1) {
+        installerFile.checksum = { algorithm: 'sha1', value: pinnedInstallerSha1 };
+      }
+      const workflow = createModernForgeInstallWorkflow({
+        id: `forge-${artifactVersion}`,
+        minecraft: this.mcFolder,
+        minecraftVersion,
+        installer: installerFile,
+        artifactVersion,
+        java: javaPath,
+        installOptions,
+        side: 'client',
+      });
+      const loaderRuntime = this.createMirroredRuntime(
+        'installing-loader',
+        `Установка Forge ${loader.version}`,
+        opts.signal,
+        opts.onProgress,
+      );
+      const result = await executeInstallWorkflow(workflow, loaderRuntime, { signal: opts.signal });
+      finalVersionId = result.version;
+    } else if (loader.type === 'fabric') {
+      opts.onProgress?.({
+        stage: 'installing-loader',
+        message: `Установка Fabric ${loader.version}…`,
+        percent: 25,
+        cancellable: true,
+      });
+      const workflow = createFabricInstallWorkflow({
+        minecraftVersion,
+        version: loader.version,
+        minecraft: this.mcFolder,
+        side: 'client',
+      });
+      const loaderRuntime = this.createMirroredRuntime(
+        'installing-loader',
+        `Установка Fabric ${loader.version}`,
+        opts.signal,
+        opts.onProgress,
+      );
+      finalVersionId = await executeInstallWorkflow(workflow, loaderRuntime, { signal: opts.signal });
+    }
+
+    // 4. Parse merged final profile and verify/install all remaining libraries & assets
+    const finalResolved = await Version.parse(this.mcFolder, finalVersionId);
+    const finalRuntime = this.createMirroredRuntime(
+      'installing-loader',
+      `Проверка библиотек ${finalVersionId}`,
+      opts.signal,
+      opts.onProgress,
+    );
+    await this.installMissingVersionFiles(finalResolved, finalRuntime, opts.signal, opts.onProgress);
+
+    this.writeLoaderMarker({
+      minecraft: minecraftVersion,
+      loader,
+      versionId: finalVersionId,
+      installedAt: new Date().toISOString(),
+    });
+    this.logger.info('engine', `Профиль ${finalVersionId} полностью готов к запуску.`);
+    return finalResolved;
+  }
+
+  private async installMissingVersionFiles(
+    resolved: ResolvedVersion,
+    runtime: InstallRuntime,
+    signal?: AbortSignal,
+    onProgress?: (p: LaunchProgress) => void,
+  ): Promise<void> {
+    const missingFiles: InstallFile[] = [];
+
+    const jarFile = resolveMinecraftJarInstallFile(resolved, { side: 'client' });
+    if (jarFile && !(await this.fileValid(jarFile, runtime))) {
+      missingFiles.push(jarFile);
+    }
+
+    const libFiles = resolveLibraryInstallFiles(resolved.libraries, this.mcFolder, {
+      mavenHost:
+        this.net.getMode() === 'china'
+          ? [`${MIRRORS.bmclapi}/maven`, MIRRORS.mojangLibraries, MIRRORS.neoforgeMaven]
+          : [MIRRORS.mojangLibraries, MIRRORS.neoforgeMaven, `${MIRRORS.bmclapi}/maven`],
+    });
+    for (const lf of libFiles) {
+      if (!(await this.fileValid(lf, runtime))) {
+        missingFiles.push(lf);
+      }
+    }
+
+    if (missingFiles.length > 0) {
+      await runtime.download(missingFiles);
+    }
+
+    // Execute XMCL's full asset metadata manifest so BOTH <assets-id>.json AND <sha1>.json alias
+    // are materialized — required by diagnoseInstallation() for true zero-network warm launches!
+    const assetMetaPlan = resolveAssetMetadataInstallManifest(resolved, this.mcFolder);
+    await executeInstallManifest(assetMetaPlan, runtime, { signal });
+
+    // Asset objects (sounds, lang files, etc.)
+    const assetObjs = await resolveAssetObjectInstallFiles(resolved, this.mcFolder, {
+      assetsHost:
+        this.net.getMode() === 'china'
+          ? [`${MIRRORS.bmclapi}/assets`, MIRRORS.mojangAssets]
+          : [MIRRORS.mojangAssets, `${MIRRORS.bmclapi}/assets`],
+    });
+    const missingAssets: InstallFile[] = [];
+    for (const ao of assetObjs) {
+      const st = await runtime.stat(ao.path);
+      const expectedSz = normalizePositiveSize(ao.size);
+      if (!st || (expectedSz !== undefined && st.size !== expectedSz)) {
+        missingAssets.push(ao);
+      }
+    }
+    if (missingAssets.length > 0) {
+      onProgress?.({
+        stage: 'installing-minecraft',
+        message: `Загрузка ресурсов Minecraft (${missingAssets.length} файлов)…`,
+        percent: 50,
+        cancellable: true,
+      });
+      await runtime.download(missingAssets);
+    }
+  }
+
+  private async fileValid(f: InstallFile, runtime: InstallRuntime): Promise<boolean> {
+    const st = await runtime.stat(f.path);
+    if (!st) return false;
+    const expectedSz = normalizePositiveSize(f.size);
+    if (expectedSz !== undefined && st.size !== expectedSz) return false;
+    if (f.checksum?.value) {
+      const actual = await runtime.checksum(f.path, f.checksum.algorithm);
+      if (actual.toLowerCase() !== f.checksum.value.toLowerCase()) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Spawn Minecraft cleanly (awaiting `spawn` confirmation so spawn failures never lock Play),
+   * line-buffering stdout/stderr for complete secret redaction, and never leaking Ely tokens in offline modes.
+   */
+  async launchGame(params: {
+    manifest: PackManifest;
+    resolvedVersion: ResolvedVersion;
+    gameDir: string;
+    javaPath: string;
+    ramMb: number;
+    account: AccountProfile;
+    accessToken: string;
+    authlibJarPath?: string;
+    prefetchedElyMetaBase64?: string | null;
+    customJvmArgs?: string;
+    onWindowReady?: () => void;
+    onExit?: (info: { code: number | null; signal: string | null; crashReportLocation?: string }) => void;
+  }): Promise<ChildProcess> {
+    const extraJVMArgs: string[] = [];
+    const useElyOnline =
+      params.manifest.authMode === 'ely-online' &&
+      params.account.type === 'ely' &&
+      Boolean(params.authlibJarPath);
+
+    if (useElyOnline && params.authlibJarPath) {
+      extraJVMArgs.push(`-javaagent:${params.authlibJarPath}=ely.by`);
+      if (params.prefetchedElyMetaBase64) {
+        extraJVMArgs.push(`-Dauthlibinjector.yggdrasil.prefetched=${params.prefetchedElyMetaBase64}`);
+      }
+    }
+
+    const userJvm = splitJvmArgs(params.customJvmArgs ?? '');
+    const userSpecifiedGc = userJvm.some((a) => /^-XX:\+Use.*GC$/i.test(a));
+    if (!userSpecifiedGc && params.manifest.javaMajor >= 21) {
+      extraJVMArgs.push('-XX:+UseZGC', '-XX:+ZGenerational');
+    }
+    extraJVMArgs.push(...userJvm);
+
+    const minMemory = Math.min(2048, Math.max(1024, Math.floor(params.ramMb / 2)));
+    // Only pass the live Ely token when authlib-injector online auth is actually active!
+    const effectiveToken = useElyOnline && params.accessToken ? params.accessToken : '0';
+
+    this.logger.info(
+      'launch',
+      `Запуск ${params.resolvedVersion.id} · RAM ${minMemory}-${params.ramMb} МиБ · игрок ${params.account.username} · authMode=${params.manifest.authMode}`,
+    );
+
+    const proc = await launch({
+      gamePath: params.gameDir,
+      resourcePath: this.mcRoot,
+      javaPath: params.javaPath,
+      version: params.resolvedVersion,
+      gameProfile: {
+        id: params.account.uuid,
+        name: params.account.username,
+      },
+      accessToken: effectiveToken,
+      userType: 'mojang',
+      minMemory,
+      maxMemory: params.ramMb,
+      launcherName: 'СРЕДИЗЕМЬЕ',
+      launcherBrand: 'sredizemye',
+      extraJVMArgs,
+      extraExecOption: {
+        shell: false,
+      },
+    });
+
+    // Wait for `spawn` confirmation or immediate `error` so a failed exec never leaves UI locked
+    await new Promise<void>((resolve, reject) => {
+      if (proc.pid) {
+        resolve();
+        return;
+      }
+      const onSpawn = () => {
+        proc.off('error', onErr);
+        resolve();
+      };
+      const onErr = (err: Error) => {
+        proc.off('spawn', onSpawn);
+        reject(err);
+      };
+      proc.once('spawn', onSpawn);
+      proc.once('error', onErr);
+    });
+
+    // Line-buffered stdout/stderr forwarding (prevents split-chunk secret redaction leaks!)
+    const attachLineStream = (stream: NodeJS.ReadableStream | null, prefix: string) => {
+      if (!stream) return;
+      let remainder = '';
+      stream.on('data', (chunk: Buffer) => {
+        remainder += chunk.toString('utf8');
+        const lines = remainder.split(/\r?\n/);
+        remainder = lines.pop() ?? '';
+        for (const line of lines) {
+          if (line.trim()) this.logger.game(prefix ? `${prefix}${line}` : line);
+        }
+      });
+      stream.on('end', () => {
+        if (remainder.trim()) {
+          this.logger.game(prefix ? `${prefix}${remainder}` : remainder);
+          remainder = '';
+        }
+      });
+    };
+    attachLineStream(proc.stdout, '');
+    attachLineStream(proc.stderr, '[STDERR] ');
+
+    let exitNotified = false;
+    const notifyOnce = (info: { code: number | null; signal: string | null; crashReportLocation?: string }) => {
+      if (exitNotified) return;
+      exitNotified = true;
+      params.onExit?.(info);
+    };
+
+    const watcher = createMinecraftProcessWatcher(proc);
+    watcher.on('minecraft-window-ready', () => {
+      this.logger.info('launch', 'Окно Minecraft открыто.');
+      params.onWindowReady?.();
+    });
+    watcher.on('minecraft-exit', (ev) => {
+      this.logger.info(
+        'launch',
+        `Процесс Minecraft завершился (код ${ev.code}${ev.signal ? `, сигнал ${ev.signal}` : ''})`,
+      );
+      notifyOnce({
+        code: ev.code,
+        signal: ev.signal || null,
+        crashReportLocation: ev.crashReportLocation || undefined,
+      });
+    });
+    proc.once('error', (err) => {
+      this.logger.error('launch', `Ошибка процесса Java: ${err.message}`);
+      notifyOnce({ code: -1, signal: null });
+    });
+    proc.once('close', (code, signal) => {
+      notifyOnce({ code, signal });
+    });
+
+    return proc;
+  }
+}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+release/
+dist-pack/
+keys/*.private.pem
+keys/*.private.key
+*.log
+.DS_Store
+build/icon.iconset/
+.test-workdir/
