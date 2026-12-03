@@ -47,7 +47,7 @@ export const MIRRORS = {
  * Replace OWNER/REPO before public release, or override via SREDIZEMYE_FEED_URL env var.
  */
 export const DEFAULT_FEED_BASE_URLS: string[] = [
-  'https://OWNER.github.io/sredizemye-launcher',
+  'https://winxcy.github.io/sredizemye-launcher',
 ];
 
 export const BUILTIN_USER_PRESERVED: string[] = [

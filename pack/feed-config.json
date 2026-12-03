@@ -1,6 +1,8 @@
 {
   "feedBaseUrls": [
-    "https://OWNER.github.io/sredizemye-launcher"
+    "https://winxcy.github.io/sredizemye-launcher"
   ],
-  "launcherManifestUrls": []
+  "launcherManifestUrls": [
+    "https://github.com/winxcy/sredizemye-launcher/releases/latest/download/launcher-latest.json"
+  ]
 }

@@ -6,10 +6,11 @@ packId: sredizemye-pack
 channel: stable
 minLauncher: "1.0.0"
 
-# Базовые URL статического хостинга (GitHub Pages + резерв Cloudflare Pages).
-# Замените OWNER/REPO на ваш репозиторий перед публикацией.
+# Базовые URL статического хостинга (GitHub Pages).
 feedBaseUrls:
-  - "https://OWNER.github.io/sredizemye-launcher"
+  - "https://winxcy.github.io/sredizemye-launcher"
+launcherManifestUrls:
+  - "https://github.com/winxcy/sredizemye-launcher/releases/latest/download/launcher-latest.json"
 
 activeProfileId: aeronautics-s1
 
