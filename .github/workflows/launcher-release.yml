@@ -38,20 +38,7 @@ jobs:
 
   build-binaries:
     needs: validate-release
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            cmd: npm run dist:win
-            artifact_glob: "release/*.exe"
-            optional: false
-          - os: macos-15
-            cmd: npm run dist:mac
-            artifact_glob: "release/*.dmg"
-            optional: true
-    runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.optional }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -72,15 +59,14 @@ jobs:
             fs.writeFileSync("pack/feed-config.json", JSON.stringify(cfg, null, 2));
           '
       - run: npm test
-      - run: ${{ matrix.cmd }}
+      - run: npm run dist:win
       - uses: actions/upload-artifact@v4
         with:
-          name: installer-${{ matrix.os }}
-          path: ${{ matrix.artifact_glob }}
+          name: installer-windows-latest
+          path: release/*.exe
 
   publish-signed-release:
     needs: build-binaries
-    if: always() && (needs.build-binaries.result == 'success' || needs.build-binaries.result == 'failure')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
