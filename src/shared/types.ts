@@ -66,6 +66,7 @@ export interface PackManifest {
   announcement?: string;
   changelog?: string[];
   backgroundUrl?: string;
+  wordmarkUrl?: string;
   instanceId: string;
   copyUserPrefsFrom?: string | null;
   sequence: number;
@@ -93,6 +94,7 @@ export interface ChannelProfileRef {
   sequence: number;
   announcement?: string;
   backgroundUrl?: string;
+  wordmarkUrl?: string;
   server: ServerEndpoint;
   authMode: AuthMode;
   recommendedRamMb: number;

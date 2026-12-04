@@ -23,6 +23,7 @@ interface PackYamlProfile {
   announcement?: string;
   changelog?: string[];
   backgroundUrl?: string;
+  wordmarkUrl?: string;
   instanceId: string;
   copyUserPrefsFrom?: string | null;
   version: string;
@@ -419,6 +420,7 @@ async function main(): Promise<void> {
       announcement: prof.announcement,
       changelog: Array.isArray(prof.changelog) ? prof.changelog.map(String) : undefined,
       backgroundUrl: prof.backgroundUrl,
+      wordmarkUrl: prof.wordmarkUrl,
       instanceId: prof.instanceId,
       copyUserPrefsFrom: prof.copyUserPrefsFrom ?? null,
       sequence,
@@ -450,6 +452,7 @@ async function main(): Promise<void> {
       sequence,
       announcement: prof.announcement,
       backgroundUrl: prof.backgroundUrl,
+      wordmarkUrl: prof.wordmarkUrl,
       server: prof.server,
       authMode: prof.authMode,
       recommendedRamMb: prof.recommendedRamMb,

@@ -24,7 +24,7 @@ import type { AppBootstrapState, LaunchProgress, LogEntry } from '../shared/type
 import { DEFAULT_SERVER, ELY_BY } from '../shared/constants';
 import logoImg from './assets/logo.png';
 import heroBgImg from '../../pack/branding/fortress.jpg';
-import wordmarkImg from './assets/wordmark.jpg';
+import wordmarkImg from '../../pack/branding/wordmark-moss.png';
 import { SkinViewer3D } from './components/SkinViewer3D';
 import { PlayerHeadAvatar } from './components/PlayerHeadAvatar';
 import { LoginModal } from './components/LoginModal';
@@ -32,17 +32,16 @@ import { SettingsModal } from './components/SettingsModal';
 import { LogsDrawer } from './components/LogsDrawer';
 import { CrashModal } from './components/CrashModal';
 
-function Wordmark({ className }: { className: string }) {
+function Wordmark({ className, src = wordmarkImg }: { className: string; src?: string }) {
   return (
-    <svg viewBox="0 0 1280 205" role="img" aria-label="СРЕДИЗЕМЬЕ" className={className}>
-      <defs>
-        <filter id="wordmark-matte" colorInterpolationFilters="sRGB">
-          {/* Fade the white JPEG backing to transparency while retaining the stone texture. */}
-          <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -1 -2 -1 0 3.9" />
-        </filter>
-      </defs>
-      <image href={wordmarkImg} width="1280" height="205" filter="url(#wordmark-matte)" />
-    </svg>
+    <img
+      src={src}
+      alt="СРЕДИЗЕМЬЕ"
+      className={`block aspect-[6/1] object-cover ${className}`}
+      onError={(event) => {
+        if (event.currentTarget.getAttribute('src') !== wordmarkImg) event.currentTarget.src = wordmarkImg;
+      }}
+    />
   );
 }
 
@@ -661,7 +660,7 @@ export const App: React.FC = () => {
             <div className="mt-auto pt-6 max-w-lg space-y-4">
               {/* Brand Title + Single Crisp Subtitle (zero repetition!) */}
               <div className="space-y-1.5">
-                <h1><Wordmark className="block w-[25rem] max-w-full drop-shadow-lg" /></h1>
+                <h1><Wordmark src={manifest?.wordmarkUrl} className="w-[25rem] max-w-full drop-shadow-lg" /></h1>
                 <p className="text-sm text-[#eef1ef]/90 font-medium drop-shadow-[0_2px_8px_rgba(0,0,0,0.92)]">
                   {manifest?.subtitle || 'Дирижабли, заводы Create, 3D-карта и голосовой чат'}
                 </p>
