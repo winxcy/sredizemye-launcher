@@ -4,7 +4,7 @@
 
 packId: sredizemye-pack
 channel: stable
-minLauncher: "1.0.0"
+minLauncher: "1.0.1"
 
 # Базовые URL статического хостинга (GitHub Pages).
 feedBaseUrls:
