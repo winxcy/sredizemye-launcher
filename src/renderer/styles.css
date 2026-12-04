@@ -38,18 +38,6 @@ a:focus-visible,
   outline-offset: 2px;
 }
 
-/* Sculpted warm gilded brand title (intentional uppercase accent #1) */
-.mc-title-gold {
-  font-weight: 900;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  background: linear-gradient(180deg, #fff2cc 0%, #ecc065 50%, #c78529 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  filter: drop-shadow(0 3px 0 rgba(26, 15, 6, 0.92)) drop-shadow(0 10px 24px rgba(0, 0, 0, 0.65));
-}
-
 /* Minimal modern matte dialog surface */
 .mc-panel {
   background: rgba(18, 22, 20, 0.96);

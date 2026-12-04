@@ -360,6 +360,8 @@ async function main(): Promise<void> {
   fs.mkdirSync(path.join(outDir, 'locks'), { recursive: true });
   fs.mkdirSync(path.join(outDir, 'files'), { recursive: true });
 
+  fs.cpSync(path.join(root, 'pack', 'branding'), path.join(outDir, 'branding'), { recursive: true });
+
   const profileRefs: ChannelProfileRef[] = [];
 
   for (const prof of cfg.profiles) {

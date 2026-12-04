@@ -79,6 +79,17 @@ jobs:
         with:
           path: collected-artifacts
           merge-multiple: true
+      # macOS installers can be built locally and staged before the release tag is pushed.
+      - name: Include the staged macOS installer when present
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          dmg="Sredizemye-Launcher-${tag#v}-mac-arm64.dmg"
+          drafts=$(gh release list --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName')
+          if grep -Fxq "$tag" <<< "$drafts"; then
+            gh release download "$tag" --pattern "$dmg" --dir collected-artifacts
+          fi
       - name: Generate & verify Ed25519-signed launcher-latest.json
         env:
           LAUNCHER_SIGNING_PRIVATE_KEY: ${{ secrets.LAUNCHER_SIGNING_PRIVATE_KEY }}
@@ -91,7 +102,8 @@ jobs:
       - name: Upload GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          draft: false
           files: |
-            collected-artifacts/*
+            collected-artifacts/*.exe
             signed-meta/launcher-latest.json
             signed-meta/launcher-latest.json.sig

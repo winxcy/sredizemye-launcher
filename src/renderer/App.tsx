@@ -23,13 +23,28 @@ import {
 import type { AppBootstrapState, LaunchProgress, LogEntry } from '../shared/types';
 import { DEFAULT_SERVER, ELY_BY } from '../shared/constants';
 import logoImg from './assets/logo.png';
-import heroBgImg from './assets/hero-bg.jpg';
+import heroBgImg from '../../pack/branding/fortress.jpg';
+import wordmarkImg from './assets/wordmark.jpg';
 import { SkinViewer3D } from './components/SkinViewer3D';
 import { PlayerHeadAvatar } from './components/PlayerHeadAvatar';
 import { LoginModal } from './components/LoginModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LogsDrawer } from './components/LogsDrawer';
 import { CrashModal } from './components/CrashModal';
+
+function Wordmark({ className }: { className: string }) {
+  return (
+    <svg viewBox="0 0 1280 205" role="img" aria-label="СРЕДИЗЕМЬЕ" className={className}>
+      <defs>
+        <filter id="wordmark-matte" colorInterpolationFilters="sRGB">
+          {/* Fade the white JPEG backing to transparency while retaining the stone texture. */}
+          <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -1 -2 -1 0 3.9" />
+        </filter>
+      </defs>
+      <image href={wordmarkImg} width="1280" height="205" filter="url(#wordmark-matte)" />
+    </svg>
+  );
+}
 
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '0 МБ';
@@ -227,8 +242,8 @@ export const App: React.FC = () => {
   if (!state) {
     return (
       <div className="h-screen w-screen bg-[#0d100f] flex flex-col items-center justify-center gap-4">
-        <img src={logoImg} alt="СРЕДИЗЕМЬЕ" className="w-14 h-14 object-cover" />
-        <div className="mc-title-gold text-2xl">СРЕДИЗЕМЬЕ</div>
+        <img src={logoImg} alt="" className="w-14 h-14 object-cover" />
+        <Wordmark className="w-64 max-w-full" />
         <div className="text-xs text-zinc-400">Загрузка лаунчера…</div>
       </div>
     );
@@ -541,13 +556,14 @@ export const App: React.FC = () => {
 
         {/* Right Hero Canvas & Seamless Action Dock */}
         <main className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
-          {/* Expressive, Bright Voxel Sunset & Airship Backdrop */}
           <img
             src={heroBg}
-            alt="Средиземье — пейзаж с дирижаблем Create"
+            alt=""
+            onError={(event) => {
+              if (event.currentTarget.getAttribute('src') !== heroBgImg) event.currentTarget.src = heroBgImg;
+            }}
             className="absolute inset-0 w-full h-full object-cover object-center scale-[1.01] brightness-[1.1] contrast-[1.05] saturate-[1.08]"
           />
-          {/* Light edge feathering — leaves upper mountains & airship completely luminous and open */}
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0d100f]/60 via-[#0d100f]/14 to-transparent" />
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0d100f]/25 via-transparent to-[#0b0e0d]/92" />
 
@@ -642,11 +658,10 @@ export const App: React.FC = () => {
               )}
             </div>
 
-            {/* Bottom-Left Anchored Hero Block (eye flows directly from airship → title → online friends → Play CTA) */}
             <div className="mt-auto pt-6 max-w-lg space-y-4">
               {/* Brand Title + Single Crisp Subtitle (zero repetition!) */}
               <div className="space-y-1.5">
-                <h1 className="mc-title-gold text-[44px] leading-none">СРЕДИЗЕМЬЕ</h1>
+                <h1><Wordmark className="block w-[25rem] max-w-full drop-shadow-lg" /></h1>
                 <p className="text-sm text-[#eef1ef]/90 font-medium drop-shadow-[0_2px_8px_rgba(0,0,0,0.92)]">
                   {manifest?.subtitle || 'Дирижабли, заводы Create, 3D-карта и голосовой чат'}
                 </p>

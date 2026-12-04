@@ -18,6 +18,7 @@ profiles:
   - profileId: aeronautics-s1
     displayName: "Create: Aeronautics"
     subtitle: "Дирижабли, заводы Create, 3D-карта и голосовой чат"
+    backgroundUrl: "https://winxcy.github.io/sredizemye-launcher/branding/fortress.jpg"
     announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Стройте дирижабли Create: Aeronautics, общайтесь в голосовом чате и исследуйте 3D-карту мира."
     changelog:
       - "Добавлены: Create Big Cannons, Create: Gunsmithing, Loconautics, Etched, Create Goggles, Xaero's World Map и библиотеки"
