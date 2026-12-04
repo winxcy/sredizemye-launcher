@@ -97,8 +97,40 @@ async function maybeStartLocalDistPackServer(): Promise<string | null> {
         ? 'application/json; charset=utf-8'
         : abs.endsWith('.sig')
           ? 'text/plain; charset=utf-8'
-          : 'application/octet-stream';
-      res.writeHead(200, { 'Content-Type': ct });
+          : abs.endsWith('.webm')
+            ? 'video/webm'
+            : abs.endsWith('.mp4')
+              ? 'video/mp4'
+              : abs.endsWith('.jpg') || abs.endsWith('.jpeg')
+                ? 'image/jpeg'
+                : abs.endsWith('.png')
+                  ? 'image/png'
+                  : 'application/octet-stream';
+      const totalSize = fs.statSync(abs).size;
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+        const [startStr, endStr] = rangeHeader.replace(/^bytes=/, '').split('-');
+        const start = startStr ? parseInt(startStr, 10) : 0;
+        const end = endStr ? Math.min(parseInt(endStr, 10), totalSize - 1) : totalSize - 1;
+        if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= totalSize) {
+          res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+          res.end();
+          return;
+        }
+        res.writeHead(206, {
+          'Content-Type': ct,
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+          'Content-Length': String(end - start + 1),
+        });
+        fs.createReadStream(abs, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': ct,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(totalSize),
+      });
       fs.createReadStream(abs).pipe(res);
     });
     srv.listen(0, '127.0.0.1', () => {
@@ -213,7 +245,7 @@ if (!gotSingleLock) {
           responseHeaders: {
             ...details.responseHeaders,
             'Content-Security-Policy': [
-              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' data: blob:; font-src 'self' data:;",
+              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' data: blob:; font-src 'self' data:;",
             ],
           },
         });

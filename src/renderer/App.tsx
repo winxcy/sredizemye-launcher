@@ -23,8 +23,8 @@ import {
 import type { AppBootstrapState, LaunchProgress, LogEntry } from '../shared/types';
 import { DEFAULT_SERVER, ELY_BY } from '../shared/constants';
 import logoImg from './assets/logo.png';
-import heroBgImg from '../../pack/branding/fortress.jpg';
 import wordmarkImg from '../../pack/branding/wordmark-moss.png';
+import { HeroBackground } from './components/HeroBackground';
 import { SkinViewer3D } from './components/SkinViewer3D';
 import { PlayerHeadAvatar } from './components/PlayerHeadAvatar';
 import { LoginModal } from './components/LoginModal';
@@ -253,7 +253,6 @@ export const App: React.FC = () => {
   const ping = state.serverPing;
   const diff = state.updateDiff;
   const isMac = state.platform === 'darwin';
-  const heroBg = manifest?.backgroundUrl || heroBgImg;
   const operationsLocked = isBusy || state.isGameRunning;
   const hasPackUpdate = Boolean(diff?.available && state.installedSequence > 0);
   const showProgressBar = progress.stage !== 'idle' || progress.percent > 0;
@@ -555,13 +554,10 @@ export const App: React.FC = () => {
 
         {/* Right Hero Canvas & Seamless Action Dock */}
         <main className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
-          <img
-            src={heroBg}
-            alt=""
-            onError={(event) => {
-              if (event.currentTarget.getAttribute('src') !== heroBgImg) event.currentTarget.src = heroBgImg;
-            }}
-            className="absolute inset-0 w-full h-full object-cover object-center scale-[1.01] brightness-[1.1] contrast-[1.05] saturate-[1.08]"
+          <HeroBackground
+            imageUrl={manifest?.backgroundUrl}
+            videoUrl={manifest?.backgroundVideoUrl}
+            paused={state.isGameRunning}
           />
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0d100f]/60 via-[#0d100f]/14 to-transparent" />
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0d100f]/25 via-transparent to-[#0b0e0d]/92" />
