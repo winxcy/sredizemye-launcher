@@ -1,0 +1,21 @@
+##[general]
+
+B:play_vanilla_menu_music = 'true';
+B:show_multiplayer_screen_server_icons = 'true';
+B:show_singleplayer_screen_world_icons = 'true';
+
+
+##[customization]
+
+B:advanced_customization_mode = 'false';
+B:show_customization_overlay = 'false';
+B:modpack_mode = 'true';
+
+
+##[window]
+
+B:show_custom_window_icon = 'true';
+S:custom_window_icon_16 = '/config/fancymenu/assets/icon_16x16.png';
+S:custom_window_icon_32 = '/config/fancymenu/assets/icon_32x32.png';
+S:custom_window_icon_macos = '/config/fancymenu/assets/icon_macos.icns';
+S:custom_window_title = 'СРЕДИЗЕМЬЕ';

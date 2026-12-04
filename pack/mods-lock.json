@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-04T18:09:07.187Z",
+  "generatedAt": "2026-12-04T19:14:05.540Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -103,6 +103,16 @@
         ]
       },
       {
+        "path": "mods/drippyloadingscreen_neoforge_3.1.5_MC_1.21.1.jar",
+        "policy": "managed",
+        "size": 168632,
+        "sha256": "f1fcb6cf3cbc7a6055fed0912bf284a7c455a0830de42460943fc5e130072759",
+        "sha1": "9d27991a7f5a551265692abf8ed40ece10ea1958",
+        "urls": [
+          "https://cdn.modrinth.com/data/v3CYg2V9/versions/MVgsDsSB/drippyloadingscreen_neoforge_3.1.5_MC_1.21.1.jar"
+        ]
+      },
+      {
         "path": "mods/entityculling-neoforge-1.12.2-mc1.21.1.jar",
         "policy": "managed",
         "size": 1524256,
@@ -120,6 +130,16 @@
         "sha1": "0cc1f1d0bc5d9af3f9ffbb8ce166f5cc9b59ec89",
         "urls": [
           "https://cdn.modrinth.com/data/zi3Fnfmc/versions/h6eJfwiW/etched-5.1.0.jar"
+        ]
+      },
+      {
+        "path": "mods/fancymenu_neoforge_3.11.0_MC_1.21.1.jar",
+        "policy": "managed",
+        "size": 37849270,
+        "sha256": "f17e251ad5eeeb67daf7e0da9b4ceaaf350b768d9b54f342baa8087e7ccddbd4",
+        "sha1": "b03946fa6cf74b3245a16c5b90f4358e3333059f",
+        "urls": [
+          "https://cdn.modrinth.com/data/Wq5SjeWM/versions/gooTwZ0B/fancymenu_neoforge_3.11.0_MC_1.21.1.jar"
         ]
       },
       {
@@ -153,6 +173,16 @@
         ]
       },
       {
+        "path": "mods/konkrete_neoforge_1.9.9_MC_1.21.jar",
+        "policy": "managed",
+        "size": 618842,
+        "sha256": "791c5538751dd3015ef3a2ce92d98719e1a28a48ebbd817b78506771256654cd",
+        "sha1": "97771eb287d5ac7fe667d1df9493d5e54c8ca1fa",
+        "urls": [
+          "https://cdn.modrinth.com/data/J81TRJWm/versions/stJDU839/konkrete_neoforge_1.9.9_MC_1.21.jar"
+        ]
+      },
+      {
         "path": "mods/lithium-neoforge-0.15.4+mc1.21.1.jar",
         "policy": "managed",
         "size": 774220,
@@ -170,6 +200,16 @@
         "sha1": "d79a687e210fa889a62d5b282ad4e48604d9732d",
         "urls": [
           "https://cdn.modrinth.com/data/VeDZqxHa/versions/UFlwCsft/loconautics-0.1.4BETA.jar"
+        ]
+      },
+      {
+        "path": "mods/melody_neoforge_1.0.10_MC_1.21.jar",
+        "policy": "managed",
+        "size": 36096,
+        "sha256": "6b973a4564703c531fc0eae09db08b07a38091e0a743c687b8d2049457e84871",
+        "sha1": "e83052a92c4ca0016bcfe7f0207273983dc84698",
+        "urls": [
+          "https://cdn.modrinth.com/data/CVT4pFB2/versions/efcdRVZP/melody_neoforge_1.0.10_MC_1.21.jar"
         ]
       },
       {
