@@ -394,13 +394,15 @@ async function main(): Promise<void> {
         const relPosix = path.relative(absRoot, fileAbs).split(path.sep).join('/');
         const data = fs.readFileSync(fileAbs);
         const digest = sha256Buffer(data);
-        fs.writeFileSync(path.join(outDir, 'files', digest), data);
+        const ext = path.extname(relPosix).toLowerCase();
+        const objectName = /^\.[a-z0-9]{1,8}$/.test(ext) ? `${digest}${ext}` : digest;
+        fs.writeFileSync(path.join(outDir, 'files', objectName), data);
         extraEntries.push({
           path: relPosix,
           policy,
           size: data.length,
           sha256: digest,
-          urls: feedBases.map((b) => `${b}/files/${digest}`),
+          urls: feedBases.map((b) => `${b}/files/${objectName}`),
         });
       }
     }
