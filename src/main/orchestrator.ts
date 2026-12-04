@@ -29,6 +29,7 @@ import { TokenStore, type SecretCipher } from './auth/token-store';
 import { ElyAuthService } from './auth/ely-yggdrasil';
 import { computePackDiff, ManifestService } from './sync/manifest';
 import { PackSyncer } from './sync/pack-syncer';
+import { ensureServerEntryName } from './sync/servers-dat';
 import { JavaRuntimeManager } from './runtime/java-manager';
 import { XmclGameEngine } from './runtime/xmcl-engine';
 import { pingMinecraftServer } from './network/server-ping';
@@ -666,6 +667,19 @@ export class LauncherOrchestrator {
       );
       this.displacedMods = syncRes.displacedMods;
       this.updateDiff = computePackDiff(manifest, manifest, bundle.fromCache);
+      try {
+        const hostPort = `${manifest.server.host}:${manifest.server.port}`;
+        const renamed = ensureServerEntryName(
+          path.join(gameDir, 'servers.dat'),
+          hostPort,
+          manifest.server.name,
+        );
+        if (renamed) {
+          this.logger.info('sync', `Обновлено название сервера в servers.dat -> «${manifest.server.name}»`);
+        }
+      } catch (err) {
+        this.logger.warn('sync', `Не удалось обновить servers.dat: ${err instanceof Error ? err.message : String(err)}`);
+      }
       checkAborted();
 
       if (opts?.skipLaunch) {
@@ -775,7 +789,7 @@ export class LauncherOrchestrator {
       this.emitProgress({
         stage: 'running',
         message: 'Загрузка Minecraft и модов…',
-        detail: 'Первая загрузка Create: Aeronautics занимает ~20–40 сек',
+        detail: 'Первая загрузка Средиземья занимает ~20–40 сек',
         percent: 100,
       });
       this.emitState();

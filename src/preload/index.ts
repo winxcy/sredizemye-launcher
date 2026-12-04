@@ -5,6 +5,8 @@ import type {
   LaunchProgress,
   LogEntry,
   LoginRequest,
+  MapViewBounds,
+  MapViewState,
   SredizemyeApi,
 } from '../shared/types';
 
@@ -27,6 +29,11 @@ const api: SredizemyeApi = {
   exportDiagnostics: () => ipcRenderer.invoke('launcher:exportDiagnostics'),
   openExternal: (url: string) => ipcRenderer.invoke('launcher:openExternal', url),
   openInstanceFolder: () => ipcRenderer.invoke('launcher:openInstanceFolder'),
+  openMapView: (bounds: MapViewBounds) => ipcRenderer.invoke('launcher:openMapView', bounds),
+  setMapViewBounds: (bounds: MapViewBounds) => ipcRenderer.invoke('launcher:setMapViewBounds', bounds),
+  setMapViewVisible: (visible: boolean) => ipcRenderer.invoke('launcher:setMapViewVisible', visible),
+  reloadMapView: () => ipcRenderer.invoke('launcher:reloadMapView'),
+  closeMapView: () => ipcRenderer.invoke('launcher:closeMapView'),
   getRecentLogs: () => ipcRenderer.invoke('launcher:getRecentLogs'),
   windowMinimize: () => ipcRenderer.invoke('window:minimize'),
   windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
@@ -45,6 +52,11 @@ const api: SredizemyeApi = {
     const handler = (_ev: Electron.IpcRendererEvent, data: AppBootstrapState) => cb(data);
     ipcRenderer.on('launcher:stateChanged', handler);
     return () => ipcRenderer.removeListener('launcher:stateChanged', handler);
+  },
+  onMapState: (cb: (state: MapViewState) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, data: MapViewState) => cb(data);
+    ipcRenderer.on('launcher:mapState', handler);
+    return () => ipcRenderer.removeListener('launcher:mapState', handler);
   },
 };
 

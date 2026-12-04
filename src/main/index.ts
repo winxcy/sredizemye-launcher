@@ -2,15 +2,67 @@ import fs from 'fs';
 import path from 'path';
 import http from 'http';
 import crypto from 'crypto';
-import { app, BrowserWindow, dialog, ipcMain, session, shell, type IpcMainInvokeEvent } from 'electron';
-import { APP_NAME } from '../shared/constants';
+import { app, BrowserWindow, WebContentsView, dialog, ipcMain, session, shell, type IpcMainInvokeEvent } from 'electron';
+import { APP_NAME, DEFAULT_SERVER } from '../shared/constants';
+import type { MapViewBounds, MapViewState } from '../shared/types';
 import { createElectronSafeStorageCipher } from './auth/token-store';
 import { LauncherOrchestrator } from './orchestrator';
 
 let mainWindow: BrowserWindow | null = null;
+let mapView: WebContentsView | null = null;
+let mapViewUrl: string | null = null;
+let mapViewOrigin: string | null = null;
 let orchestrator: LauncherOrchestrator | null = null;
 let localDevFeedServer: http.Server | null = null;
 let allowedAppOrigin = 'file://';
+
+function clampMapBounds(raw: unknown): MapViewBounds {
+  const b = (raw && typeof raw === 'object' ? raw : {}) as Partial<MapViewBounds>;
+  const zoom = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getZoomFactor() : 1;
+  return {
+    x: Number.isFinite(b.x) ? Math.max(0, Math.round(b.x! * zoom)) : 0,
+    y: Number.isFinite(b.y) ? Math.max(0, Math.round(b.y! * zoom)) : 0,
+    width: Number.isFinite(b.width) ? Math.max(0, Math.round(b.width! * zoom)) : 0,
+    height: Number.isFinite(b.height) ? Math.max(0, Math.round(b.height! * zoom)) : 0,
+  };
+}
+
+function sendMapState(state: MapViewState): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('launcher:mapState', state);
+  }
+}
+
+function destroyMapView(): void {
+  if (!mapView) return;
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.contentView.removeChildView(mapView);
+    }
+  } catch {
+    // ignore if already detached
+  }
+  try {
+    if (!mapView.webContents.isDestroyed()) {
+      mapView.webContents.close();
+    }
+  } catch {
+    // ignore
+  }
+  mapView = null;
+  mapViewUrl = null;
+  mapViewOrigin = null;
+}
+
+function resolveTrustedBluemapUrl(): string | null {
+  const candidate = orchestrator?.getBootstrapState().activeManifest?.server?.bluemapUrl || DEFAULT_SERVER.bluemapUrl;
+  if (!candidate || !/^https?:\/\//i.test(candidate.trim())) return null;
+  try {
+    return new URL(candidate.trim()).toString();
+  } catch {
+    return null;
+  }
+}
 
 interface EmbeddedFeedConfig {
   feedBaseUrls?: string[];
@@ -238,9 +290,13 @@ if (!gotSingleLock) {
   });
 
   app.whenReady().then(async () => {
-    // Apply strict Content-Security-Policy in packaged builds (keeps dev Vite HMR working smoothly)
+    // Apply strict Content-Security-Policy to the local app UI in packaged builds (not external map partition)
     if (app.isPackaged) {
       session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+        if (!details.url.startsWith('file://')) {
+          callback({ responseHeaders: details.responseHeaders });
+          return;
+        }
         callback({
           responseHeaders: {
             ...details.responseHeaders,
@@ -251,6 +307,13 @@ if (!gotSingleLock) {
         });
       });
     }
+
+    // Harden isolated BlueMap partition: deny all browser permission requests by default
+    const bluemapSession = session.fromPartition('persist:bluemap');
+    bluemapSession.setPermissionCheckHandler(() => false);
+    bluemapSession.setPermissionRequestHandler((_wc, _permission, callback) => {
+      callback(false);
+    });
 
     const dataDir = path.join(app.getPath('appData'), 'SredizemyeLauncher');
     const keys = loadEmbeddedPublicKeys();
@@ -287,6 +350,10 @@ if (!gotSingleLock) {
     }
 
     mainWindow = createWindow();
+    mainWindow.on('closed', () => {
+      destroyMapView();
+      mainWindow = null;
+    });
 
     orchestrator.onProgress((p) => {
       mainWindow?.webContents.send('launcher:progress', p);
@@ -365,6 +432,133 @@ if (!gotSingleLock) {
 
     handleTrusted('launcher:openInstanceFolder', async () => {
       await shell.openPath(orchestrator!.getInstanceGameDir());
+    });
+
+    handleTrusted('launcher:openMapView', async (rawBounds) => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { ok: false, error: 'Окно лаунчера недоступно' };
+      }
+      const targetUrl = resolveTrustedBluemapUrl();
+      if (!targetUrl) {
+        const error = 'URL 3D-карты не настроен';
+        sendMapState({ loading: false, error });
+        return { ok: false, error };
+      }
+      const bounds = clampMapBounds(rawBounds);
+      const targetOrigin = new URL(targetUrl).origin;
+
+      if (mapView && (mapView.webContents.isDestroyed() || mapViewUrl !== targetUrl)) {
+        destroyMapView();
+      }
+
+      if (!mapView) {
+        const view = new WebContentsView({
+          webPreferences: {
+            partition: 'persist:bluemap',
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            webSecurity: true,
+          },
+        });
+
+        const isSameOrigin = (navUrl: string): boolean => {
+          try {
+            return new URL(navUrl).origin === mapViewOrigin;
+          } catch {
+            return false;
+          }
+        };
+
+        view.webContents.on('will-navigate', (event, navUrl) => {
+          if (!isSameOrigin(navUrl)) {
+            event.preventDefault();
+            if (/^https?:\/\//i.test(navUrl)) {
+              shell.openExternal(navUrl);
+            }
+          }
+        });
+
+        view.webContents.on('will-redirect', (event, redirectUrl, _isInPlace, isMainFrame) => {
+          if (isMainFrame && !isSameOrigin(redirectUrl)) {
+            event.preventDefault();
+            sendMapState({
+              loading: false,
+              url: targetUrl,
+              error: 'Перенаправление 3D-карты на сторонний адрес заблокировано',
+            });
+          }
+        });
+
+        view.webContents.setWindowOpenHandler(({ url: popupUrl }) => {
+          if (/^https?:\/\//i.test(popupUrl)) {
+            shell.openExternal(popupUrl);
+          }
+          return { action: 'deny' };
+        });
+
+        view.webContents.on('did-start-loading', () => {
+          sendMapState({ loading: true, url: targetUrl, error: null });
+        });
+
+        view.webContents.on('did-finish-load', () => {
+          sendMapState({ loading: false, url: targetUrl, error: null });
+        });
+
+        view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
+          if (!isMainFrame || errorCode === -3) return;
+          sendMapState({
+            loading: false,
+            url: validatedUrl || targetUrl,
+            error: `Не удалось загрузить 3D-карту (${errorDescription || `код ${errorCode}`})`,
+          });
+        });
+
+        mapView = view;
+        mapViewUrl = targetUrl;
+        mapViewOrigin = targetOrigin;
+        mainWindow.contentView.addChildView(view);
+        view.setBounds(bounds);
+        sendMapState({ loading: true, url: targetUrl, error: null });
+        view.webContents.loadURL(targetUrl).catch((err) => {
+          sendMapState({
+            loading: false,
+            url: targetUrl,
+            error: `Не удалось открыть 3D-карту: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        });
+      } else {
+        mapView.setBounds(bounds);
+        mapView.setVisible(true);
+      }
+
+      return { ok: true };
+    });
+
+    handleTrusted('launcher:setMapViewBounds', (rawBounds) => {
+      if (!mapView || mapView.webContents.isDestroyed()) return;
+      mapView.setBounds(clampMapBounds(rawBounds));
+    });
+
+    handleTrusted('launcher:setMapViewVisible', (visible) => {
+      if (!mapView || mapView.webContents.isDestroyed()) return;
+      mapView.setVisible(Boolean(visible));
+    });
+
+    handleTrusted('launcher:reloadMapView', () => {
+      if (!mapView || mapView.webContents.isDestroyed()) return;
+      const targetUrl = resolveTrustedBluemapUrl();
+      sendMapState({ loading: true, url: targetUrl ?? undefined, error: null });
+      if (mapView.webContents.getURL()) {
+        mapView.webContents.reload();
+      } else if (targetUrl) {
+        mapView.webContents.loadURL(targetUrl).catch(() => {});
+      }
+    });
+
+    handleTrusted('launcher:closeMapView', () => {
+      destroyMapView();
+      sendMapState({ loading: false, error: null });
     });
 
     handleTrusted('window:minimize', () => {

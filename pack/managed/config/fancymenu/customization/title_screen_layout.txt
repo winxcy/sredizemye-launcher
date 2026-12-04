@@ -17,9 +17,9 @@ menu_background {
   image_path = [source:local]/config/fancymenu/assets/sredizemye_title_bg.png
   slide = false
   repeat_texture = false
-  parallax = true
-  parallax_intensity_x = 0.015
-  parallax_intensity_y = 0.015
+  parallax = false
+  parallax_intensity_x = 0.0
+  parallax_intensity_y = 0.0
   invert_parallax = false
   background_type = image
 }
@@ -134,7 +134,7 @@ element {
   nine_slice_custom_background = true
   nine_slice_border_x = 2
   nine_slice_border_y = 2
-  label = Войти в СРЕДИЗЕМЬЕ
+  label = Войти в Средиземье
   navigatable = true
   element_type = custom_button
   instance_identifier = 33333333-3333-4333-8333-333333333322
@@ -170,7 +170,7 @@ element {
 
 element {
   interactable = false
-  source = СРЕДИЗЕМЬЕ
+  source = Средиземье
   source_mode = direct
   shadow = true
   scale = 0.85

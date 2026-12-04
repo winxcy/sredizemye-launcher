@@ -32,6 +32,13 @@ import { pingMinecraftServer } from '../src/main/network/server-ping';
 import { diagnoseMinecraftCrash } from '../src/main/orchestrator';
 import { buildAuthlibJvmArgs } from '../src/main/runtime/xmcl-engine';
 import { ELY_BY } from '../src/shared/constants';
+import {
+  buildServersDat,
+  ensureServerEntryName,
+  parseServersDat,
+  readServerEntriesFromBuffer,
+  serializeServersDat,
+} from '../src/main/sync/servers-dat';
 
 function mkTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -746,5 +753,88 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     expect(withoutPrefetch).toEqual([
       `-javaagent:/opt/authlib-injector-1.2.8.jar=${ELY_BY.authlibMetaUrl}`,
     ]);
+  });
+
+  it('renames legacy servers.dat entries non-destructively, preserves Java Modified UTF-8, and rejects corrupt TAG_End lists', () => {
+    const tmp = mkTempDir('srz-servers-dat-');
+    const datPath = path.join(tmp, 'servers.dat');
+
+    // Java Modified UTF-8 surrogate bytes for U+1F680 (🚀 = D83D DE80 -> ED A0 BD ED BA 80)
+    const modUtf8Rocket = Buffer.from([0x53, 0x72, 0x76, 0x20, 0xed, 0xa0, 0xbd, 0xed, 0xba, 0x80]);
+
+    // Build synthetic NBT with extra fields (acceptTextures, icon) and a second custom server using Java Modified UTF-8
+    const synthetic = serializeServersDat({ text: '' }, [
+      {
+        name: { text: 'servers' },
+        tag: {
+          type: 9,
+          value: {
+            elemType: 10,
+            items: [
+              [
+                { name: { text: 'acceptTextures' }, tag: { type: 1, value: Buffer.from([1]) } },
+                { name: { text: 'icon' }, tag: { type: 8, value: { text: 'data:image/png;base64,AAA' } } },
+                { name: { text: 'ip' }, tag: { type: 8, value: { text: '89.248.236.145:27100' } } },
+                { name: { text: 'name' }, tag: { type: 8, value: { text: 'Create Aeronautics' } } },
+              ],
+              [
+                { name: { text: 'ip' }, tag: { type: 8, value: { text: 'play.example.com' } } },
+                {
+                  name: { text: 'name' },
+                  tag: { type: 8, value: { text: 'Srv 🚀', rawBytes: modUtf8Rocket } },
+                },
+              ],
+            ],
+          },
+        },
+      },
+    ]);
+    fs.writeFileSync(datPath, synthetic);
+
+    const changed = ensureServerEntryName(datPath, '89.248.236.145:27100', 'Средиземье');
+    expect(changed).toBe(true);
+
+    const updatedBuf = fs.readFileSync(datPath);
+    expect(readServerEntriesFromBuffer(updatedBuf)).toEqual([
+      { ip: '89.248.236.145:27100', name: 'Средиземье' },
+      { ip: 'play.example.com', name: 'Srv 🚀' },
+    ]);
+
+    // Extra NBT fields and raw Modified UTF-8 bytes on untouched entries must remain byte-identical
+    const parsed = parseServersDat(updatedBuf);
+    const list = parsed.entries[0].tag.value as {
+      items: Array<Array<{ name: { text: string }; tag: { value: { text?: string; rawBytes?: Buffer } | Buffer } }>>;
+    };
+    expect((list.items[0].find((e) => e.name.text === 'icon')?.tag.value as { text: string }).text).toBe(
+      'data:image/png;base64,AAA',
+    );
+    expect((list.items[0].find((e) => e.name.text === 'acceptTextures')?.tag.value as Buffer)[0]).toBe(1);
+    expect(
+      (list.items[1].find((e) => e.name.text === 'name')?.tag.value as { rawBytes: Buffer }).rawBytes.equals(
+        modUtf8Rocket,
+      ),
+    ).toBe(true);
+
+    // Idempotent on second call
+    expect(ensureServerEntryName(datPath, '89.248.236.145:27100', 'Средиземье')).toBe(false);
+
+    // Reject corrupt non-empty TAG_End list before allocating
+    const corrupt = Buffer.from([
+      10, 0, 0, // root compound ""
+      9, 0, 1, 0x61, // TAG_List "a"
+      0, 0x7f, 0xff, 0xff, 0xff, // elemType=TAG_End (0), length=2147483647
+      0,
+    ]);
+    expect(() => parseServersDat(corrupt)).toThrow(/TAG_End|Invalid NBT list/i);
+
+    // Committed pack/seed-once/servers.dat must have unified "Средиземье" name
+    const seedDat = fs.readFileSync(path.resolve(__dirname, '../pack/seed-once/servers.dat'));
+    expect(readServerEntriesFromBuffer(seedDat)).toEqual([
+      { ip: '89.248.236.145:27100', name: 'Средиземье' },
+    ]);
+
+    // buildServersDat round-trips cleanly
+    const built = buildServersDat([{ ip: '127.0.0.1:25565', name: 'Средиземье' }]);
+    expect(readServerEntriesFromBuffer(built)).toEqual([{ ip: '127.0.0.1:25565', name: 'Средиземье' }]);
   });
 });

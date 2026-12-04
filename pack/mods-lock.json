@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-04T19:14:05.540Z",
+  "generatedAt": "2026-12-04T21:12:58.236Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -310,6 +310,16 @@
         "sha1": "3b2001d8df61fe6dc03dcd5f5cd4a8f49821feb0",
         "urls": [
           "https://cdn.modrinth.com/data/9eGKb6K1/versions/2s7zUspF/voicechat-neoforge-1.21.1-2.6.22.jar"
+        ]
+      },
+      {
+        "path": "mods/xaerominimap-neoforge-1.21.1-26.6.0.jar",
+        "policy": "managed",
+        "size": 2186351,
+        "sha256": "d3398221b2262abfe2d394b588122e5b3fd2e4d8c4bf66a5fd357352fcf51b2e",
+        "sha1": "551e8e2aa3498b506cc949a74606cdc0380e5e00",
+        "urls": [
+          "https://cdn.modrinth.com/data/1bokaNcj/versions/irjR7dHk/xaerominimap-neoforge-1.21.1-26.6.0.jar"
         ]
       },
       {

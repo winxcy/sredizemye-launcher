@@ -6,7 +6,7 @@ export const DEFAULT_PACK_ID = 'sredizemye-aeronautics';
 export const DEFAULT_PROFILE_ID = 'aeronautics-s1';
 
 export const DEFAULT_SERVER: ServerEndpoint = {
-  name: 'СРЕДИЗЕМЬЕ · Create: Aeronautics',
+  name: 'Средиземье',
   host: '89.248.236.145',
   port: 27100,
   bluemapUrl: 'http://89.248.236.145:27179/',

@@ -284,6 +284,19 @@ export interface RefreshSkinResult {
   error?: string;
 }
 
+export interface MapViewBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface MapViewState {
+  loading: boolean;
+  url?: string;
+  error?: string | null;
+}
+
 export interface SredizemyeApi {
   getBootstrapState: () => Promise<AppBootstrapState>;
   loginEly: (req: LoginRequest) => Promise<LoginResult>;
@@ -303,6 +316,11 @@ export interface SredizemyeApi {
   exportDiagnostics: () => Promise<{ ok: boolean; path?: string; error?: string }>;
   openExternal: (url: string) => Promise<void>;
   openInstanceFolder: () => Promise<void>;
+  openMapView: (bounds: MapViewBounds) => Promise<{ ok: boolean; error?: string }>;
+  setMapViewBounds: (bounds: MapViewBounds) => Promise<void>;
+  setMapViewVisible: (visible: boolean) => Promise<void>;
+  reloadMapView: () => Promise<void>;
+  closeMapView: () => Promise<void>;
   getRecentLogs: () => Promise<LogEntry[]>;
   windowMinimize: () => Promise<void>;
   windowToggleMaximize: () => Promise<boolean>;
@@ -310,4 +328,5 @@ export interface SredizemyeApi {
   onProgress: (cb: (progress: LaunchProgress) => void) => () => void;
   onLog: (cb: (entry: LogEntry) => void) => () => void;
   onStateChanged: (cb: (state: AppBootstrapState) => void) => () => void;
+  onMapState: (cb: (state: MapViewState) => void) => () => void;
 }

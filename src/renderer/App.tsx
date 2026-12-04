@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Settings,
   Terminal,
@@ -19,8 +19,10 @@ import {
   Sparkles,
   ShieldCheck,
   Gamepad2,
+  ArrowLeft,
+  ExternalLink,
 } from 'lucide-react';
-import type { AppBootstrapState, LaunchProgress, LogEntry } from '../shared/types';
+import type { AppBootstrapState, LaunchProgress, LogEntry, MapViewState } from '../shared/types';
 import { DEFAULT_SERVER, ELY_BY } from '../shared/constants';
 import logoImg from './assets/logo.png';
 import wordmarkImg from '../../pack/branding/wordmark-moss.png';
@@ -104,6 +106,10 @@ export const App: React.FC = () => {
   const [confirmKill, setConfirmKill] = useState(false);
   const [displacedExpanded, setDisplacedExpanded] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
+  const [mapState, setMapState] = useState<MapViewState>({ loading: false, error: null });
+  const mapHostRef = useRef<HTMLDivElement | null>(null);
+  const wasGameRunningRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -118,6 +124,7 @@ export const App: React.FC = () => {
     api.getBootstrapState().then((st) => {
       setState(st);
       setProgress(st.progress);
+      wasGameRunningRef.current = st.isGameRunning;
     });
     api.getRecentLogs().then(setLogs);
 
@@ -134,16 +141,75 @@ export const App: React.FC = () => {
       if (!st.isGameRunning) {
         setConfirmKill(false);
       }
+      if (st.isGameRunning && !wasGameRunningRef.current) {
+        setMapOpen(false);
+      }
+      wasGameRunningRef.current = st.isGameRunning;
     });
+    const offMap = api.onMapState((ms) => setMapState(ms));
 
     return () => {
       offProg();
       offLog();
       offState();
+      offMap();
     };
   }, []);
 
   const activeServer = state?.activeManifest?.server ?? DEFAULT_SERVER;
+  const activeBluemapUrl = activeServer.bluemapUrl;
+
+  useEffect(() => {
+    const api = window.sredizemye;
+    if (!api) return;
+    if (!mapOpen || !activeBluemapUrl) {
+      if (mapOpen && !activeBluemapUrl) setMapOpen(false);
+      api.closeMapView();
+      return;
+    }
+
+    const getBounds = () => {
+      const rect = mapHostRef.current?.getBoundingClientRect();
+      return rect
+        ? {
+            x: Math.round(rect.left),
+            y: Math.round(rect.top),
+            width: Math.max(0, Math.round(rect.width)),
+            height: Math.max(0, Math.round(rect.height)),
+          }
+        : { x: 200, y: 80, width: 800, height: 500 };
+    };
+
+    let cancelled = false;
+    api.openMapView(getBounds()).then((res) => {
+      if (!cancelled && !res.ok && res.error) {
+        setMapState({ loading: false, error: res.error });
+      }
+    });
+
+    const syncBounds = () => {
+      api.setMapViewBounds(getBounds());
+    };
+    const ro = mapHostRef.current ? new ResizeObserver(syncBounds) : null;
+    if (ro && mapHostRef.current) ro.observe(mapHostRef.current);
+    window.addEventListener('resize', syncBounds);
+
+    return () => {
+      cancelled = true;
+      ro?.disconnect();
+      window.removeEventListener('resize', syncBounds);
+      api.closeMapView();
+    };
+  }, [mapOpen, activeBluemapUrl]);
+
+  const hasMapOverlay =
+    settingsOpen || logsOpen || loginOpen || Boolean(state?.lastCrash) || Boolean(mapState.error);
+
+  useEffect(() => {
+    if (!mapOpen) return;
+    window.sredizemye?.setMapViewVisible(!hasMapOverlay);
+  }, [mapOpen, hasMapOverlay]);
+
   const profiles = useMemo(() => state?.channel?.profiles ?? [], [state?.channel]);
   const isBusy =
     applyingUpdate ||
@@ -534,8 +600,12 @@ export const App: React.FC = () => {
             {activeServer.bluemapUrl && (
               <button
                 type="button"
-                onClick={() => window.sredizemye.openExternal(activeServer.bluemapUrl!)}
-                className="mc-btn-ghost w-full py-2 px-2 text-xs font-medium text-zinc-200 hover:text-white flex items-center gap-2"
+                onClick={() => setMapOpen((v) => !v)}
+                className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
+                  mapOpen
+                    ? 'bg-[#2f7d4e]/25 border-l-2 border-[#64bd86] text-white'
+                    : 'text-zinc-200 hover:text-white'
+                }`}
               >
                 <MapIcon className="w-3.5 h-3.5 text-[#64bd86] shrink-0" />
                 3D-карта мира
@@ -552,15 +622,102 @@ export const App: React.FC = () => {
           </div>
         </aside>
 
-        {/* Right Hero Canvas & Seamless Action Dock */}
+        {/* Right Hero Canvas & Seamless Action Dock (or In-Launcher 3D Map Workspace) */}
         <main className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
-          <HeroBackground
-            imageUrl={manifest?.backgroundUrl}
-            videoUrl={manifest?.backgroundVideoUrl}
-            paused={state.isGameRunning}
-          />
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0d100f]/60 via-[#0d100f]/14 to-transparent" />
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0d100f]/25 via-transparent to-[#0b0e0d]/92" />
+          {mapOpen ? (
+            <div className="flex-1 flex flex-col min-h-0 bg-[#0b0e0d]">
+              <div className="h-11 px-4 bg-[#111514] border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setMapOpen(false)}
+                    className="mc-btn-matte px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:text-white flex items-center gap-1.5"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Назад
+                  </button>
+                  <MapIcon className="w-4 h-4 text-[#64bd86] shrink-0" />
+                  <span className="text-xs font-bold text-white truncate">3D-карта Средиземья</span>
+                  {mapState.loading && (
+                    <span className="text-[11px] text-[#64bd86] bg-[#2f7d4e]/20 border border-[#64bd86]/35 px-2 py-0.5 shrink-0">
+                      Загрузка…
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => window.sredizemye.reloadMapView()}
+                    className="mc-btn-matte px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:text-white flex items-center gap-1.5"
+                    title="Обновить 3D-карту"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${mapState.loading ? 'animate-spin' : ''}`} />
+                    Обновить
+                  </button>
+                  {activeServer.bluemapUrl && (
+                    <button
+                      type="button"
+                      onClick={() => window.sredizemye.openExternal(activeServer.bluemapUrl!)}
+                      className="mc-btn-matte px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:text-white flex items-center gap-1.5"
+                      title="Открыть в системном браузере"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      В браузере
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMapOpen(false)}
+                    aria-label="Закрыть 3D-карту"
+                    className="p-1 text-zinc-400 hover:text-white transition"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div ref={mapHostRef} className="flex-1 relative min-h-0 bg-[#0b0e0d]">
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center">
+                  {mapState.error ? (
+                    <div className="max-w-md space-y-3 bg-[#141817] border border-white/[0.1] p-5">
+                      <AlertTriangle className="w-6 h-6 text-amber-400 mx-auto" />
+                      <div className="text-sm font-bold text-white">Карта временно недоступна</div>
+                      <p className="text-xs text-zinc-300 leading-relaxed">{mapState.error}</p>
+                      <div className="flex items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => window.sredizemye.reloadMapView()}
+                          className="mc-btn-play px-4 py-1.5 text-xs font-bold text-white"
+                        >
+                          Повторить
+                        </button>
+                        {activeServer.bluemapUrl && (
+                          <button
+                            type="button"
+                            onClick={() => window.sredizemye.openExternal(activeServer.bluemapUrl!)}
+                            className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-zinc-200"
+                          >
+                            Открыть в браузере
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-zinc-400">Загрузка 3D-карты BlueMap…</div>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              <HeroBackground
+                imageUrl={manifest?.backgroundUrl}
+                videoUrl={manifest?.backgroundVideoUrl}
+                paused={state.isGameRunning}
+              />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0d100f]/60 via-[#0d100f]/14 to-transparent" />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0d100f]/25 via-transparent to-[#0b0e0d]/92" />
 
           {/* Foreground Content — banners at top, hero block anchored bottom-left toward Play CTA */}
           <div className="relative z-10 flex-1 flex flex-col justify-between px-8 pt-5 pb-5 min-h-0 overflow-y-auto">
@@ -877,15 +1034,19 @@ export const App: React.FC = () => {
               )}
             </div>
           </footer>
+            </>
+          )}
         </main>
       </div>
 
-      {/* Toast */}
+      {/* Toast (kept inside left sidebar when native WebContentsView map is open so it is never occluded) */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-24 right-6 z-50 mc-panel border-l-2 border-l-[#64bd86] px-4 py-2.5 text-xs font-semibold text-zinc-100"
+          className={`fixed z-50 mc-panel border-l-2 border-l-[#64bd86] px-3.5 py-2.5 text-xs font-semibold text-zinc-100 ${
+            mapOpen ? 'bottom-4 left-3 w-[176px]' : 'bottom-24 right-6'
+          }`}
         >
           {toast}
         </div>
@@ -924,7 +1085,7 @@ export const App: React.FC = () => {
           totalRamMb={state.totalRamMb}
           recommendedRamMb={manifest?.recommendedRamMb ?? 6144}
           technicalInfo={{
-            profileName: manifest?.displayName ?? 'Create: Aeronautics',
+            profileName: manifest?.displayName ?? 'Средиземье',
             minecraft: manifest?.minecraft ?? '1.21.1',
             loaderLabel: formatLoaderLabel(
               manifest?.loader.type ?? 'neoforge',

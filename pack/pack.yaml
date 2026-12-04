@@ -16,18 +16,19 @@ activeProfileId: aeronautics-s1
 
 profiles:
   - profileId: aeronautics-s1
-    displayName: "Create: Aeronautics"
+    displayName: "Средиземье"
     subtitle: "Дирижабли, заводы Create, 3D-карта и голосовой чат"
     backgroundUrl: "https://winxcy.github.io/sredizemye-launcher/branding/fortress.jpg"
     backgroundVideoUrl: "https://winxcy.github.io/sredizemye-launcher/branding/fortress-loop.webm"
     wordmarkUrl: "https://winxcy.github.io/sredizemye-launcher/branding/wordmark-moss.png"
     announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Стройте дирижабли Create: Aeronautics, общайтесь в голосовом чате и исследуйте 3D-карту мира."
     changelog:
-      - "Фирменный экран загрузки и главное меню «СРЕДИЗЕМЬЕ» вместо экрана Mojang и логотипа Minecraft"
-      - "Кнопка «Войти в СРЕДИЗЕМЬЕ» в 1 клик, заголовок и иконка окна «СРЕДИЗЕМЬЕ», русские сплеши"
+      - "Новый мир с генерацией Tectonic + Terralith и мини-карта Xaero's Minimap"
+      - "Новые фирменные сплеши, статичный фон главного меню и единое название «Средиземье»"
+      - "3D-карта мира теперь открывается прямо внутри лаунчера (в обновлении лаунчера v1.0.5)"
     instanceId: sredizemye-s1-1.21.1
     copyUserPrefsFrom: null
-    version: "1.0.5"
+    version: "1.0.6"
     minecraft: "1.21.1"
     loader:
       type: neoforge      # neoforge | fabric | forge | vanilla
@@ -37,7 +38,7 @@ profiles:
     # План A активен: нативный вход через Ely.by (authlib-injector) и online-mode=true на сервере.
     authMode: "ely-online"
     server:
-      name: "СРЕДИЗЕМЬЕ · Create: Aeronautics"
+      name: "Средиземье"
       host: "89.248.236.145"
       port: 27100
       bluemapUrl: "http://89.248.236.145:27179/"
