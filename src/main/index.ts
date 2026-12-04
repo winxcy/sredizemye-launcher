@@ -2,8 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import http from 'http';
 import crypto from 'crypto';
-import { app, BrowserWindow, WebContentsView, dialog, ipcMain, session, shell, type IpcMainInvokeEvent } from 'electron';
-import { APP_NAME, DEFAULT_SERVER } from '../shared/constants';
+import { app, BrowserWindow, WebContentsView, dialog, ipcMain, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
+import { APP_NAME, DEFAULT_SERVER, isVoiceBridgeAllowedAccount } from '../shared/constants';
 import type { MapViewBounds, MapViewState } from '../shared/types';
 import { createElectronSafeStorageCipher } from './auth/token-store';
 import { LauncherOrchestrator } from './orchestrator';
@@ -315,6 +315,57 @@ if (!gotSingleLock) {
       callback(false);
     });
 
+    // Default session: allow sanitized clipboard writes for launcher UI, and audio-only mic for winxcy
+    const isMainUiFrame = (webContents: Electron.WebContents | null, requestingUrl?: string): boolean => {
+      if (!webContents || !mainWindow || mainWindow.isDestroyed() || webContents !== mainWindow.webContents) {
+        return false;
+      }
+      if (!requestingUrl) return true;
+      return allowedAppOrigin === 'file://'
+        ? requestingUrl.startsWith('file://')
+        : requestingUrl.startsWith(allowedAppOrigin);
+    };
+
+    session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+      if (!isMainUiFrame(webContents, requestingOrigin)) return false;
+      if (permission === 'clipboard-sanitized-write') {
+        return details?.isMainFrame !== false;
+      }
+      if (permission === 'media') {
+        const mediaType = (details as { mediaType?: string } | undefined)?.mediaType;
+        return (
+          details?.isMainFrame !== false &&
+          mediaType === 'audio' &&
+          isVoiceBridgeAllowedAccount(orchestrator?.auth.getCurrentAccount())
+        );
+      }
+      return false;
+    });
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+      if (!isMainUiFrame(webContents, details?.requestingUrl)) {
+        callback(false);
+        return;
+      }
+      if (permission === 'clipboard-sanitized-write') {
+        callback(details?.isMainFrame !== false);
+        return;
+      }
+      if (permission === 'media') {
+        const mediaTypes = (details as { mediaTypes?: string[] } | undefined)?.mediaTypes;
+        const audioOnly =
+          Array.isArray(mediaTypes) &&
+          mediaTypes.length > 0 &&
+          mediaTypes.every((t) => t === 'audio');
+        callback(
+          details?.isMainFrame !== false &&
+            audioOnly &&
+            isVoiceBridgeAllowedAccount(orchestrator?.auth.getCurrentAccount()),
+        );
+        return;
+      }
+      callback(false);
+    });
+
     const dataDir = path.join(app.getPath('appData'), 'SredizemyeLauncher');
     const keys = loadEmbeddedPublicKeys();
     const feedConfig = loadEmbeddedFeedConfig();
@@ -349,20 +400,33 @@ if (!gotSingleLock) {
       orchestrator.logger.info('main', `Локальный dev-фид сборки подключён: ${localFeed}`);
     }
 
+    const sendToRenderer = (channel: string, ...args: unknown[]) => {
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send(channel, ...args);
+      }
+    };
+
     mainWindow = createWindow();
     mainWindow.on('closed', () => {
-      destroyMapView();
       mainWindow = null;
+      orchestrator?.voiceBridge.disconnect(false);
+      destroyMapView();
     });
 
     orchestrator.onProgress((p) => {
-      mainWindow?.webContents.send('launcher:progress', p);
+      sendToRenderer('launcher:progress', p);
     });
     orchestrator.logger.onLog((entry) => {
-      mainWindow?.webContents.send('launcher:log', entry);
+      sendToRenderer('launcher:log', entry);
     });
     orchestrator.onStateChanged((st) => {
-      mainWindow?.webContents.send('launcher:stateChanged', st);
+      sendToRenderer('launcher:stateChanged', st);
+    });
+    orchestrator.voiceBridge.onState((vs) => {
+      sendToRenderer('launcher:voiceState', vs);
+    });
+    orchestrator.voiceBridge.onAudio((senderUuid, pcm) => {
+      sendToRenderer('launcher:voiceAudio', senderUuid, pcm);
     });
 
     orchestrator.startBackgroundPolling();
@@ -559,6 +623,40 @@ if (!gotSingleLock) {
     handleTrusted('launcher:closeMapView', () => {
       destroyMapView();
       sendMapState({ loading: false, error: null });
+    });
+
+    handleTrusted('launcher:voiceConnect', () => orchestrator!.voiceBridge.connect());
+    handleTrusted('launcher:voiceDisconnect', () => {
+      orchestrator!.voiceBridge.disconnect();
+    });
+    handleTrusted('launcher:voiceJoinGroup', (groupId) =>
+      orchestrator!.voiceBridge.joinGroup(String(groupId)),
+    );
+    handleTrusted('launcher:voiceLeaveGroup', () => orchestrator!.voiceBridge.leaveGroup());
+    handleTrusted('launcher:voiceRequestMicAccess', async () => {
+      if (!isVoiceBridgeAllowedAccount(orchestrator!.auth.getCurrentAccount())) {
+        return false;
+      }
+      if (process.platform === 'darwin') {
+        return systemPreferences.askForMediaAccess('microphone');
+      }
+      return true;
+    });
+
+    ipcMain.on('launcher:voiceSendPcm', (event, rawPcm) => {
+      if (!isTrustedIpcSender(event as unknown as IpcMainInvokeEvent)) return;
+      if (rawPcm instanceof Uint8Array) {
+        orchestrator?.voiceBridge.sendPcm(rawPcm);
+      } else if (ArrayBuffer.isView(rawPcm)) {
+        orchestrator?.voiceBridge.sendPcm(
+          new Uint8Array(rawPcm.buffer, rawPcm.byteOffset, rawPcm.byteLength),
+        );
+      }
+    });
+
+    ipcMain.on('launcher:voiceFlush', (event) => {
+      if (!isTrustedIpcSender(event as unknown as IpcMainInvokeEvent)) return;
+      orchestrator?.voiceBridge.flush();
     });
 
     handleTrusted('window:minimize', () => {

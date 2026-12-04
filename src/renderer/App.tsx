@@ -21,9 +21,10 @@ import {
   Gamepad2,
   ArrowLeft,
   ExternalLink,
+  Headphones,
 } from 'lucide-react';
-import type { AppBootstrapState, LaunchProgress, LogEntry, MapViewState } from '../shared/types';
-import { DEFAULT_SERVER, ELY_BY } from '../shared/constants';
+import type { AppBootstrapState, LaunchProgress, LogEntry, MapViewState, VoiceBridgeState } from '../shared/types';
+import { DEFAULT_SERVER, ELY_BY, isVoiceBridgeAllowedAccount } from '../shared/constants';
 import logoImg from './assets/logo.png';
 import wordmarkImg from '../../pack/branding/wordmark-moss.png';
 import { HeroBackground } from './components/HeroBackground';
@@ -33,6 +34,7 @@ import { LoginModal } from './components/LoginModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LogsDrawer } from './components/LogsDrawer';
 import { CrashModal } from './components/CrashModal';
+import { VoiceChatPanel } from './components/VoiceChatPanel';
 
 function Wordmark({ className, src = wordmarkImg }: { className: string; src?: string }) {
   return (
@@ -108,6 +110,13 @@ export const App: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [mapState, setMapState] = useState<MapViewState>({ loading: false, error: null });
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceBridgeState>({
+    status: 'disconnected',
+    error: null,
+    joinedGroupId: null,
+    groups: [],
+  });
   const mapHostRef = useRef<HTMLDivElement | null>(null);
   const wasGameRunningRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -143,20 +152,27 @@ export const App: React.FC = () => {
       }
       if (st.isGameRunning && !wasGameRunningRef.current) {
         setMapOpen(false);
+        setVoiceOpen(false);
+      }
+      if (!isVoiceBridgeAllowedAccount(st.account)) {
+        setVoiceOpen(false);
       }
       wasGameRunningRef.current = st.isGameRunning;
     });
     const offMap = api.onMapState((ms) => setMapState(ms));
+    const offVoice = api.onVoiceState((vs) => setVoiceState(vs));
 
     return () => {
       offProg();
       offLog();
       offState();
       offMap();
+      offVoice();
     };
   }, []);
 
   const activeServer = state?.activeManifest?.server ?? DEFAULT_SERVER;
+  const canUseVoiceBridge = isVoiceBridgeAllowedAccount(state?.account);
   const activeBluemapUrl = activeServer.bluemapUrl;
 
   useEffect(() => {
@@ -597,10 +613,30 @@ export const App: React.FC = () => {
 
           {/* Frameless Bottom Utilities */}
           <div className="space-y-0.5 pt-3 border-t border-white/[0.07] mt-3">
+            {canUseVoiceBridge && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMapOpen(false);
+                  setVoiceOpen((v) => !v);
+                }}
+                className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
+                  voiceOpen
+                    ? 'bg-[#2f7d4e]/25 border-l-2 border-[#64bd86] text-white'
+                    : 'text-zinc-200 hover:text-white'
+                }`}
+              >
+                <Headphones className="w-3.5 h-3.5 text-[#64bd86] shrink-0" />
+                Голосовой чат
+              </button>
+            )}
             {activeServer.bluemapUrl && (
               <button
                 type="button"
-                onClick={() => setMapOpen((v) => !v)}
+                onClick={() => {
+                  setVoiceOpen(false);
+                  setMapOpen((v) => !v);
+                }}
                 className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
                   mapOpen
                     ? 'bg-[#2f7d4e]/25 border-l-2 border-[#64bd86] text-white'
@@ -622,9 +658,11 @@ export const App: React.FC = () => {
           </div>
         </aside>
 
-        {/* Right Hero Canvas & Seamless Action Dock (or In-Launcher 3D Map Workspace) */}
+        {/* Right Hero Canvas & Seamless Action Dock (or In-Launcher 3D Map / Voice Workspace) */}
         <main className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
-          {mapOpen ? (
+          {voiceOpen && canUseVoiceBridge ? (
+            <VoiceChatPanel voiceState={voiceState} onBack={() => setVoiceOpen(false)} />
+          ) : mapOpen ? (
             <div className="flex-1 flex flex-col min-h-0 bg-[#0b0e0d]">
               <div className="h-11 px-4 bg-[#111514] border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
                 <div className="flex items-center gap-2.5 min-w-0">

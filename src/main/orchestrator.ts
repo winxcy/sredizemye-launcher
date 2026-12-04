@@ -34,6 +34,7 @@ import { JavaRuntimeManager } from './runtime/java-manager';
 import { XmclGameEngine } from './runtime/xmcl-engine';
 import { pingMinecraftServer } from './network/server-ping';
 import { Ed25519LauncherUpdater } from './updater/ed25519-updater';
+import { VoiceBridgeClient } from './voice/voice-bridge-client';
 
 export interface OrchestratorOptions {
   dataDir: string;
@@ -122,6 +123,7 @@ export class LauncherOrchestrator {
   readonly javaManager: JavaRuntimeManager;
   readonly gameEngine: XmclGameEngine;
   readonly updater: Ed25519LauncherUpdater;
+  readonly voiceBridge: VoiceBridgeClient;
 
   private settingsPath: string;
   private settings: LauncherSettings;
@@ -183,6 +185,12 @@ export class LauncherOrchestrator {
       this.net,
       this.logger,
       opts.requireSignature ?? false,
+    );
+    this.voiceBridge = new VoiceBridgeClient(
+      this.auth,
+      this.logger,
+      () => this.activeManifest?.server?.bluemapUrl ?? DEFAULT_SERVER.bluemapUrl,
+      () => this.auth.getCurrentAccount(),
     );
 
     this.hydrateFromCache();
@@ -361,6 +369,7 @@ export class LauncherOrchestrator {
   }
 
   async logout(): Promise<void> {
+    this.voiceBridge.disconnect();
     await this.auth.logout();
     this.emitState();
   }
@@ -715,6 +724,7 @@ export class LauncherOrchestrator {
       checkAborted();
 
       // 8. Spawn Minecraft JVM (never leak Ely token in offline-server / offline modes!)
+      this.voiceBridge.disconnect();
       this.emitProgress({
         stage: 'launching',
         message: `Этап 4/4 · Запуск ${manifest.displayName}…`,

@@ -20,6 +20,18 @@ export const ELY_BY = {
   skinsPageUrl: 'https://ely.by/skins',
 };
 
+export const VOICE_BRIDGE_ALLOWED_UUIDS: readonly string[] = [
+  'd859c12de361424292c8c870c010eb02', // winxcy
+];
+
+export function isVoiceBridgeAllowedAccount(
+  account?: { type?: string; uuid?: string } | null,
+): boolean {
+  if (!account || account.type !== 'ely' || !account.uuid) return false;
+  const norm = account.uuid.trim().replace(/-/g, '').toLowerCase();
+  return VOICE_BRIDGE_ALLOWED_UUIDS.includes(norm);
+}
+
 export const AUTHLIB_INJECTOR_DEFAULT = {
   version: '1.2.8',
   filename: 'authlib-injector-1.2.8.jar',

@@ -8,6 +8,7 @@ import type {
   MapViewBounds,
   MapViewState,
   SredizemyeApi,
+  VoiceBridgeState,
 } from '../shared/types';
 
 const api: SredizemyeApi = {
@@ -34,6 +35,13 @@ const api: SredizemyeApi = {
   setMapViewVisible: (visible: boolean) => ipcRenderer.invoke('launcher:setMapViewVisible', visible),
   reloadMapView: () => ipcRenderer.invoke('launcher:reloadMapView'),
   closeMapView: () => ipcRenderer.invoke('launcher:closeMapView'),
+  voiceConnect: () => ipcRenderer.invoke('launcher:voiceConnect'),
+  voiceDisconnect: () => ipcRenderer.invoke('launcher:voiceDisconnect'),
+  voiceJoinGroup: (groupId: string) => ipcRenderer.invoke('launcher:voiceJoinGroup', groupId),
+  voiceLeaveGroup: () => ipcRenderer.invoke('launcher:voiceLeaveGroup'),
+  voiceSendPcm: (pcm: Uint8Array) => ipcRenderer.send('launcher:voiceSendPcm', pcm),
+  voiceFlush: () => ipcRenderer.send('launcher:voiceFlush'),
+  voiceRequestMicAccess: () => ipcRenderer.invoke('launcher:voiceRequestMicAccess'),
   getRecentLogs: () => ipcRenderer.invoke('launcher:getRecentLogs'),
   windowMinimize: () => ipcRenderer.invoke('window:minimize'),
   windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
@@ -57,6 +65,17 @@ const api: SredizemyeApi = {
     const handler = (_ev: Electron.IpcRendererEvent, data: MapViewState) => cb(data);
     ipcRenderer.on('launcher:mapState', handler);
     return () => ipcRenderer.removeListener('launcher:mapState', handler);
+  },
+  onVoiceState: (cb: (state: VoiceBridgeState) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, data: VoiceBridgeState) => cb(data);
+    ipcRenderer.on('launcher:voiceState', handler);
+    return () => ipcRenderer.removeListener('launcher:voiceState', handler);
+  },
+  onVoiceAudio: (cb: (senderUuid: string, pcm: Uint8Array) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, senderUuid: string, pcm: Uint8Array) =>
+      cb(senderUuid, pcm);
+    ipcRenderer.on('launcher:voiceAudio', handler);
+    return () => ipcRenderer.removeListener('launcher:voiceAudio', handler);
   },
 };
 

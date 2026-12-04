@@ -34,6 +34,8 @@ mac:
   identity: "-"
   hardenedRuntime: false
   gatekeeperAssess: false
+  extendInfo:
+    NSMicrophoneUsageDescription: "Лаунчер СРЕДИЗЕМЬЕ использует микрофон для голосового чата."
   target:
     - target: dmg
       arch:

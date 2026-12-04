@@ -297,6 +297,26 @@ export interface MapViewState {
   error?: string | null;
 }
 
+export interface VoiceGroupMember {
+  uuid: string;
+  name: string;
+}
+
+export interface VoiceGroupInfo {
+  id: string;
+  name: string;
+  groupType: 'NORMAL' | 'OPEN' | 'ISOLATED';
+  hasPassword: boolean;
+  members: VoiceGroupMember[];
+}
+
+export interface VoiceBridgeState {
+  status: 'disconnected' | 'connecting' | 'connected' | 'error';
+  error?: string | null;
+  joinedGroupId: string | null;
+  groups: VoiceGroupInfo[];
+}
+
 export interface SredizemyeApi {
   getBootstrapState: () => Promise<AppBootstrapState>;
   loginEly: (req: LoginRequest) => Promise<LoginResult>;
@@ -321,6 +341,13 @@ export interface SredizemyeApi {
   setMapViewVisible: (visible: boolean) => Promise<void>;
   reloadMapView: () => Promise<void>;
   closeMapView: () => Promise<void>;
+  voiceConnect: () => Promise<{ ok: boolean; error?: string }>;
+  voiceDisconnect: () => Promise<void>;
+  voiceJoinGroup: (groupId: string) => Promise<{ ok: boolean; error?: string }>;
+  voiceLeaveGroup: () => Promise<void>;
+  voiceSendPcm: (pcm: Uint8Array) => void;
+  voiceFlush: () => void;
+  voiceRequestMicAccess: () => Promise<boolean>;
   getRecentLogs: () => Promise<LogEntry[]>;
   windowMinimize: () => Promise<void>;
   windowToggleMaximize: () => Promise<boolean>;
@@ -329,4 +356,6 @@ export interface SredizemyeApi {
   onLog: (cb: (entry: LogEntry) => void) => () => void;
   onStateChanged: (cb: (state: AppBootstrapState) => void) => () => void;
   onMapState: (cb: (state: MapViewState) => void) => () => void;
+  onVoiceState: (cb: (state: VoiceBridgeState) => void) => () => void;
+  onVoiceAudio: (cb: (senderUuid: string, pcm: Uint8Array) => void) => () => void;
 }

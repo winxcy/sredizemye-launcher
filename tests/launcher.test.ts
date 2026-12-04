@@ -31,7 +31,14 @@ import { Ed25519LauncherUpdater, currentPlatformKey } from '../src/main/updater/
 import { pingMinecraftServer } from '../src/main/network/server-ping';
 import { diagnoseMinecraftCrash } from '../src/main/orchestrator';
 import { buildAuthlibJvmArgs } from '../src/main/runtime/xmcl-engine';
-import { ELY_BY } from '../src/shared/constants';
+import { ELY_BY, isVoiceBridgeAllowedAccount } from '../src/shared/constants';
+import {
+  buildOutboundFlushFrame,
+  buildOutboundVoiceFrame,
+  deriveVoiceWsUrl,
+  parseIncomingVoiceFrame,
+  sanitizeVoiceGroups,
+} from '../src/main/voice/voice-bridge-client';
 import {
   buildServersDat,
   ensureServerEntryName,
@@ -836,5 +843,64 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     // buildServersDat round-trips cleanly
     const built = buildServersDat([{ ip: '127.0.0.1:25565', name: 'Средиземье' }]);
     expect(readServerEntriesFromBuffer(built)).toEqual([{ ip: '127.0.0.1:25565', name: 'Средиземье' }]);
+  });
+
+  it('enforces winxcy-only voice bridge allowlist and encodes/decodes binary voice frames', () => {
+    expect(isVoiceBridgeAllowedAccount(null)).toBe(false);
+    expect(
+      isVoiceBridgeAllowedAccount({ type: 'offline', uuid: 'd859c12d-e361-4242-92c8-c870c010eb02' }),
+    ).toBe(false);
+    expect(
+      isVoiceBridgeAllowedAccount({ type: 'ely', uuid: '24a4faf3-41b2-47b8-9aed-f61e7d12ee79' }),
+    ).toBe(false);
+    expect(
+      isVoiceBridgeAllowedAccount({ type: 'ely', uuid: 'd859c12d-e361-4242-92c8-c870c010eb02' }),
+    ).toBe(true);
+    expect(
+      isVoiceBridgeAllowedAccount({ type: 'ely', uuid: 'D859C12DE361424292C8C870C010EB02' }),
+    ).toBe(true);
+
+    expect(deriveVoiceWsUrl('http://89.248.236.145:27179/')).toBe('ws://89.248.236.145:27179/_voice');
+    expect(deriveVoiceWsUrl('https://map.example.com/sub/')).toBe('wss://map.example.com/sub/_voice');
+
+    // Server -> Client frame: [0x01][16-byte UUID][PCM16]
+    const uuidHex = '24a4faf341b247b89aedf61e7d12ee79';
+    const uuidBytes = Buffer.from(uuidHex, 'hex');
+    const pcmPayload = Uint8Array.from([0x10, 0x00, 0xf0, 0xff]);
+    const incoming = new Uint8Array(1 + 16 + pcmPayload.length);
+    incoming[0] = 0x01;
+    incoming.set(uuidBytes, 1);
+    incoming.set(pcmPayload, 17);
+
+    const parsed = parseIncomingVoiceFrame(incoming);
+    expect(parsed?.senderUuid).toBe('24a4faf3-41b2-47b8-9aed-f61e7d12ee79');
+    expect(Array.from(parsed!.pcm)).toEqual([0x10, 0x00, 0xf0, 0xff]);
+    expect(parseIncomingVoiceFrame(new Uint8Array([0x02, 0x00]))).toBeNull();
+
+    const outAudio = buildOutboundVoiceFrame(pcmPayload);
+    expect(Array.from(outAudio)).toEqual([0x01, 0x10, 0x00, 0xf0, 0xff]);
+    expect(Array.from(buildOutboundFlushFrame())).toEqual([0x02]);
+
+    const sanitized = sanitizeVoiceGroups([
+      { id: 'g1', name: 'Дирижабли', groupType: 'OPEN', hasPassword: false }, // missing members -> defaults to []
+      { id: 123, name: 'bad' }, // invalid id -> skipped
+      {
+        id: 'g2',
+        name: 'Сквад',
+        groupType: 'INVALID',
+        hasPassword: true,
+        members: [{ uuid: 'u1', name: 't0nuki' }, { uuid: 99 }],
+      },
+    ]);
+    expect(sanitized).toEqual([
+      { id: 'g1', name: 'Дирижабли', groupType: 'OPEN', hasPassword: false, members: [] },
+      {
+        id: 'g2',
+        name: 'Сквад',
+        groupType: 'NORMAL',
+        hasPassword: true,
+        members: [{ uuid: 'u1', name: 't0nuki' }],
+      },
+    ]);
   });
 });

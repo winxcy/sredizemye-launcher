@@ -403,6 +403,54 @@ export class ElyAuthService {
     }
   }
 
+  async joinMinecraftSessionServer(
+    serverId: string,
+  ): Promise<{ ok: boolean; username?: string; uuid?: string; error?: string }> {
+    const session = await this.ensureSessionForLaunch();
+    if (session.status !== 'valid' && session.status !== 'offline-cached') {
+      return {
+        ok: false,
+        error: session.status === 'invalid' ? session.reason : 'Требуется аккаунт Ely.by.',
+      };
+    }
+
+    const selectedProfile = session.account.uuid.replace(/-/g, '').toLowerCase();
+    try {
+      const resp = await fetch(`${this.authlibMetaUrl}/sessionserver/session/minecraft/join`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'SredizemyeLauncher/1.0',
+        },
+        body: JSON.stringify({
+          accessToken: session.accessToken,
+          selectedProfile,
+          serverId,
+        }),
+        signal: AbortSignal.timeout(8_000),
+      });
+
+      if (resp.status === 204 || resp.status === 200) {
+        return {
+          ok: true,
+          username: session.account.username,
+          uuid: session.account.uuid,
+        };
+      }
+
+      const errText = await resp.text().catch(() => '');
+      return {
+        ok: false,
+        error: `Ely.by session join отклонён (HTTP ${resp.status}${errText ? `: ${errText.slice(0, 120)}` : ''})`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Не удалось подтвердить сессию Ely.by: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
   async refreshPrefetchedAuthlibMeta(): Promise<string | null> {
     try {
       const resp = await fetch(this.authlibMetaUrl, {
