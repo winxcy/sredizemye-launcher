@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-04T21:12:58.236Z",
+  "generatedAt": "2026-12-04T23:24:26.789Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -330,6 +330,16 @@
         "sha1": "2936c9cb9dfbdab145fe6f1e8ae2c68915246a5f",
         "urls": [
           "https://cdn.modrinth.com/data/NcUtCpym/versions/SnQ4SoDe/xaeroworldmap-neoforge-1.21.1-1.47.0.jar"
+        ]
+      },
+      {
+        "path": "mods/xercapaint-neoforge-1.21.1-2.0.1.jar",
+        "policy": "managed",
+        "size": 438395,
+        "sha256": "2f1ddfdfa491bb3bea56c935d767c25931bef8ee55fd0c952f98130100cb1218",
+        "sha1": "24674a7c3ed5ad152878a5f9b1d9a358fbbc2576",
+        "urls": [
+          "https://cdn.modrinth.com/data/YOs4tZea/versions/73U02HbA/xercapaint-neoforge-1.21.1-2.0.1.jar"
         ]
       }
     ]
