@@ -20,11 +20,11 @@ profiles:
     subtitle: "Дирижабли, заводы Create, 3D-карта и голосовой чат"
     announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Стройте дирижабли Create: Aeronautics, общайтесь в голосовом чате и исследуйте 3D-карту мира."
     changelog:
-      - "Вход на сервер напрямую через аккаунт Ely.by — без /register и /login"
-      - "Скины Ely.by теперь подтягиваются автоматически в игре и на 3D-карте"
+      - "Добавлены: Create Big Cannons, Create: Gunsmithing, Loconautics, Etched, Create Goggles, Xaero's World Map и библиотеки"
+      - "Убраны Copycats+ и Crafts & Additions — полная синхронизация с сервером (27 клиентских модов)"
     instanceId: sredizemye-s1-1.21.1
     copyUserPrefsFrom: null
-    version: "1.0.2"
+    version: "1.0.3"
     minecraft: "1.21.1"
     loader:
       type: neoforge      # neoforge | fabric | forge | vanilla

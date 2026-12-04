@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-03T20:52:15.251Z",
+  "generatedAt": "2026-12-04T08:52:22.708Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -33,6 +33,16 @@
         ]
       },
       {
+        "path": "mods/architectury-13.0.12-neoforge.jar",
+        "policy": "managed",
+        "size": 584731,
+        "sha256": "aa558d884c9d35399bf5471e042d6be30c32e4a1cf0a5d06a4480ad49dba3ac0",
+        "sha1": "646dace27624ac08ad8d229fe15f6601a8b7fbb2",
+        "urls": [
+          "https://cdn.modrinth.com/data/lhGA9TYQ/versions/xGfBrBzj/architectury-13.0.12-neoforge.jar"
+        ]
+      },
+      {
         "path": "mods/climbable_ropes-2.2.3.jar",
         "policy": "managed",
         "size": 104389,
@@ -40,16 +50,6 @@
         "sha1": "33c67a1602e84f23fc9e54786738b2110df93d27",
         "urls": [
           "https://cdn.modrinth.com/data/jImqv1M5/versions/MQNJGin9/climbable_ropes-2.2.3.jar"
-        ]
-      },
-      {
-        "path": "mods/copycats-3.0.11+mc.1.21.1-neoforge.jar",
-        "policy": "managed",
-        "size": 1805121,
-        "sha256": "eab9c71e0cc133c38f1063fc9c892599207240a1f0559ce1e3ecddc4ad7aa759",
-        "sha1": "020a921b43794bb2172d48a5e6ec4a4f56a681b9",
-        "urls": [
-          "https://cdn.modrinth.com/data/UT2M39wf/versions/zLlVJXf0/copycats-3.0.11%2Bmc.1.21.1-neoforge.jar"
         ]
       },
       {
@@ -73,13 +73,33 @@
         ]
       },
       {
-        "path": "mods/createaddition-1.7.2.jar",
+        "path": "mods/create-gunsmithing-1.21.1-1.4.9.jar",
         "policy": "managed",
-        "size": 1772844,
-        "sha256": "71e9c3ac39089e72c1e47a129a44e41eb55efc9534eecfdead8da8fb64313414",
-        "sha1": "8e7158d3144b1ee97e58092fe006675b0e09f6d8",
+        "size": 1819221,
+        "sha256": "d9e00c7e9cc5dec11455d42dd0f6d78418ce2213c4740ca8bec6b1e0e73adf1d",
+        "sha1": "b93931be985419f5ac021116e8fd166ce62e92de",
         "urls": [
-          "https://cdn.modrinth.com/data/kU1G12Nn/versions/hsjVajlP/createaddition-1.7.2.jar"
+          "https://cdn.modrinth.com/data/7KCNsGPM/versions/AmBZCjMo/create-gunsmithing-1.21.1-1.4.9.jar"
+        ]
+      },
+      {
+        "path": "mods/createbigcannons-5.11.7+mc.1.21.1.jar",
+        "policy": "managed",
+        "size": 3771506,
+        "sha256": "ea017ab94637032d039899d88404838d173fa0e6286657cae6a6c3af459e87ca",
+        "sha1": "c90ee0b2142e2c58d233e150cb3a24c7cb07eb2d",
+        "urls": [
+          "https://cdn.modrinth.com/data/GWp4jCJj/versions/bOiDu0LS/createbigcannons-5.11.7%2Bmc.1.21.1.jar"
+        ]
+      },
+      {
+        "path": "mods/creategoggles-1.21.1-6.1.1-[NEOFORGE].jar",
+        "policy": "managed",
+        "size": 180932,
+        "sha256": "f08ff14c72ff15de9b3c87200ad06115ff48c73ac21458e038d6e137e162a907",
+        "sha1": "e0285c31a2d2501439264c33c965409c422cd5b1",
+        "urls": [
+          "https://cdn.modrinth.com/data/L1RT5SJc/versions/Co24W2FL/creategoggles-1.21.1-6.1.1-%5BNEOFORGE%5D.jar"
         ]
       },
       {
@@ -93,6 +113,16 @@
         ]
       },
       {
+        "path": "mods/etched-5.1.0.jar",
+        "policy": "managed",
+        "size": 628299,
+        "sha256": "be4fa9704e3621acd55e738d7dd4d9bb229c13d4b82482044f8c3cba58e1f516",
+        "sha1": "0cc1f1d0bc5d9af3f9ffbb8ce166f5cc9b59ec89",
+        "urls": [
+          "https://cdn.modrinth.com/data/zi3Fnfmc/versions/h6eJfwiW/etched-5.1.0.jar"
+        ]
+      },
+      {
         "path": "mods/ferritecore-7.0.3-neoforge.jar",
         "policy": "managed",
         "size": 121559,
@@ -100,6 +130,16 @@
         "sha1": "9563692efb708b6b568df27a01ec52f6311928ef",
         "urls": [
           "https://cdn.modrinth.com/data/uXXizFIs/versions/x7kQWVju/ferritecore-7.0.3-neoforge.jar"
+        ]
+      },
+      {
+        "path": "mods/geckolib-neoforge-1.21.1-4.9.6.jar",
+        "policy": "managed",
+        "size": 639024,
+        "sha256": "f1d8bb6beb736d566e1ef5f9cf53ffe32d820668c79ca4599c856c61f4aed9ee",
+        "sha1": "56a92ca535021e7ebcc55c51617500d708416ca0",
+        "urls": [
+          "https://cdn.modrinth.com/data/8BmcQJ2H/versions/k7D9pAsm/geckolib-neoforge-1.21.1-4.9.6.jar"
         ]
       },
       {
@@ -123,6 +163,16 @@
         ]
       },
       {
+        "path": "mods/loconautics-0.1.4BETA.jar",
+        "policy": "managed",
+        "size": 5282590,
+        "sha256": "f0e9733e1fa5c95c2386ae9feadab75fc1765caf96d126f8db32f0a2c44f8e9e",
+        "sha1": "d79a687e210fa889a62d5b282ad4e48604d9732d",
+        "urls": [
+          "https://cdn.modrinth.com/data/VeDZqxHa/versions/UFlwCsft/loconautics-0.1.4BETA.jar"
+        ]
+      },
+      {
         "path": "mods/mezz_config-1.21.1-neoforge-0.7.1-standalone.jar",
         "policy": "managed",
         "size": 347249,
@@ -143,6 +193,16 @@
         ]
       },
       {
+        "path": "mods/ntgl-1.21.1-3.2.0.jar",
+        "policy": "managed",
+        "size": 3965533,
+        "sha256": "38c3a93426c44195b7cdb0773b2d4554496bcc57f994f19779714e03b0bf0122",
+        "sha1": "706a7b91a8f46c4773d01f7a0137b6aaf271e33b",
+        "urls": [
+          "https://cdn.modrinth.com/data/5m2kV8xK/versions/zd7xJnqO/ntgl-1.21.1-3.2.0.jar"
+        ]
+      },
+      {
         "path": "mods/packetfixer-3.3.1-1.20.5-1.21.X-merged.jar",
         "policy": "managed",
         "size": 46623,
@@ -150,6 +210,16 @@
         "sha1": "a8bb6e25807682e72c23bf4065f3cd5f6373ece3",
         "urls": [
           "https://cdn.modrinth.com/data/c7m1mi73/versions/2C41Q8WX/packetfixer-3.3.1-1.20.5-1.21.X-merged.jar"
+        ]
+      },
+      {
+        "path": "mods/ritchiesprojectilelib-2.1.2+mc.1.21.1-neoforge.jar",
+        "policy": "managed",
+        "size": 76369,
+        "sha256": "cc509060833736fb650aa4c36b1ce33a7eeeb9ca6e9f8e80a7c951c9e7487b24",
+        "sha1": "ec2e4996f8bee8714173e603e379fef8a6901765",
+        "urls": [
+          "https://cdn.modrinth.com/data/B3pb093D/versions/hZ6B2Z0x/ritchiesprojectilelib-2.1.2%2Bmc.1.21.1-neoforge.jar"
         ]
       },
       {
@@ -190,6 +260,16 @@
         "sha1": "3b2001d8df61fe6dc03dcd5f5cd4a8f49821feb0",
         "urls": [
           "https://cdn.modrinth.com/data/9eGKb6K1/versions/2s7zUspF/voicechat-neoforge-1.21.1-2.6.22.jar"
+        ]
+      },
+      {
+        "path": "mods/xaeroworldmap-neoforge-1.21.1-1.47.0.jar",
+        "policy": "managed",
+        "size": 1427078,
+        "sha256": "6a42b6f01bd96b496e5fcc07d4541bad1a699d9ec8ad58ad40d5dcfe23a7d4c7",
+        "sha1": "2936c9cb9dfbdab145fe6f1e8ae2c68915246a5f",
+        "urls": [
+          "https://cdn.modrinth.com/data/NcUtCpym/versions/SnQ4SoDe/xaeroworldmap-neoforge-1.21.1-1.47.0.jar"
         ]
       }
     ]
