@@ -30,6 +30,8 @@ import { ElyAuthService } from '../src/main/auth/ely-yggdrasil';
 import { Ed25519LauncherUpdater, currentPlatformKey } from '../src/main/updater/ed25519-updater';
 import { pingMinecraftServer } from '../src/main/network/server-ping';
 import { diagnoseMinecraftCrash } from '../src/main/orchestrator';
+import { buildAuthlibJvmArgs } from '../src/main/runtime/xmcl-engine';
+import { ELY_BY } from '../src/shared/constants';
 
 function mkTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -727,6 +729,22 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
       ['minecraft', 'warn'],
       ['minecraft', 'error'],
       ['minecraft', 'error'],
+    ]);
+  });
+
+  it('passes resolved Ely.by authlib-injector API root alongside prefetched metadata', () => {
+    const args = buildAuthlibJvmArgs('/opt/authlib-injector-1.2.8.jar', 'e30=');
+    expect(args).toEqual([
+      `-javaagent:/opt/authlib-injector-1.2.8.jar=${ELY_BY.authlibMetaUrl}`,
+      '-Dauthlibinjector.yggdrasil.prefetched=e30=',
+    ]);
+    // Regression guard: bare `=ely.by` breaks sessionserver calls when `prefetched` skips ALI discovery
+    expect(args[0]).not.toMatch(/=ely\.by$/i);
+    expect(args[0]).toContain('https://account.ely.by/api/authlib-injector');
+
+    const withoutPrefetch = buildAuthlibJvmArgs('/opt/authlib-injector-1.2.8.jar', null);
+    expect(withoutPrefetch).toEqual([
+      `-javaagent:/opt/authlib-injector-1.2.8.jar=${ELY_BY.authlibMetaUrl}`,
     ]);
   });
 });

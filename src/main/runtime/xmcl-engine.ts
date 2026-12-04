@@ -35,7 +35,7 @@ import type {
   LoaderSpec,
   PackManifest,
 } from '../../shared/types';
-import { AUTHLIB_INJECTOR_DEFAULT, MIRRORS } from '../../shared/constants';
+import { AUTHLIB_INJECTOR_DEFAULT, ELY_BY, MIRRORS } from '../../shared/constants';
 import { sha256File } from '../../shared/crypto';
 import {
   buildCategoryMirrorUrls,
@@ -55,6 +55,24 @@ function splitJvmArgs(raw: string): string[] {
   if (!raw.trim()) return [];
   const matches = raw.match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
   return matches.map((s) => s.replace(/^"|"$/g, '')).filter(Boolean);
+}
+
+/**
+ * Build JVM flags for authlib-injector with Ely.by.
+ * Always passes the resolved Yggdrasil API root (`https://account.ely.by/api/authlib-injector`),
+ * never bare `ely.by`: when `yggdrasil.prefetched` is provided, authlib-injector skips ALI
+ * header discovery (`X-Authlib-Injector-API-Location`) and uses the agent argument directly as apiRoot.
+ */
+export function buildAuthlibJvmArgs(
+  authlibJarPath: string,
+  prefetchedElyMetaBase64?: string | null,
+  apiRootUrl: string = ELY_BY.authlibMetaUrl,
+): string[] {
+  const args = [`-javaagent:${authlibJarPath}=${apiRootUrl}`];
+  if (prefetchedElyMetaBase64) {
+    args.push(`-Dauthlibinjector.yggdrasil.prefetched=${prefetchedElyMetaBase64}`);
+  }
+  return args;
 }
 
 function normalizePositiveSize(size?: number): number | undefined {
@@ -589,10 +607,9 @@ export class XmclGameEngine {
       Boolean(params.authlibJarPath);
 
     if (useElyOnline && params.authlibJarPath) {
-      extraJVMArgs.push(`-javaagent:${params.authlibJarPath}=ely.by`);
-      if (params.prefetchedElyMetaBase64) {
-        extraJVMArgs.push(`-Dauthlibinjector.yggdrasil.prefetched=${params.prefetchedElyMetaBase64}`);
-      }
+      extraJVMArgs.push(
+        ...buildAuthlibJvmArgs(params.authlibJarPath, params.prefetchedElyMetaBase64),
+      );
     }
 
     const userJvm = splitJvmArgs(params.customJvmArgs ?? '');
