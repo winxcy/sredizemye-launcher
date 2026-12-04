@@ -38,7 +38,19 @@ jobs:
 
   build-binaries:
     needs: validate-release
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            dist_cmd: npm run dist:win
+            artifact_name: installer-windows-latest
+            artifact_path: release/*.exe
+          - os: macos-latest
+            dist_cmd: npm run dist:mac
+            artifact_name: installer-macos-latest
+            artifact_path: release/*.dmg
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -59,11 +71,11 @@ jobs:
             fs.writeFileSync("pack/feed-config.json", JSON.stringify(cfg, null, 2));
           '
       - run: npm test
-      - run: npm run dist:win
+      - run: ${{ matrix.dist_cmd }}
       - uses: actions/upload-artifact@v4
         with:
-          name: installer-windows-latest
-          path: release/*.exe
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_path }}
 
   publish-signed-release:
     needs: build-binaries
@@ -79,17 +91,6 @@ jobs:
         with:
           path: collected-artifacts
           merge-multiple: true
-      # macOS installers can be built locally and staged before the release tag is pushed.
-      - name: Include the staged macOS installer when present
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="$GITHUB_REF_NAME"
-          dmg="Sredizemye-Launcher-${tag#v}-mac-arm64.dmg"
-          drafts=$(gh release list --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName')
-          if grep -Fxq "$tag" <<< "$drafts"; then
-            gh release download "$tag" --pattern "$dmg" --dir collected-artifacts
-          fi
       - name: Generate & verify Ed25519-signed launcher-latest.json
         env:
           LAUNCHER_SIGNING_PRIVATE_KEY: ${{ secrets.LAUNCHER_SIGNING_PRIVATE_KEY }}
@@ -105,5 +106,6 @@ jobs:
           draft: false
           files: |
             collected-artifacts/*.exe
+            collected-artifacts/*.dmg
             signed-meta/launcher-latest.json
             signed-meta/launcher-latest.json.sig
