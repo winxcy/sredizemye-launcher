@@ -11,7 +11,12 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/("password"\s*:\s*")([^"]+)(")/gi, '$1[REDACTED]$3'],
   [/("totpToken"\s*:\s*")([^"]+)(")/gi, '$1[REDACTED]$3'],
   [/("clientToken"\s*:\s*")([^"]+)(")/gi, '$1[REDACTED]$3'],
+  [/("githubToken"\s*:\s*")([^"]+)(")/gi, '$1[REDACTED]$3'],
+  [/("pterodactylApiKey"\s*:\s*")([^"]+)(")/gi, '$1[REDACTED]$3'],
   [/(Authorization:\s*Bearer\s+)(\S+)/gi, '$1[REDACTED]'],
+  [/\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9_]{10,}\b/g, '[REDACTED_GH_TOKEN]'],
+  [/\bgithub_pat_[A-Za-z0-9_]{10,}\b/g, '[REDACTED_GH_TOKEN]'],
+  [/\bptl[ca]_[A-Za-z0-9]{10,}\b/g, '[REDACTED_PTERO_KEY]'],
 ];
 
 export function redactSecrets(input: string, dynamicSecrets: Iterable<string> = []): string {

@@ -10,6 +10,7 @@ export const DEFAULT_SERVER: ServerEndpoint = {
   host: '89.248.236.145',
   port: 27100,
   bluemapUrl: 'http://89.248.236.145:27179/',
+  adminBridgePublicKey: 'MCowBQYDK2VwAyEA0ZJ9q9clPq0QEawc71uaBZBShhgrHQ6Ec7J8FxRnYyk=',
 };
 
 export const ELY_BY = {

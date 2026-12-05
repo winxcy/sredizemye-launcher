@@ -4,7 +4,15 @@ import http from 'http';
 import crypto from 'crypto';
 import { app, BrowserWindow, WebContentsView, dialog, ipcMain, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
 import { APP_NAME, DEFAULT_SERVER, isAdminAccount, isVoiceBridgeAllowedAccount } from '../shared/constants';
-import type { ContentKind, MapViewBounds, MapViewState, ModrinthSearchRequest } from '../shared/types';
+import type {
+  AdminPublishRequest,
+  AdminSecretsPatch,
+  AdminServerModEntry,
+  ContentKind,
+  MapViewBounds,
+  MapViewState,
+  ModrinthSearchRequest,
+} from '../shared/types';
 import { createElectronSafeStorageCipher } from './auth/token-store';
 import { LauncherOrchestrator } from './orchestrator';
 
@@ -12,9 +20,41 @@ let mainWindow: BrowserWindow | null = null;
 let mapView: WebContentsView | null = null;
 let mapViewUrl: string | null = null;
 let mapViewOrigin: string | null = null;
+let mapViewLoaded = false;
+let mapViewDesiredVisible = true;
 let orchestrator: LauncherOrchestrator | null = null;
 let localDevFeedServer: http.Server | null = null;
 let allowedAppOrigin = 'file://';
+
+interface ApprovedPickerFile {
+  filePath: string;
+  kind: 'image' | 'video' | 'wordmark';
+  name: string;
+  size: number;
+}
+const approvedPickerFiles = new Map<string, ApprovedPickerFile>();
+
+function registerApprovedPickerFile(entry: ApprovedPickerFile): string {
+  if (approvedPickerFiles.size >= 32) {
+    const oldest = approvedPickerFiles.keys().next().value;
+    if (oldest) approvedPickerFiles.delete(oldest);
+  }
+  const handle = crypto.randomUUID();
+  approvedPickerFiles.set(handle, entry);
+  return handle;
+}
+
+function consumeApprovedPickerHandle(
+  handle: string | null | undefined,
+  expectedKind: ApprovedPickerFile['kind'],
+): string | undefined {
+  if (!handle) return undefined;
+  const entry = approvedPickerFiles.get(handle);
+  if (!entry || entry.kind !== expectedKind) {
+    throw new Error('Выбранный файл не найден в списке подтверждённых диалогом выбора');
+  }
+  return entry.filePath;
+}
 
 function clampMapBounds(raw: unknown): MapViewBounds {
   const b = (raw && typeof raw === 'object' ? raw : {}) as Partial<MapViewBounds>;
@@ -52,6 +92,8 @@ function destroyMapView(): void {
   mapView = null;
   mapViewUrl = null;
   mapViewOrigin = null;
+  mapViewLoaded = false;
+  mapViewDesiredVisible = true;
 }
 
 function resolveTrustedBluemapUrl(): string | null {
@@ -410,6 +452,8 @@ if (!gotSingleLock) {
     mainWindow.on('closed', () => {
       mainWindow = null;
       orchestrator?.voiceBridge.disconnect(false);
+      orchestrator?.adminBridge.disconnect(false);
+      approvedPickerFiles.clear();
       destroyMapView();
     });
 
@@ -431,6 +475,9 @@ if (!gotSingleLock) {
     orchestrator.content.onProgress((p) => {
       sendToRenderer('launcher:contentProgress', p);
     });
+    orchestrator.adminBridge.onState((ast) => {
+      sendToRenderer('launcher:adminState', ast);
+    });
 
     orchestrator.startBackgroundPolling();
 
@@ -438,7 +485,10 @@ if (!gotSingleLock) {
     handleTrusted('launcher:getBootstrapState', () => orchestrator!.getBootstrapState());
     handleTrusted('launcher:loginEly', (req) => orchestrator!.loginEly(req as Parameters<LauncherOrchestrator['loginEly']>[0]));
     handleTrusted('launcher:loginOffline', (username) => orchestrator!.loginOffline(String(username)));
-    handleTrusted('launcher:logout', () => orchestrator!.logout());
+    handleTrusted('launcher:logout', () => {
+      approvedPickerFiles.clear();
+      return orchestrator!.logout();
+    });
     handleTrusted('launcher:refreshSkin', () => orchestrator!.refreshSkin());
     handleTrusted('launcher:updateSettings', (patch) =>
       orchestrator!.updateSettings(patch as Parameters<LauncherOrchestrator['updateSettings']>[0]),
@@ -621,18 +671,28 @@ if (!gotSingleLock) {
         });
 
         view.webContents.on('did-start-loading', () => {
+          mapViewLoaded = false;
           sendMapState({ loading: true, url: targetUrl, error: null });
         });
 
         view.webContents.on('did-finish-load', () => {
+          mapViewLoaded = true;
+          view.setVisible(mapViewDesiredVisible);
           sendMapState({ loading: false, url: targetUrl, error: null });
         });
 
         view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
           if (!isMainFrame || errorCode === -3) return;
+          mapViewLoaded = false;
+          view.setVisible(false);
+          const errUrl = validatedUrl || targetUrl;
+          orchestrator?.logger.warn(
+            'map',
+            `Ошибка загрузки 3D-карты (${errorCode}): ${errorDescription || 'unknown'} [${errUrl}]`,
+          );
           sendMapState({
             loading: false,
-            url: validatedUrl || targetUrl,
+            url: errUrl,
             error: `Не удалось загрузить 3D-карту (${errorDescription || `код ${errorCode}`})`,
           });
         });
@@ -640,19 +700,27 @@ if (!gotSingleLock) {
         mapView = view;
         mapViewUrl = targetUrl;
         mapViewOrigin = targetOrigin;
+        mapViewLoaded = false;
+        mapViewDesiredVisible = true;
         mainWindow.contentView.addChildView(view);
         view.setBounds(bounds);
+        // Keep initial blank WebContentsView hidden until did-finish-load so loading overlay stays visible
+        view.setVisible(false);
         sendMapState({ loading: true, url: targetUrl, error: null });
         view.webContents.loadURL(targetUrl).catch((err) => {
+          mapViewLoaded = false;
+          view.setVisible(false);
+          const msg = err instanceof Error ? err.message : String(err);
+          orchestrator?.logger.warn('map', `Не удалось открыть 3D-карту: ${msg}`);
           sendMapState({
             loading: false,
             url: targetUrl,
-            error: `Не удалось открыть 3D-карту: ${err instanceof Error ? err.message : String(err)}`,
+            error: `Не удалось открыть 3D-карту: ${msg}`,
           });
         });
       } else {
         mapView.setBounds(bounds);
-        mapView.setVisible(true);
+        mapView.setVisible(mapViewDesiredVisible && mapViewLoaded);
       }
 
       return { ok: true };
@@ -664,18 +732,21 @@ if (!gotSingleLock) {
     });
 
     handleTrusted('launcher:setMapViewVisible', (visible) => {
+      mapViewDesiredVisible = Boolean(visible);
       if (!mapView || mapView.webContents.isDestroyed()) return;
-      mapView.setVisible(Boolean(visible));
+      mapView.setVisible(mapViewDesiredVisible && mapViewLoaded);
     });
 
     handleTrusted('launcher:reloadMapView', () => {
       if (!mapView || mapView.webContents.isDestroyed()) return;
       const targetUrl = resolveTrustedBluemapUrl();
+      mapViewLoaded = false;
+      mapView.setVisible(false);
       sendMapState({ loading: true, url: targetUrl ?? undefined, error: null });
-      if (mapView.webContents.getURL()) {
-        mapView.webContents.reload();
-      } else if (targetUrl) {
+      if (targetUrl) {
         mapView.webContents.loadURL(targetUrl).catch(() => {});
+      } else if (mapView.webContents.getURL()) {
+        mapView.webContents.reload();
       }
     });
 
@@ -716,6 +787,428 @@ if (!gotSingleLock) {
     ipcMain.on('launcher:voiceFlush', (event) => {
       if (!isTrustedIpcSender(event as unknown as IpcMainInvokeEvent)) return;
       orchestrator?.voiceBridge.flush();
+    });
+
+    const assertAdmin = async (): Promise<void> => {
+      await orchestrator!.verifyAdminSession();
+    };
+
+    const resolveTargetProfileSpec = (requestedProfileId?: string) => {
+      const boot = orchestrator!.getBootstrapState();
+      const targetId =
+        typeof requestedProfileId === 'string' && requestedProfileId.trim()
+          ? requestedProfileId.trim()
+          : boot.activeManifest?.profileId;
+      const fromChannel = boot.channel?.profiles.find((p) => p.profileId === targetId);
+      const minecraft =
+        fromChannel?.minecraft ?? boot.activeManifest?.minecraft ?? '1.21.1';
+      const loaderType =
+        fromChannel?.loader.type ?? boot.activeManifest?.loader.type ?? 'neoforge';
+      return { profileId: targetId, minecraft, loaderType };
+    };
+
+    const optProfile = (v: unknown): string | undefined =>
+      typeof v === 'string' && v.trim() ? v.trim() : undefined;
+
+    handleTrusted('launcher:adminGetSecretsStatus', async () => {
+      await assertAdmin();
+      return orchestrator!.adminSecrets.getStatus();
+    });
+    handleTrusted('launcher:adminSaveSecrets', async (patch) => {
+      try {
+        await assertAdmin();
+        const status = orchestrator!.adminSecrets.update((patch ?? {}) as AdminSecretsPatch);
+        return { ok: true, status };
+      } catch (err) {
+        return {
+          ok: false,
+          status: orchestrator!.adminSecrets.getStatus(),
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
+    handleTrusted('launcher:adminTestGithub', async () => {
+      try {
+        await assertAdmin();
+        return await orchestrator!.adminPublisher.testConnection();
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminTestPterodactyl', async () => {
+      try {
+        await assertAdmin();
+        const resources = await orchestrator!.pterodactyl.getResources();
+        return { ok: true, resources };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminConnectBridge', async (expectedProfileId) => {
+      try {
+        await assertAdmin();
+        return await orchestrator!.adminBridge.connect(optProfile(expectedProfileId));
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminDisconnectBridge', () => {
+      if (!isAdminAccount(orchestrator!.auth.getCurrentAccount())) {
+        throw new Error('Админ-панель доступна только для winxcy');
+      }
+      orchestrator!.adminBridge.disconnect();
+    });
+    handleTrusted('launcher:adminRefreshSnapshot', async (expectedProfileId) => {
+      try {
+        await assertAdmin();
+        const snapshot = await orchestrator!.adminBridge.refreshSnapshot(optProfile(expectedProfileId));
+        return { ok: true, snapshot };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminBanPlayer', async (req) => {
+      try {
+        await assertAdmin();
+        const output = await orchestrator!.adminBridge.banPlayer(
+          (req ?? {}) as { name?: string; uuid?: string; reason?: string; expectedProfileId?: string },
+        );
+        return { ok: true, output };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminUnbanPlayer', async (req) => {
+      try {
+        await assertAdmin();
+        const output = await orchestrator!.adminBridge.unbanPlayer(
+          (req ?? {}) as { name?: string; uuid?: string; expectedProfileId?: string },
+        );
+        return { ok: true, output };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminKickPlayer', async (req) => {
+      try {
+        await assertAdmin();
+        const r = (req ?? {}) as { name?: string; reason?: string; expectedProfileId?: string };
+        const output = await orchestrator!.adminBridge.kickPlayer(
+          String(r.name ?? ''),
+          r.reason,
+          optProfile(r.expectedProfileId),
+        );
+        return { ok: true, output };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminSetWhitelist', async (req) => {
+      try {
+        await assertAdmin();
+        const output = await orchestrator!.adminBridge.setWhitelist(
+          (req ?? {}) as { enabled?: boolean; addName?: string; removeName?: string; expectedProfileId?: string },
+        );
+        return { ok: true, output };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminSetOp', async (req) => {
+      try {
+        await assertAdmin();
+        const r = (req ?? {}) as { name?: string; op?: boolean; expectedProfileId?: string };
+        const output = await orchestrator!.adminBridge.setOp(
+          String(r.name ?? ''),
+          Boolean(r.op),
+          optProfile(r.expectedProfileId),
+        );
+        return { ok: true, output };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminBroadcast', async (message, expectedProfileId) => {
+      try {
+        await assertAdmin();
+        const output = await orchestrator!.adminBridge.broadcast(
+          String(message ?? ''),
+          optProfile(expectedProfileId),
+        );
+        return { ok: true, output };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminRunCommand', async (command, expectedProfileId) => {
+      try {
+        await assertAdmin();
+        const output = await orchestrator!.adminBridge.runCommand(
+          String(command ?? ''),
+          optProfile(expectedProfileId),
+        );
+        return { ok: true, output };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminLogsTail', async (lines, expectedProfileId) => {
+      try {
+        await assertAdmin();
+        const out = await orchestrator!.adminBridge.logsTail(
+          typeof lines === 'number' ? lines : 180,
+          optProfile(expectedProfileId),
+        );
+        return { ok: true, lines: out };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminStopServer', async (expectedProfileId) => {
+      try {
+        await assertAdmin();
+        await orchestrator!.adminBridge.stopServer(optProfile(expectedProfileId));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminListServerMods', async (expectedProfileId) => {
+      try {
+        await assertAdmin();
+        const mods = await orchestrator!.adminBridge.listServerMods(optProfile(expectedProfileId));
+        return { ok: true, mods };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminDeleteServerMod', async (filename, expectedProfileId) => {
+      try {
+        await assertAdmin();
+        const mods = await orchestrator!.adminBridge.deleteServerMod(
+          String(filename ?? ''),
+          optProfile(expectedProfileId),
+        );
+        return { ok: true, mods };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminUploadServerMod', async (expectedProfileId) => {
+      try {
+        await assertAdmin();
+        if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: 'Окно недоступно' };
+        const res = await dialog.showOpenDialog(mainWindow, {
+          title: 'Выберите .jar файл мода',
+          properties: ['openFile'],
+          filters: [{ name: 'Minecraft Mod JAR', extensions: ['jar'] }],
+        });
+        if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true };
+        const absPath = res.filePaths[0];
+        const stat = fs.statSync(absPath);
+        if (!stat.isFile() || stat.size <= 0 || stat.size > 80 * 1024 * 1024) {
+          throw new Error('Размер .jar должен быть от 1 Б до 80 МБ');
+        }
+        const filename = path.basename(absPath);
+        const jarBuf = fs.readFileSync(absPath);
+
+        const up = await orchestrator!.adminBridge.uploadServerModBuffer(
+          jarBuf,
+          filename,
+          optProfile(expectedProfileId),
+        );
+        let downloadUrl: string | undefined;
+        let warning: string | undefined;
+        if (orchestrator!.adminSecrets.getStatus().hasGithubToken) {
+          try {
+            downloadUrl = await orchestrator!.adminPublisher.uploadCustomAssetBufferToRelease(jarBuf, up.filename);
+          } catch (ghErr) {
+            warning = `Мод загружен на сервер, но не удалось загрузить его в GitHub Release: ${
+              ghErr instanceof Error ? ghErr.message : String(ghErr)
+            }`;
+          }
+        }
+        return { ok: true, ...up, downloadUrl, warning };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminLoadRemotePack', async (profileId) => {
+      try {
+        await assertAdmin();
+        return await orchestrator!.adminPublisher.loadRemotePackState(optProfile(profileId));
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminPlanModSync', async (serverMods, profileId) => {
+      try {
+        await assertAdmin();
+        const plan = await orchestrator!.adminPublisher.planServerModSync(
+          (Array.isArray(serverMods) ? serverMods : []) as AdminServerModEntry[],
+          optProfile(profileId),
+        );
+        return { ok: true, plan };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminSearchModrinthMods', async (query, profileId) => {
+      try {
+        await assertAdmin();
+        const spec = resolveTargetProfileSpec(optProfile(profileId));
+        const hits = await orchestrator!.adminPublisher.searchModrinthMods(
+          String(query ?? ''),
+          spec.minecraft,
+          spec.loaderType,
+        );
+        return { ok: true, hits };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminInstallModrinthModEverywhere', async (projectId, profileId) => {
+      try {
+        await assertAdmin();
+        const targetProfileId = optProfile(profileId);
+        const spec = resolveTargetProfileSpec(targetProfileId);
+        const serverMods = await orchestrator!.adminBridge.listServerMods(targetProfileId);
+
+        let clientEntries =
+          orchestrator!.getBootstrapState().activeManifest?.profileId === spec.profileId
+            ? (orchestrator!.getBootstrapState().activeManifest?.files.filter((f) =>
+                f.path.toLowerCase().startsWith('mods/'),
+              ) ?? [])
+            : [];
+        if (orchestrator!.adminSecrets.getStatus().hasGithubToken) {
+          const remote = await orchestrator!.adminPublisher.loadRemotePackState(spec.profileId);
+          if (remote.ok && remote.currentMods) {
+            clientEntries = remote.currentMods;
+          }
+        }
+
+        const dl = await orchestrator!.adminPublisher.downloadModrinthModJar({
+          projectId: String(projectId ?? ''),
+          mcVersion: spec.minecraft,
+          loaderType: spec.loaderType,
+          serverMods,
+          clientEntries,
+        });
+        const up = await orchestrator!.adminBridge.uploadServerModBuffer(
+          dl.data,
+          dl.filename,
+          targetProfileId,
+        );
+        return {
+          ok: true,
+          filename: dl.filename,
+          clientSide: dl.clientSide,
+          mods: up.mods,
+          entry: {
+            path: `mods/${dl.filename}`,
+            policy: 'managed',
+            size: dl.size,
+            sha256: dl.sha256,
+            sha1: dl.sha1,
+            urls: [dl.url],
+          },
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminPublishChanges', async (req) => {
+      try {
+        await assertAdmin();
+        const r = (req ?? {}) as AdminPublishRequest;
+        const resolvedBackgroundFilePath = consumeApprovedPickerHandle(r.backgroundFileHandle, 'image');
+        const resolvedBackgroundVideoFilePath = consumeApprovedPickerHandle(r.backgroundVideoFileHandle, 'video');
+        const resolvedWordmarkFilePath = consumeApprovedPickerHandle(r.wordmarkFileHandle, 'wordmark');
+        return await orchestrator!.adminPublisher.publishChanges({
+          ...r,
+          resolvedBackgroundFilePath,
+          resolvedBackgroundVideoFilePath,
+          resolvedWordmarkFilePath,
+        });
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminGetWorkflows', async () => {
+      try {
+        await assertAdmin();
+        const runs = await orchestrator!.adminPublisher.getWorkflowRuns();
+        return { ok: true, runs };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminPickMediaFile', async (kind) => {
+      try {
+        await assertAdmin();
+        if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };
+        const mediaKind: ApprovedPickerFile['kind'] =
+          kind === 'video' ? 'video' : kind === 'wordmark' ? 'wordmark' : 'image';
+        const filters =
+          mediaKind === 'video'
+            ? [{ name: 'Видео (.webm, .mp4, .ogv)', extensions: ['webm', 'mp4', 'ogv'] }]
+            : mediaKind === 'wordmark'
+              ? [{ name: 'Логотип (.png, .webp)', extensions: ['png', 'webp'] }]
+              : [{ name: 'Изображения (.png, .jpg, .webp)', extensions: ['png', 'jpg', 'jpeg', 'webp'] }];
+        const res = await dialog.showOpenDialog(mainWindow, {
+          properties: ['openFile'],
+          filters,
+        });
+        if (res.canceled || !res.filePaths[0]) return { ok: true, canceled: true };
+        const fp = res.filePaths[0];
+        const st = fs.statSync(fp);
+        if (!st.isFile() || st.size <= 0 || st.size > 15 * 1024 * 1024) {
+          return { ok: false, error: 'Размер файла оформления должен быть от 1 Б до 15 МБ' };
+        }
+        const name = path.basename(fp);
+        const handle = registerApprovedPickerFile({ filePath: fp, kind: mediaKind, name, size: st.size });
+        return { ok: true, canceled: false, handle, name, size: st.size };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminPteroResources', async () => {
+      try {
+        await assertAdmin();
+        const resources = await orchestrator!.pterodactyl.getResources();
+        return { ok: true, resources };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminPteroPower', async (signal) => {
+      try {
+        await assertAdmin();
+        const valid = ['start', 'restart', 'stop', 'kill'].includes(String(signal));
+        if (!valid) throw new Error('Неверный сигнал питания');
+        await orchestrator!.pterodactyl.sendPower(signal as 'start' | 'restart' | 'stop' | 'kill');
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminPteroListBackups', async () => {
+      try {
+        await assertAdmin();
+        const backups = await orchestrator!.pterodactyl.listBackups();
+        return { ok: true, backups };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminPteroCreateBackup', async (name) => {
+      try {
+        await assertAdmin();
+        const backup = await orchestrator!.pterodactyl.createBackup(typeof name === 'string' ? name : undefined);
+        return { ok: true, backup };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
     });
 
     handleTrusted('window:minimize', () => {

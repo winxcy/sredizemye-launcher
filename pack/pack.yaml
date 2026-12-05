@@ -42,6 +42,7 @@ profiles:
       host: "89.248.236.145"
       port: 27100
       bluemapUrl: "http://89.248.236.145:27179/"
+      adminBridgePublicKey: "MCowBQYDK2VwAyEA0ZJ9q9clPq0QEawc71uaBZBShhgrHQ6Ec7J8FxRnYyk="
     # Папка с локальными .jar (игнорирует не-.jar вроде modi.zip) ИЛИ путь к .mrpack.
     # При запуске в GitHub Actions без локальной папки автоматически используется pack/mods-lock.json!
     modsSource: "../client-mods"

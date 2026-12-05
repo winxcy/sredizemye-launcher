@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AdminBridgeState,
+  AdminPublishRequest,
+  AdminSecretsPatch,
+  AdminServerModEntry,
   AppBootstrapState,
   ContentDownloadProgress,
   ContentKind,
@@ -59,6 +63,58 @@ const api: SredizemyeApi = {
   voiceSendPcm: (pcm: Uint8Array) => ipcRenderer.send('launcher:voiceSendPcm', pcm),
   voiceFlush: () => ipcRenderer.send('launcher:voiceFlush'),
   voiceRequestMicAccess: () => ipcRenderer.invoke('launcher:voiceRequestMicAccess'),
+  adminGetSecretsStatus: () => ipcRenderer.invoke('launcher:adminGetSecretsStatus'),
+  adminSaveSecrets: (patch: AdminSecretsPatch) => ipcRenderer.invoke('launcher:adminSaveSecrets', patch),
+  adminTestGithub: () => ipcRenderer.invoke('launcher:adminTestGithub'),
+  adminTestPterodactyl: () => ipcRenderer.invoke('launcher:adminTestPterodactyl'),
+  adminConnectBridge: (expectedProfileId?: string) => ipcRenderer.invoke('launcher:adminConnectBridge', expectedProfileId),
+  adminDisconnectBridge: () => ipcRenderer.invoke('launcher:adminDisconnectBridge'),
+  adminRefreshSnapshot: (expectedProfileId?: string) => ipcRenderer.invoke('launcher:adminRefreshSnapshot', expectedProfileId),
+  adminBanPlayer: (req: { name?: string; uuid?: string; reason?: string; expectedProfileId?: string }) =>
+    ipcRenderer.invoke('launcher:adminBanPlayer', req),
+  adminUnbanPlayer: (req: { name?: string; uuid?: string; expectedProfileId?: string }) =>
+    ipcRenderer.invoke('launcher:adminUnbanPlayer', req),
+  adminKickPlayer: (req: { name: string; reason?: string; expectedProfileId?: string }) =>
+    ipcRenderer.invoke('launcher:adminKickPlayer', req),
+  adminSetWhitelist: (req: { enabled?: boolean; addName?: string; removeName?: string; expectedProfileId?: string }) =>
+    ipcRenderer.invoke('launcher:adminSetWhitelist', req),
+  adminSetOp: (req: { name: string; op: boolean; expectedProfileId?: string }) =>
+    ipcRenderer.invoke('launcher:adminSetOp', req),
+  adminBroadcast: (message: string, expectedProfileId?: string) =>
+    ipcRenderer.invoke('launcher:adminBroadcast', message, expectedProfileId),
+  adminRunCommand: (command: string, expectedProfileId?: string) =>
+    ipcRenderer.invoke('launcher:adminRunCommand', command, expectedProfileId),
+  adminLogsTail: (lines?: number, expectedProfileId?: string) =>
+    ipcRenderer.invoke('launcher:adminLogsTail', lines, expectedProfileId),
+  adminStopServer: (expectedProfileId?: string) => ipcRenderer.invoke('launcher:adminStopServer', expectedProfileId),
+  adminListServerMods: (expectedProfileId?: string) => ipcRenderer.invoke('launcher:adminListServerMods', expectedProfileId),
+  adminDeleteServerMod: (filename: string, expectedProfileId?: string) =>
+    ipcRenderer.invoke('launcher:adminDeleteServerMod', filename, expectedProfileId),
+  adminUploadServerMod: (expectedProfileId?: string) => ipcRenderer.invoke('launcher:adminUploadServerMod', expectedProfileId),
+  adminLoadRemotePack: (profileId?: string) =>
+    ipcRenderer.invoke('launcher:adminLoadRemotePack', profileId),
+  adminPlanModSync: (serverMods: AdminServerModEntry[], profileId?: string) =>
+    ipcRenderer.invoke('launcher:adminPlanModSync', serverMods, profileId),
+  adminSearchModrinthMods: (query: string, profileId?: string) =>
+    ipcRenderer.invoke('launcher:adminSearchModrinthMods', query, profileId),
+  adminInstallModrinthModEverywhere: (
+    projectId: string,
+    profileId?: string,
+  ) =>
+    ipcRenderer.invoke(
+      'launcher:adminInstallModrinthModEverywhere',
+      projectId,
+      profileId,
+    ),
+  adminPublishChanges: (req: AdminPublishRequest) => ipcRenderer.invoke('launcher:adminPublishChanges', req),
+  adminGetWorkflows: () => ipcRenderer.invoke('launcher:adminGetWorkflows'),
+  adminPickMediaFile: (kind: 'image' | 'video' | 'wordmark') =>
+    ipcRenderer.invoke('launcher:adminPickMediaFile', kind),
+  adminPteroResources: () => ipcRenderer.invoke('launcher:adminPteroResources'),
+  adminPteroPower: (signal: 'start' | 'restart' | 'stop' | 'kill') =>
+    ipcRenderer.invoke('launcher:adminPteroPower', signal),
+  adminPteroListBackups: () => ipcRenderer.invoke('launcher:adminPteroListBackups'),
+  adminPteroCreateBackup: (name?: string) => ipcRenderer.invoke('launcher:adminPteroCreateBackup', name),
   getRecentLogs: () => ipcRenderer.invoke('launcher:getRecentLogs'),
   windowMinimize: () => ipcRenderer.invoke('window:minimize'),
   windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
@@ -98,6 +154,11 @@ const api: SredizemyeApi = {
     const handler = (_ev: Electron.IpcRendererEvent, data: ContentDownloadProgress) => cb(data);
     ipcRenderer.on('launcher:contentProgress', handler);
     return () => ipcRenderer.removeListener('launcher:contentProgress', handler);
+  },
+  onAdminState: (cb: (state: AdminBridgeState) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, data: AdminBridgeState) => cb(data);
+    ipcRenderer.on('launcher:adminState', handler);
+    return () => ipcRenderer.removeListener('launcher:adminState', handler);
   },
 };
 

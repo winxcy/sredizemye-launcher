@@ -18,14 +18,22 @@ import {
   WifiOff,
   Sparkles,
   ShieldCheck,
+  Shield,
   Gamepad2,
   ArrowLeft,
   ExternalLink,
   Headphones,
   Layers,
 } from 'lucide-react';
-import type { AppBootstrapState, LaunchProgress, LogEntry, MapViewState, VoiceBridgeState } from '../shared/types';
-import { DEFAULT_SERVER, ELY_BY, isAdminAccount, isVoiceBridgeAllowedAccount } from '../shared/constants';
+import type {
+  AdminBridgeState,
+  AppBootstrapState,
+  LaunchProgress,
+  LogEntry,
+  MapViewState,
+  VoiceBridgeState,
+} from '../shared/types';
+import { APP_NAME, DEFAULT_SERVER, ELY_BY, isAdminAccount, isVoiceBridgeAllowedAccount } from '../shared/constants';
 import logoImg from './assets/logo.png';
 import wordmarkImg from '../../pack/branding/wordmark-moss.png';
 import { HeroBackground } from './components/HeroBackground';
@@ -37,13 +45,22 @@ import { LogsDrawer } from './components/LogsDrawer';
 import { CrashModal } from './components/CrashModal';
 import { VoiceChatPanel } from './components/VoiceChatPanel';
 import { ContentBrowserPanel } from './components/ContentBrowserPanel';
+import { AdminPanel } from './components/AdminPanel';
 import { BlockExpressModal } from './components/BlockExpressModal';
 
-function Wordmark({ className, src = wordmarkImg }: { className: string; src?: string }) {
+function Wordmark({
+  className,
+  src = wordmarkImg,
+  alt = 'СРЕДИЗЕМЬЕ',
+}: {
+  className: string;
+  src?: string;
+  alt?: string;
+}) {
   return (
     <img
       src={src}
-      alt="СРЕДИЗЕМЬЕ"
+      alt={alt}
       className={`block aspect-[6/1] object-cover ${className}`}
       onError={(event) => {
         if (event.currentTarget.getAttribute('src') !== wordmarkImg) event.currentTarget.src = wordmarkImg;
@@ -115,12 +132,18 @@ export const App: React.FC = () => {
   const [mapState, setMapState] = useState<MapViewState>({ loading: false, error: null });
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [contentOpen, setContentOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
   const [miniGameOpen, setMiniGameOpen] = useState(false);
   const [voiceState, setVoiceState] = useState<VoiceBridgeState>({
     status: 'disconnected',
     error: null,
     joinedGroupId: null,
     groups: [],
+  });
+  const [adminState, setAdminState] = useState<AdminBridgeState>({
+    status: 'disconnected',
+    error: null,
+    snapshot: null,
   });
   const mapHostRef = useRef<HTMLDivElement | null>(null);
   const wasGameRunningRef = useRef(false);
@@ -167,11 +190,15 @@ export const App: React.FC = () => {
       if (!isVoiceBridgeAllowedAccount(st.account)) {
         setVoiceOpen(false);
       }
+      if (!isAdminAccount(st.account)) {
+        setAdminOpen(false);
+      }
       wasGameRunningRef.current = st.isGameRunning;
       wasWindowReadyRef.current = st.isGameWindowReady;
     });
     const offMap = api.onMapState((ms) => setMapState(ms));
     const offVoice = api.onVoiceState((vs) => setVoiceState(vs));
+    const offAdmin = api.onAdminState((ast) => setAdminState(ast));
 
     return () => {
       offProg();
@@ -179,13 +206,19 @@ export const App: React.FC = () => {
       offState();
       offMap();
       offVoice();
+      offAdmin();
     };
   }, []);
 
   const activeServer = state?.activeManifest?.server ?? DEFAULT_SERVER;
   const canUseVoiceBridge = isVoiceBridgeAllowedAccount(state?.account);
   const canOpenInstanceFolder = isAdminAccount(state?.account);
+  const canAccessAdmin = isAdminAccount(state?.account);
   const activeBluemapUrl = activeServer.bluemapUrl;
+
+  useEffect(() => {
+    document.title = state?.activeManifest?.displayName || APP_NAME;
+  }, [state?.activeManifest?.displayName]);
 
   useEffect(() => {
     const api = window.sredizemye;
@@ -411,7 +444,7 @@ export const App: React.FC = () => {
             alt="Логотип Средиземье"
             className="w-4 h-4 object-cover opacity-90"
           />
-          <span className="font-bold text-xs text-zinc-200">Средиземье</span>
+          <span className="font-bold text-xs text-zinc-200">{manifest?.displayName || 'Средиземье'}</span>
         </div>
 
         <div className="no-drag flex items-center gap-1">
@@ -650,6 +683,7 @@ export const App: React.FC = () => {
               onClick={() => {
                 setMapOpen(false);
                 setVoiceOpen(false);
+                setAdminOpen(false);
                 setContentOpen((v) => !v);
               }}
               className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
@@ -667,6 +701,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   setMapOpen(false);
                   setContentOpen(false);
+                  setAdminOpen(false);
                   setVoiceOpen((v) => !v);
                 }}
                 className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
@@ -685,6 +720,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   setVoiceOpen(false);
                   setContentOpen(false);
+                  setAdminOpen(false);
                   setMapOpen((v) => !v);
                 }}
                 className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
@@ -695,6 +731,25 @@ export const App: React.FC = () => {
               >
                 <MapIcon className="w-3.5 h-3.5 text-[#64bd86] shrink-0" />
                 3D-карта мира
+              </button>
+            )}
+            {canAccessAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMapOpen(false);
+                  setVoiceOpen(false);
+                  setContentOpen(false);
+                  setAdminOpen((v) => !v);
+                }}
+                className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
+                  adminOpen
+                    ? 'bg-[#dfaa4c]/20 border-l-2 border-[#dfaa4c] text-white'
+                    : 'text-amber-200/90 hover:text-white'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5 text-[#dfaa4c] shrink-0" />
+                Админ-панель
               </button>
             )}
             {canOpenInstanceFolder && (
@@ -712,7 +767,15 @@ export const App: React.FC = () => {
 
         {/* Right Hero Canvas & Seamless Action Dock (or In-Launcher Workspace) */}
         <main className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
-          {contentOpen ? (
+          {adminOpen && canAccessAdmin ? (
+            <AdminPanel
+              adminState={adminState}
+              activeProfileId={manifest?.profileId}
+              onBack={() => setAdminOpen(false)}
+              onToast={showToast}
+              onRefreshLauncherUpdates={handleCheckUpdates}
+            />
+          ) : contentOpen ? (
             <ContentBrowserPanel
               key={`${manifest?.instanceId ?? 'sredizemye-s1-1.21.1'}:${manifest?.minecraft ?? '1.21.1'}`}
               instanceId={manifest?.instanceId ?? 'sredizemye-s1-1.21.1'}
@@ -912,7 +975,22 @@ export const App: React.FC = () => {
             <div className="mt-auto pt-6 max-w-lg space-y-4">
               {/* Brand Title + Single Crisp Subtitle (zero repetition!) */}
               <div className="space-y-1.5">
-                <h1><Wordmark src={manifest?.wordmarkUrl} className="w-[25rem] max-w-full drop-shadow-lg" /></h1>
+                {manifest?.wordmarkUrl === '' ||
+                (!manifest?.wordmarkUrl &&
+                  manifest?.displayName &&
+                  manifest.displayName !== 'Средиземье') ? (
+                  <h1 className="text-4xl font-black tracking-tight text-white drop-shadow-[0_3px_12px_rgba(0,0,0,0.92)]">
+                    {manifest?.displayName || 'Средиземье'}
+                  </h1>
+                ) : (
+                  <h1>
+                    <Wordmark
+                      src={manifest?.wordmarkUrl}
+                      alt={manifest?.displayName || 'СРЕДИЗЕМЬЕ'}
+                      className="w-[25rem] max-w-full drop-shadow-lg"
+                    />
+                  </h1>
+                )}
                 <p className="text-sm text-[#eef1ef]/90 font-medium drop-shadow-[0_2px_8px_rgba(0,0,0,0.92)]">
                   {manifest?.subtitle || 'Дирижабли, заводы Create, 3D-карта и голосовой чат'}
                 </p>

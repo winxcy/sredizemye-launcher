@@ -36,6 +36,10 @@ import { pingMinecraftServer } from './network/server-ping';
 import { Ed25519LauncherUpdater } from './updater/ed25519-updater';
 import { VoiceBridgeClient } from './voice/voice-bridge-client';
 import { ModrinthContentManager } from './content/modrinth-content';
+import { AdminSecretsStore } from './admin/admin-secrets';
+import { AdminBridgeClient } from './admin/admin-bridge-client';
+import { AdminGitHubPublisher } from './admin/admin-github-publisher';
+import { PterodactylClient } from './admin/pterodactyl-client';
 
 export interface OrchestratorOptions {
   dataDir: string;
@@ -126,6 +130,10 @@ export class LauncherOrchestrator {
   readonly updater: Ed25519LauncherUpdater;
   readonly voiceBridge: VoiceBridgeClient;
   readonly content: ModrinthContentManager;
+  readonly adminSecrets: AdminSecretsStore;
+  readonly adminBridge: AdminBridgeClient;
+  readonly adminPublisher: AdminGitHubPublisher;
+  readonly pterodactyl: PterodactylClient;
 
   private settingsPath: string;
   private settings: LauncherSettings;
@@ -153,6 +161,7 @@ export class LauncherOrchestrator {
   private applyingLauncherUpdate = false;
   private pollTimer: NodeJS.Timeout | null = null;
   private selectionGeneration = 0;
+  private verifiedAdminSession: { uuid: string; generation: number; verifiedAtMs: number } | null = null;
 
   private progressListeners = new Set<(p: LaunchProgress) => void>();
   private stateListeners = new Set<(s: AppBootstrapState) => void>();
@@ -222,6 +231,22 @@ export class LauncherOrchestrator {
         }
       },
     });
+    this.adminSecrets = new AdminSecretsStore(stateDir, opts.cipher, this.logger);
+    this.adminBridge = new AdminBridgeClient(
+      this.auth,
+      this.logger,
+      () =>
+        this.activeManifest
+          ? {
+              profileId: this.activeManifest.profileId,
+              bluemapUrl: this.activeManifest.server?.bluemapUrl,
+              adminBridgePublicKey: this.activeManifest.server?.adminBridgePublicKey,
+            }
+          : null,
+      () => this.auth.getCurrentAccount(),
+    );
+    this.adminPublisher = new AdminGitHubPublisher(this.adminSecrets, this.logger);
+    this.pterodactyl = new PterodactylClient(this.adminSecrets);
 
     this.hydrateFromCache();
   }
@@ -388,21 +413,75 @@ export class LauncherOrchestrator {
   }
 
   async loginEly(req: LoginRequest): Promise<LoginResult> {
+    this.verifiedAdminSession = null;
     const res = await this.auth.loginEly(req);
     this.emitState();
     return res;
   }
 
   loginOffline(username: string): LoginResult {
+    this.verifiedAdminSession = null;
     const res = this.auth.loginOffline(username);
     this.emitState();
     return res;
   }
 
   async logout(): Promise<void> {
+    this.verifiedAdminSession = null;
     this.voiceBridge.disconnect();
+    this.adminBridge.disconnect();
     await this.auth.logout();
     this.emitState();
+  }
+
+  /**
+   * Cryptographically/live-verifies that the caller holds a currently valid Ely.by session
+   * for an allowed admin UUID (not merely stale cached account metadata).
+   */
+  async verifyAdminSession(): Promise<void> {
+    const meta = this.tokenStore.getMeta();
+    const account = meta.account;
+    if (!account || account.type !== 'ely' || !account.uuid) {
+      this.verifiedAdminSession = null;
+      throw new Error('Админ-панель доступна только после входа через Ely.by');
+    }
+    const { isAdminAccount } = await import('../shared/constants');
+    if (!isAdminAccount(account)) {
+      this.verifiedAdminSession = null;
+      throw new Error('Админ-панель доступна только для winxcy');
+    }
+    if (!this.tokenStore.getAccessToken()) {
+      this.verifiedAdminSession = null;
+      throw new Error('Токен сессии Ely.by отсутствует или истёк — войдите в Ely.by заново');
+    }
+    const now = Date.now();
+    if (
+      this.verifiedAdminSession &&
+      this.verifiedAdminSession.uuid === account.uuid &&
+      this.verifiedAdminSession.generation === meta.generation &&
+      now - this.verifiedAdminSession.verifiedAtMs < 5 * 60 * 1000
+    ) {
+      return;
+    }
+    const status = await this.auth.ensureSessionForLaunch();
+    if (status.status !== 'valid' || !isAdminAccount(status.account)) {
+      this.verifiedAdminSession = null;
+      throw new Error(
+        status.status === 'invalid'
+          ? status.reason
+          : 'Для доступа к админ-действиям требуется подтверждённая онлайн-сессия Ely.by — войдите заново или проверьте сеть',
+      );
+    }
+    const afterMeta = this.tokenStore.getMeta();
+    if (afterMeta.generation !== meta.generation || !afterMeta.account || afterMeta.account.uuid !== account.uuid) {
+      this.verifiedAdminSession = null;
+      throw new Error('Аккаунт изменился во время проверки сессии');
+    }
+    this.verifiedAdminSession = {
+      uuid: account.uuid,
+      generation: afterMeta.generation,
+      verifiedAtMs: Date.now(),
+    };
   }
 
   async refreshSkin(): Promise<RefreshSkinResult> {
@@ -433,6 +512,8 @@ export class LauncherOrchestrator {
       return this.getBootstrapState();
     }
     this.selectionGeneration++;
+    this.adminBridge.disconnect(true);
+    this.voiceBridge.disconnect(true);
     this.settings.selectedProfileId = profileId;
     this.saveSettings();
     await this.checkForUpdates();

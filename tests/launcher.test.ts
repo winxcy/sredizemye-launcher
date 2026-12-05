@@ -58,6 +58,7 @@ import {
   readServerEntriesFromBuffer,
   serializeServersDat,
 } from '../src/main/sync/servers-dat';
+import crypto from 'crypto';
 import {
   computeCapeUvRect,
   computeSkinUvMap,
@@ -65,6 +66,18 @@ import {
   sampleAverageHex,
   shadeHexColor,
 } from '../src/renderer/utils/minecraft-skin-sprites';
+import { AdminSecretsStore } from '../src/main/admin/admin-secrets';
+import {
+  AdminBridgeClient,
+  decryptAdminEnvelope,
+  deriveAdminSessionKeys,
+  deriveAdminWsUrl,
+  encryptAdminEnvelope,
+  verifyAdminBridgeChallengeSignature,
+} from '../src/main/admin/admin-bridge-client';
+import { AdminGitHubPublisher, classifyServerMods } from '../src/main/admin/admin-github-publisher';
+import { PterodactylClient } from '../src/main/admin/pterodactyl-client';
+import { applyModSyncSelections } from '../src/shared/admin-mod-plan';
 
 function mkTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1330,5 +1343,467 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     expect(sampleAverageHex(new Uint8ClampedArray([10, 20, 30, 0]), '#112233')).toBe('#112233');
     expect(shadeHexColor('#808080', 0.5)).toBe('#404040');
     expect(shadeHexColor('#ffffff', 1.2)).toBe('#ffffff');
+  });
+
+  it('redacts GitHub/Pterodactyl tokens and encrypts AdminSecretsStore cleanly', () => {
+    const redacted = redactSecrets(
+      'Authorization: Bearer abc {"githubToken":"ghp_1234567890abcdef","pterodactylApiKey":"ptlc_abcdef1234567890"} github_pat_11ABCDEF0123456789',
+    );
+    expect(redacted).not.toContain('ghp_1234567890abcdef');
+    expect(redacted).not.toContain('ptlc_abcdef1234567890');
+    expect(redacted).not.toContain('github_pat_11ABCDEF0123456789');
+
+    const dir = mkTempDir('srz-admin-sec-');
+    const logger = new LauncherLogger();
+    const store = new AdminSecretsStore(dir, mockCipher, logger);
+    expect(store.getStatus().hasGithubToken).toBe(false);
+
+    expect(() =>
+      store.update({
+        githubToken: 'ghp_SecretTokenValue12345',
+        pterodactylApiKey: 'ptlc_SecretPanelKey12345',
+        pterodactylUrl: 'http://insecure.example.com',
+      }),
+    ).toThrow(/https/i);
+    // Nothing from rejected patch should have been saved
+    expect(store.getStatus().hasGithubToken).toBe(false);
+    expect(store.getStatus().hasPterodactylKey).toBe(false);
+
+    const updated = store.update({
+      githubToken: 'ghp_SecretTokenValue12345',
+      githubRepo: 'https://github.com/winxcy/sredizemye-launcher.git',
+      pterodactylApiKey: 'ptlc_SecretPanelKey12345',
+      pterodactylUrl: 'https://panel.incloudgame.ru',
+      pterodactylServerId: 'srv12345',
+    });
+    expect(updated.hasGithubToken).toBe(true);
+    expect(updated.hasPterodactylKey).toBe(true);
+    expect(updated.githubRepo).toBe('winxcy/sredizemye-launcher');
+    expect(updated.pterodactylUrl).toBe('https://panel.incloudgame.ru');
+    expect(updated.pterodactylServerId).toBe('srv12345');
+    expect(JSON.stringify(updated)).not.toContain('SecretTokenValue12345');
+
+    // Reload from encrypted disk
+    const reloaded = new AdminSecretsStore(dir, mockCipher);
+    expect(reloaded.getResolved().githubToken).toBe('ghp_SecretTokenValue12345');
+    expect(reloaded.getResolved().pterodactylApiKey).toBe('ptlc_SecretPanelKey12345');
+
+    // Origin change without supplying a new key MUST clear stored Pterodactyl key
+    const afterOriginChange = store.update({ pterodactylUrl: 'https://other-panel.example.com' });
+    expect(afterOriginChange.hasPterodactylKey).toBe(false);
+    expect(afterOriginChange.persisted).toBe(true);
+
+    // If encryption fails during a subsequent update, previous admin-secrets.enc must stay intact
+    const throwingCipher: SecretCipher = {
+      isAvailable: () => true,
+      encrypt: () => {
+        throw new Error('disk/keychain locked');
+      },
+      decrypt: mockCipher.decrypt,
+    };
+    const brokenStore = new AdminSecretsStore(dir, throwingCipher);
+    const failedWrite = brokenStore.update({ githubToken: 'ghp_ShouldNotWipeDisk1234' });
+    expect(failedWrite.persisted).toBe(false);
+    expect(failedWrite.persistenceWarning).toBeTruthy();
+    const stillIntact = new AdminSecretsStore(dir, mockCipher);
+    expect(stillIntact.getResolved().githubToken).toBe('ghp_SecretTokenValue12345');
+  });
+
+  it('derives ECDH P-256 session keys, encrypts/decrypts admin envelopes, and rejects tampering or seq replay', () => {
+    const srv = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const cli = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const srvDer = srv.publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
+    const cliDer = cli.publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
+    const nonce = '0123456789abcdef0123456789abcdef';
+
+    const srvKeys = deriveAdminSessionKeys({
+      localPrivateKey: srv.privateKey,
+      localSpkiDer: srvDer,
+      remoteSpkiDer: cliDer,
+      serverSpkiDer: srvDer,
+      clientSpkiDer: cliDer,
+      nonceHex: nonce,
+    });
+    const cliKeys = deriveAdminSessionKeys({
+      localPrivateKey: cli.privateKey,
+      localSpkiDer: cliDer,
+      remoteSpkiDer: srvDer,
+      serverSpkiDer: srvDer,
+      clientSpkiDer: cliDer,
+      nonceHex: nonce,
+    });
+
+    expect(cliKeys.boundServerId).toBe(srvKeys.boundServerId);
+    expect(cliKeys.c2sKey.equals(srvKeys.c2sKey)).toBe(true);
+    expect(cliKeys.s2cKey.equals(srvKeys.s2cKey)).toBe(true);
+
+    const ct = encryptAdminEnvelope(cliKeys.c2sKey, 0x01, 4, '{"type":"snapshot","reqId":"r1"}');
+    expect(decryptAdminEnvelope(srvKeys.c2sKey, 0x01, 4, ct)).toBe('{"type":"snapshot","reqId":"r1"}');
+    expect(() => decryptAdminEnvelope(srvKeys.c2sKey, 0x01, 5, ct)).toThrow();
+    expect(() => decryptAdminEnvelope(srvKeys.s2cKey, 0x02, 4, ct)).toThrow();
+  });
+
+  it('derives /_admin WebSocket URL cleanly, verifies Ed25519 challenges, and fails closed without endpoint or pinned key', async () => {
+    expect(deriveAdminWsUrl('http://89.248.236.145:27179/')).toBe('ws://89.248.236.145:27179/_admin');
+    expect(deriveAdminWsUrl('https://map.example.com/sub/')).toBe('wss://map.example.com/sub/_admin');
+    expect(deriveAdminWsUrl(undefined)).toBeNull();
+    expect(deriveAdminWsUrl('')).toBeNull();
+
+    const idKp = crypto.generateKeyPairSync('ed25519');
+    const idPubSpki = (idKp.publicKey.export({ format: 'der', type: 'spki' }) as Buffer).toString('base64');
+    const otherKp = crypto.generateKeyPairSync('ed25519');
+    const otherPubSpki = (otherKp.publicKey.export({ format: 'der', type: 'spki' }) as Buffer).toString('base64');
+    const nonce = 'abcd1234';
+    const ephPub = 'SERVER_EPH_PUB_B64';
+    const validSig = crypto
+      .sign(null, Buffer.from(`srz-admin-id-v1:${nonce}:${ephPub}`, 'utf8'), idKp.privateKey)
+      .toString('base64');
+    expect(verifyAdminBridgeChallengeSignature(idPubSpki, nonce, ephPub, validSig)).toBe(true);
+    expect(verifyAdminBridgeChallengeSignature(otherPubSpki, nonce, ephPub, validSig)).toBe(false);
+    expect(verifyAdminBridgeChallengeSignature(idPubSpki, 'tampered', ephPub, validSig)).toBe(false);
+
+    const dir = mkTempDir('srz-admin-bridge-');
+    const logger = new LauncherLogger();
+    const store = new TokenStore(dir, mockCipher);
+    const auth = new ElyAuthService(store, path.join(dir, 'skins'), dir, logger);
+
+    // Non-admin account blocked
+    const nonAdminBridge = new AdminBridgeClient(
+      auth,
+      logger,
+      () => ({ profileId: 'p1', bluemapUrl: 'http://127.0.0.1:27179/', adminBridgePublicKey: idPubSpki }),
+      () => ({ uuid: '090bed28-7866-4210-918c-31248d4b405e', username: 'Malanq', type: 'ely', skinModel: 'classic' }),
+    );
+    const nonAdminRes = await nonAdminBridge.connect();
+    expect(nonAdminRes.ok).toBe(false);
+    expect(nonAdminRes.error).toMatch(/winxcy/i);
+
+    const winxcyAccount = {
+      uuid: 'd859c12d-e361-4242-92c8-c870c010eb02',
+      username: 'winxcy',
+      type: 'ely' as const,
+      skinModel: 'classic' as const,
+    };
+
+    // Profile missing bluemapUrl fails closed (never falls back to production DEFAULT_SERVER)
+    const noEndpointBridge = new AdminBridgeClient(
+      auth,
+      logger,
+      () => ({ profileId: 'test-season' }),
+      () => winxcyAccount,
+    );
+    const noEndpointRes = await noEndpointBridge.connect();
+    expect(noEndpointRes.ok).toBe(false);
+    expect(noEndpointRes.error).toMatch(/не настроен/i);
+
+    // ws:// endpoint without pinned Ed25519 key fails closed
+    const unpinnedWsBridge = new AdminBridgeClient(
+      auth,
+      logger,
+      () => ({ profileId: 'test-season', bluemapUrl: 'http://127.0.0.1:27179/' }),
+      () => winxcyAccount,
+    );
+    const unpinnedRes = await unpinnedWsBridge.connect();
+    expect(unpinnedRes.ok).toBe(false);
+    expect(unpinnedRes.error).toMatch(/Ed25519/i);
+
+    // Real socket connection failure preserves actual failure message instead of "Подключение отменено"
+    const deadBridge = new AdminBridgeClient(
+      auth,
+      logger,
+      () => ({ profileId: 'p1', bluemapUrl: 'http://127.0.0.1:1/', adminBridgePublicKey: idPubSpki }),
+      () => winxcyAccount,
+    );
+    const deadRes = await deadBridge.connect('p1');
+    expect(deadRes.ok).toBe(false);
+    expect(deadRes.error).not.toMatch(/отменено/i);
+  });
+
+  it('classifies server mods accurately, excludes client-unsupported mods even if forced, and handles removals', () => {
+    const plan = classifyServerMods({
+      profileId: 'aeronautics-s1',
+      serverMods: [
+        { filename: 'create-1.21.1.jar', size: 1000, modifiedMs: 1, sha1: 'a'.repeat(40), sha256: '1'.repeat(64) },
+        { filename: 'newmod-1.0.jar', size: 2000, modifiedMs: 1, sha1: 'b'.repeat(40), sha256: '2'.repeat(64) },
+        { filename: 'spark-neoforge.jar', size: 3000, modifiedMs: 1, sha1: 'c'.repeat(40), sha256: '3'.repeat(64) },
+        { filename: 'serveronly-lib-1.0.jar', size: 3200, modifiedMs: 1, sha1: 'f'.repeat(40), sha256: '7'.repeat(64) },
+        { filename: 'unknownside-1.0.jar', size: 3500, modifiedMs: 1, sha1: 'e'.repeat(40), sha256: '6'.repeat(64) },
+        { filename: 'private-mod.jar', size: 4000, modifiedMs: 1, sha1: 'd'.repeat(40), sha256: '4'.repeat(64) },
+      ],
+      currentClientFiles: [
+        { path: 'mods/sodium-neoforge.jar', policy: 'managed', size: 500, sha256: '5'.repeat(64), urls: ['https://cdn.modrinth.com/sodium.jar'] },
+        { path: 'mods/create-1.21.1.jar', policy: 'managed', size: 1000, sha256: '1'.repeat(64), sha1: 'a'.repeat(40), urls: ['https://cdn.modrinth.com/create.jar'] },
+        { path: 'mods/removed-old.jar', policy: 'managed', size: 900, sha256: '9'.repeat(64), urls: ['https://cdn.modrinth.com/removed.jar'] },
+      ],
+      modrinthBySha1: {
+        ['a'.repeat(40)]: { projectId: 'create', title: 'Create', url: 'https://cdn.modrinth.com/create.jar', clientSide: 'required' },
+        ['b'.repeat(40)]: { projectId: 'newmod', title: 'New Mod', url: 'https://cdn.modrinth.com/newmod.jar', clientSide: 'required' },
+        ['c'.repeat(40)]: { projectId: 'spark', title: 'spark', url: 'https://cdn.modrinth.com/spark.jar', clientSide: 'optional' },
+        ['f'.repeat(40)]: { projectId: 'srvonly', title: 'ServerOnly', url: 'https://cdn.modrinth.com/srvonly.jar', clientSide: 'unsupported' },
+        ['e'.repeat(40)]: { projectId: 'unk', title: 'Unknown', url: 'https://cdn.modrinth.com/unk.jar', clientSide: undefined },
+      },
+    });
+
+    expect(plan.unchangedCount).toBe(1);
+    expect(plan.toAdd.map((m) => m.filename)).toEqual(['newmod-1.0.jar']);
+    expect(plan.toRemove.map((m) => m.filename)).toEqual(['removed-old.jar']);
+    expect(plan.serverOnlySkipped.map((m) => m.filename)).toEqual([
+      'spark-neoforge.jar',
+      'serveronly-lib-1.0.jar',
+      'unknownside-1.0.jar',
+    ]);
+    expect(plan.clientOnlyKept.map((m) => m.filename)).toEqual(['sodium-neoforge.jar']);
+    expect(plan.nonModrinthCustom.map((m) => m.filename)).toEqual(['private-mod.jar']);
+
+    // Unsupported or known server-only mods MUST stay excluded even if caller sets includedOptional
+    const applyChecked = applyModSyncSelections({
+      syncPlan: plan,
+      currentClientMods: [],
+      includedOptional: {
+        'unknownside-1.0.jar': true,
+        'serveronly-lib-1.0.jar': true,
+        'spark-neoforge.jar': true,
+      },
+      removedServerMods: { 'removed-old.jar': true },
+      addedCustomEntries: {},
+    });
+    expect(applyChecked.map((f) => f.path)).toEqual([
+      'mods/create-1.21.1.jar',
+      'mods/newmod-1.0.jar',
+      'mods/sodium-neoforge.jar',
+      'mods/unknownside-1.0.jar',
+    ]);
+  });
+
+  it('publishes pack updates atomically via GitHub Git Data API & release assets against a mock server', async () => {
+    const sampleYaml = `packId: sredizemye-pack\nchannel: stable\nminLauncher: "1.1.0"\nfeedBaseUrls:\n  - "https://winxcy.github.io/sredizemye-launcher"\nactiveProfileId: aeronautics-s1\nprofiles:\n  - profileId: aeronautics-s1\n    displayName: "Средиземье"\n    subtitle: "Старое"\n    instanceId: sredizemye-s1-1.21.1\n    version: "1.0.7"\n    minecraft: "1.21.1"\n    loader:\n      type: neoforge\n      version: "21.1.268"\n    javaMajor: 21\n    recommendedRamMb: 6144\n    authMode: ely-online\n    server:\n      name: "Средиземье"\n      host: "89.248.236.145"\n      port: 27100\n    modsSource: "../client-mods"\n`;
+    const sampleLock = JSON.stringify({ generatedAt: '2026-01-01T00:00:00Z', profiles: { 'aeronautics-s1': [] } });
+    const committedBlobs: string[] = [];
+
+    const srv = http.createServer(async (req, res) => {
+      const url = req.url || '/';
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const bodyStr = Buffer.concat(chunks).toString('utf8');
+
+      res.setHeader('Content-Type', 'application/json');
+      if (url.startsWith('/repos/winxcy/sredizemye-launcher/contents/pack/pack.yaml')) {
+        res.end(JSON.stringify({ encoding: 'base64', content: Buffer.from(sampleYaml, 'utf8').toString('base64') }));
+        return;
+      }
+      if (url.startsWith('/repos/winxcy/sredizemye-launcher/contents/pack/mods-lock.json')) {
+        res.end(JSON.stringify({ encoding: 'base64', content: Buffer.from(sampleLock, 'utf8').toString('base64') }));
+        return;
+      }
+      if (url.includes('/actions/workflows/')) {
+        res.end(JSON.stringify({ workflow_runs: [] }));
+        return;
+      }
+      if (url.endsWith('/git/ref/heads/main') && req.method === 'GET') {
+        res.end(JSON.stringify({ object: { sha: 'parent123' } }));
+        return;
+      }
+      if (url.endsWith('/git/commits/parent123')) {
+        res.end(JSON.stringify({ tree: { sha: 'basetree123' } }));
+        return;
+      }
+      if (url.endsWith('/git/blobs')) {
+        const parsed = JSON.parse(bodyStr) as { content: string };
+        committedBlobs.push(Buffer.from(parsed.content, 'base64').toString('utf8'));
+        res.end(JSON.stringify({ sha: `blob-${committedBlobs.length}` }));
+        return;
+      }
+      if (url.endsWith('/git/trees')) {
+        res.end(JSON.stringify({ sha: 'newtree123' }));
+        return;
+      }
+      if (url.endsWith('/git/commits') && req.method === 'POST') {
+        res.end(JSON.stringify({ sha: 'newcommit999', html_url: 'https://github.com/winxcy/sredizemye-launcher/commit/newcommit999' }));
+        return;
+      }
+      if (url.endsWith('/git/refs/heads/main') && req.method === 'PATCH') {
+        res.end(JSON.stringify({ ref: 'refs/heads/main' }));
+        return;
+      }
+      if (url.endsWith('/releases/tags/pack-assets')) {
+        const port = (srv.address() as net.AddressInfo).port;
+        res.end(JSON.stringify({ id: 1, upload_url: `http://127.0.0.1:${port}/upload{?name}`, assets: [] }));
+        return;
+      }
+      if (url.startsWith('/upload')) {
+        const nameParam = new URL(`http://127.0.0.1${url}`).searchParams.get('name') || 'custom.jar';
+        res.end(JSON.stringify({ browser_download_url: `https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/${nameParam}` }));
+        return;
+      }
+      if (url.includes('/project/client-only-mod') && !url.includes('/version')) {
+        res.end(JSON.stringify({ id: 'client-only-mod', title: 'Iris', server_side: 'unsupported' }));
+        return;
+      }
+      if (url.includes('/project/needs-dep/version')) {
+        res.end(JSON.stringify([
+          {
+            id: 'ver-addon',
+            dependencies: [{ project_id: 'missing-lib', dependency_type: 'required' }],
+            files: [{ url: 'https://cdn.modrinth.com/x.jar', filename: 'x.jar', primary: true, size: 100 }],
+          },
+        ]));
+        return;
+      }
+      if (url.includes('/project/needs-pinned-dep/version')) {
+        res.end(JSON.stringify([
+          {
+            id: 'ver-pinned',
+            dependencies: [{ project_id: 'pinned-lib', version_id: 'pinned-ver-2', dependency_type: 'required' }],
+            files: [{ url: 'https://cdn.modrinth.com/p.jar', filename: 'p.jar', primary: true, size: 100 }],
+          },
+        ]));
+        return;
+      }
+      if (url.includes('/project/needs-pinned-dep')) {
+        res.end(JSON.stringify({ id: 'needs-pinned-dep', title: 'PinnedAddon', server_side: 'required', client_side: 'required' }));
+        return;
+      }
+      if (url.includes('/project/needs-dep')) {
+        res.end(JSON.stringify({ id: 'needs-dep', title: 'Addon', server_side: 'required', client_side: 'required' }));
+        return;
+      }
+      if (url.includes('/version_files') && req.method === 'POST') {
+        const body = JSON.parse(bodyStr) as { hashes?: string[] };
+        const map: Record<string, { id: string; project_id: string }> = {};
+        for (const h of body.hashes ?? []) {
+          if (h === '1'.repeat(40)) {
+            map[h] = { id: 'pinned-ver-1', project_id: 'pinned-lib' };
+          } else if (h === '2'.repeat(40)) {
+            map[h] = { id: 'pinned-ver-2', project_id: 'pinned-lib' };
+          } else if (h === '3'.repeat(40)) {
+            map[h] = { id: 'existing-ver', project_id: 'needs-dep' };
+          }
+        }
+        res.end(JSON.stringify(map));
+        return;
+      }
+      if (url.includes('/projects?ids=')) {
+        res.end(JSON.stringify([
+          { id: 'missing-lib', title: 'MissingLib', client_side: 'required' },
+          { id: 'pinned-lib', title: 'PinnedLib', client_side: 'required' },
+        ]));
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = (srv.address() as net.AddressInfo).port;
+      const dir = mkTempDir('srz-gh-pub-');
+      const logger = new LauncherLogger();
+      const secrets = new AdminSecretsStore(dir, mockCipher, logger);
+      secrets.update({ githubToken: 'ghp_MockTokenForTest12345' });
+      const pub = new AdminGitHubPublisher(secrets, logger, {
+        githubApiBase: `http://127.0.0.1:${port}`,
+        modrinthApiBase: `http://127.0.0.1:${port}`,
+      });
+
+      const remote = await pub.loadRemotePackState('aeronautics-s1');
+      expect(remote.ok).toBe(true);
+      expect(remote.baseRevisionSha).toBe('parent123');
+      expect(remote.config?.displayName).toBe('Средиземье');
+
+      const tmpJar = path.join(dir, 'custom.jar');
+      const rawBytes = Buffer.from('jar-bytes');
+      const sha12 = crypto.createHash('sha256').update(rawBytes).digest('hex').slice(0, 12);
+      fs.writeFileSync(tmpJar, rawBytes);
+      const assetUrl = await pub.uploadCustomAssetToRelease(tmpJar, 'custom.jar');
+      expect(assetUrl).toContain(`${sha12}-custom.jar`);
+
+      // Stale expectedBaseSha must be rejected cleanly
+      const staleRes = await pub.publishChanges({
+        expectedBaseSha: 'old-stale-sha',
+        profileId: 'aeronautics-s1',
+        displayName: 'Stale',
+      });
+      expect(staleRes.ok).toBe(false);
+
+      // Client-only, duplicate project, missing-dep, and version-pinned dep checks per target
+      await expect(
+        pub.downloadModrinthModJar({
+          projectId: 'client-only-mod',
+          mcVersion: '1.21.1',
+          loaderType: 'neoforge',
+          serverMods: [],
+          clientEntries: [],
+        }),
+      ).rejects.toThrow(/только на клиенте/i);
+
+      await expect(
+        pub.downloadModrinthModJar({
+          projectId: 'needs-dep',
+          mcVersion: '1.21.1',
+          loaderType: 'neoforge',
+          serverMods: [],
+          clientEntries: [],
+        }),
+      ).rejects.toThrow(/MissingLib/i);
+
+      // Duplicate already installed on server must be rejected
+      await expect(
+        pub.downloadModrinthModJar({
+          projectId: 'needs-dep',
+          mcVersion: '1.21.1',
+          loaderType: 'neoforge',
+          serverMods: [
+            { filename: 'addon-old.jar', size: 10, modifiedMs: 1, sha1: '3'.repeat(40), sha256: 'a'.repeat(64) },
+          ],
+          clientEntries: [],
+        }),
+      ).rejects.toThrow(/уже установлен/i);
+
+      // Version-pinned dependency satisfied on server (v2) but WRONG version (v1) on client MUST fail!
+      await expect(
+        pub.downloadModrinthModJar({
+          projectId: 'needs-pinned-dep',
+          mcVersion: '1.21.1',
+          loaderType: 'neoforge',
+          serverMods: [
+            { filename: 'pinnedlib-v2.jar', size: 10, modifiedMs: 1, sha1: '2'.repeat(40), sha256: 'b'.repeat(64) },
+          ],
+          clientEntries: [
+            { path: 'mods/pinnedlib-v1.jar', policy: 'managed', size: 10, sha1: '1'.repeat(40), sha256: 'c'.repeat(64), urls: ['https://cdn.modrinth.com/1.jar'] },
+          ],
+        }),
+      ).rejects.toThrow(/PinnedLib.*клиент/i);
+
+      const pubRes = await pub.publishChanges({
+        expectedBaseSha: 'parent123',
+        profileId: 'aeronautics-s1',
+        displayName: 'Новое Средиземье',
+        version: '1.0.8',
+        updatedMods: [
+          { path: 'mods/custom.jar', policy: 'managed', size: 9, sha256: 'a'.repeat(64), urls: [assetUrl] },
+        ],
+      });
+      expect(pubRes.ok).toBe(true);
+      expect(pubRes.commitSha).toBe('newcommit999');
+      expect(committedBlobs[0]).toContain('Новое Средиземье');
+      expect(committedBlobs[1]).toContain('mods/custom.jar');
+    } finally {
+      srv.close();
+    }
+  });
+
+  it('rejects insecure HTTP Pterodactyl URL atomically without mutating existing credentials or host', async () => {
+    const dir = mkTempDir('srz-ptero-');
+    const secrets = new AdminSecretsStore(dir, mockCipher);
+    secrets.update({ pterodactylApiKey: 'ptlc_MockPanelKey12345' });
+    const client = new PterodactylClient(secrets);
+    expect(secrets.getStatus().pterodactylUrl).toBe('https://panel.incloudgame.ru');
+    expect(() =>
+      secrets.update({ pterodactylUrl: 'http://bad-insecure.local', pterodactylApiKey: 'ptlc_NewShouldNotSave' }),
+    ).toThrow(/https/i);
+    // Rejected patch leaves BOTH stored URL and previous key completely intact
+    expect(secrets.getStatus().pterodactylUrl).toBe('https://panel.incloudgame.ru');
+    expect(secrets.getResolved().pterodactylApiKey).toBe('ptlc_MockPanelKey12345');
+    expect(client).toBeDefined();
   });
 });

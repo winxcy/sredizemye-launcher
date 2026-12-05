@@ -13,6 +13,7 @@ export interface ServerEndpoint {
   host: string;
   port: number;
   bluemapUrl?: string;
+  adminBridgePublicKey?: string;
 }
 
 export interface PackFileEntry {
@@ -396,6 +397,224 @@ export interface ContentMutationResult {
   installedFilename?: string;
 }
 
+export interface AdminSecretsStatus {
+  hasGithubToken: boolean;
+  githubRepo: string;
+  hasPterodactylKey: boolean;
+  pterodactylUrl: string;
+  pterodactylServerId: string;
+  cipherAvailable: boolean;
+  persisted: boolean;
+  persistenceWarning?: string | null;
+}
+
+export interface AdminSecretsPatch {
+  githubToken?: string | null;
+  githubRepo?: string;
+  pterodactylApiKey?: string | null;
+  pterodactylUrl?: string;
+  pterodactylServerId?: string;
+}
+
+export interface AdminServerMetrics {
+  tps: number;
+  mspt: number;
+  ramUsedMb: number;
+  ramMaxMb: number;
+  uptimeSeconds: number;
+  onlineCount: number;
+  maxPlayers: number;
+  whitelistEnabled: boolean;
+  motd: string;
+  mcVersion: string;
+}
+
+export interface AdminOnlinePlayer {
+  uuid: string;
+  name: string;
+  pingMs: number;
+  dimension: string;
+  x: number;
+  y: number;
+  z: number;
+  health: number;
+  gameMode: string;
+  op: boolean;
+}
+
+export interface AdminPlayerRecord {
+  uuid: string;
+  name: string;
+  online: boolean;
+  banned: boolean;
+  banReason: string | null;
+  whitelisted: boolean;
+  op: boolean;
+  firstSeenMs: number;
+  lastSeenMs: number;
+  joinCount: number;
+  totalPlaySeconds: number;
+  pingMs: number | null;
+  dimension: string | null;
+}
+
+export interface AdminServerSnapshot {
+  capturedAt: string;
+  metrics: AdminServerMetrics;
+  onlinePlayers: AdminOnlinePlayer[];
+  players: AdminPlayerRecord[];
+  recentLogs: string[];
+}
+
+export interface AdminSecretsSaveResult {
+  ok: boolean;
+  status: AdminSecretsStatus;
+  error?: string;
+}
+
+export interface AdminBridgeState {
+  status: 'disconnected' | 'connecting' | 'connected' | 'error';
+  error?: string | null;
+  targetProfileId?: string | null;
+  snapshot: AdminServerSnapshot | null;
+}
+
+export interface AdminServerModEntry {
+  filename: string;
+  size: number;
+  modifiedMs: number;
+  sha1: string;
+  sha256: string;
+}
+
+export interface AdminModSyncItem {
+  filename: string;
+  path: string;
+  size: number;
+  sha1: string;
+  sha256: string;
+  urls: string[];
+  source: 'modrinth' | 'custom' | 'client-only' | 'server-only';
+  title?: string;
+  projectId?: string;
+  clientSide?: string;
+}
+
+export interface AdminModSyncPlan {
+  profileId?: string;
+  toAdd: AdminModSyncItem[];
+  toRemove: AdminModSyncItem[];
+  serverOnlySkipped: AdminModSyncItem[];
+  clientOnlyKept: AdminModSyncItem[];
+  nonModrinthCustom: AdminModSyncItem[];
+  unchangedCount: number;
+  resultingFiles: PackFileEntry[];
+}
+
+export interface AdminModrinthModHit {
+  projectId: string;
+  slug: string;
+  title: string;
+  description: string;
+  author: string;
+  iconUrl?: string;
+  downloads: number;
+  clientSide?: string;
+  serverSide?: string;
+}
+
+export interface AdminPackEditableConfig {
+  profileId: string;
+  version: string;
+  minLauncher: string;
+  displayName: string;
+  subtitle: string;
+  announcement: string;
+  changelog: string[];
+  backgroundUrl: string;
+  backgroundVideoUrl: string;
+  wordmarkUrl: string;
+  serverName: string;
+  serverHost: string;
+  serverPort: number;
+  bluemapUrl: string;
+  recommendedRamMb: number;
+  minecraft: string;
+  loaderType: LoaderType;
+  loaderVersion: string;
+  modsCount: number;
+}
+
+export interface AdminWorkflowRunInfo {
+  id: number;
+  name: string;
+  workflowFile: string;
+  status: string;
+  conclusion: string | null;
+  htmlUrl: string;
+  createdAt: string;
+  headBranch: string;
+  headSha: string;
+}
+
+export interface AdminRemotePackState {
+  ok: boolean;
+  error?: string;
+  baseRevisionSha?: string;
+  config?: AdminPackEditableConfig;
+  currentMods?: PackFileEntry[];
+  workflows?: AdminWorkflowRunInfo[];
+}
+
+export interface AdminPublishRequest {
+  expectedBaseSha?: string;
+  profileId?: string;
+  version?: string;
+  minLauncher?: string;
+  displayName?: string;
+  subtitle?: string;
+  announcement?: string;
+  changelog?: string[];
+  backgroundUrl?: string;
+  backgroundVideoUrl?: string;
+  wordmarkUrl?: string;
+  serverName?: string;
+  serverHost?: string;
+  serverPort?: number;
+  bluemapUrl?: string;
+  recommendedRamMb?: number;
+  backgroundFileHandle?: string | null;
+  backgroundVideoFileHandle?: string | null;
+  wordmarkFileHandle?: string | null;
+  updatedMods?: PackFileEntry[];
+  commitMessage?: string;
+}
+
+export interface AdminPublishResult {
+  ok: boolean;
+  error?: string;
+  commitSha?: string;
+  commitUrl?: string;
+  actionsUrl?: string;
+  publishedConfig?: AdminPackEditableConfig;
+}
+
+export interface AdminPterodactylResources {
+  state: string;
+  cpuPercent: number;
+  memoryBytes: number;
+  diskBytes: number;
+  uptimeMs: number;
+}
+
+export interface AdminPterodactylBackup {
+  uuid: string;
+  name: string;
+  bytes: number;
+  isSuccessful: boolean;
+  createdAt: string;
+}
+
 export interface SredizemyeApi {
   getBootstrapState: () => Promise<AppBootstrapState>;
   loginEly: (req: LoginRequest) => Promise<LoginResult>;
@@ -449,6 +668,36 @@ export interface SredizemyeApi {
   voiceSendPcm: (pcm: Uint8Array) => void;
   voiceFlush: () => void;
   voiceRequestMicAccess: () => Promise<boolean>;
+  adminGetSecretsStatus: () => Promise<AdminSecretsStatus>;
+  adminSaveSecrets: (patch: AdminSecretsPatch) => Promise<AdminSecretsSaveResult>;
+  adminTestGithub: () => Promise<{ ok: boolean; error?: string; repo?: string; canPush?: boolean }>;
+  adminTestPterodactyl: () => Promise<{ ok: boolean; error?: string; resources?: AdminPterodactylResources }>;
+  adminConnectBridge: (expectedProfileId?: string) => Promise<{ ok: boolean; error?: string }>;
+  adminDisconnectBridge: () => Promise<void>;
+  adminRefreshSnapshot: (expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; snapshot?: AdminServerSnapshot }>;
+  adminBanPlayer: (req: { name?: string; uuid?: string; reason?: string; expectedProfileId?: string }) => Promise<{ ok: boolean; error?: string; output?: string[] }>;
+  adminUnbanPlayer: (req: { name?: string; uuid?: string; expectedProfileId?: string }) => Promise<{ ok: boolean; error?: string; output?: string[] }>;
+  adminKickPlayer: (req: { name: string; reason?: string; expectedProfileId?: string }) => Promise<{ ok: boolean; error?: string; output?: string[] }>;
+  adminSetWhitelist: (req: { enabled?: boolean; addName?: string; removeName?: string; expectedProfileId?: string }) => Promise<{ ok: boolean; error?: string; output?: string[] }>;
+  adminSetOp: (req: { name: string; op: boolean; expectedProfileId?: string }) => Promise<{ ok: boolean; error?: string; output?: string[] }>;
+  adminBroadcast: (message: string, expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; output?: string[] }>;
+  adminRunCommand: (command: string, expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; output?: string[] }>;
+  adminLogsTail: (lines?: number, expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; lines?: string[] }>;
+  adminStopServer: (expectedProfileId?: string) => Promise<{ ok: boolean; error?: string }>;
+  adminListServerMods: (expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; mods?: AdminServerModEntry[] }>;
+  adminDeleteServerMod: (filename: string, expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; mods?: AdminServerModEntry[] }>;
+  adminUploadServerMod: (expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; warning?: string; canceled?: boolean; filename?: string; sha1?: string; sha256?: string; size?: number; mods?: AdminServerModEntry[]; downloadUrl?: string }>;
+  adminLoadRemotePack: (profileId?: string) => Promise<AdminRemotePackState>;
+  adminPlanModSync: (serverMods: AdminServerModEntry[], profileId?: string) => Promise<{ ok: boolean; error?: string; plan?: AdminModSyncPlan }>;
+  adminSearchModrinthMods: (query: string, profileId?: string) => Promise<{ ok: boolean; error?: string; hits?: AdminModrinthModHit[] }>;
+  adminInstallModrinthModEverywhere: (projectId: string, profileId?: string) => Promise<{ ok: boolean; error?: string; filename?: string; clientSide?: string; entry?: PackFileEntry; mods?: AdminServerModEntry[] }>;
+  adminPublishChanges: (req: AdminPublishRequest) => Promise<AdminPublishResult>;
+  adminGetWorkflows: () => Promise<{ ok: boolean; error?: string; runs?: AdminWorkflowRunInfo[] }>;
+  adminPickMediaFile: (kind: 'image' | 'video' | 'wordmark') => Promise<{ ok?: boolean; canceled?: boolean; handle?: string; name?: string; size?: number; error?: string }>;
+  adminPteroResources: () => Promise<{ ok: boolean; error?: string; resources?: AdminPterodactylResources }>;
+  adminPteroPower: (signal: 'start' | 'restart' | 'stop' | 'kill') => Promise<{ ok: boolean; error?: string }>;
+  adminPteroListBackups: () => Promise<{ ok: boolean; error?: string; backups?: AdminPterodactylBackup[] }>;
+  adminPteroCreateBackup: (name?: string) => Promise<{ ok: boolean; error?: string; backup?: AdminPterodactylBackup }>;
   getRecentLogs: () => Promise<LogEntry[]>;
   windowMinimize: () => Promise<void>;
   windowToggleMaximize: () => Promise<boolean>;
@@ -460,4 +709,5 @@ export interface SredizemyeApi {
   onVoiceState: (cb: (state: VoiceBridgeState) => void) => () => void;
   onVoiceAudio: (cb: (senderUuid: string, pcm: Uint8Array) => void) => () => void;
   onContentProgress: (cb: (p: ContentDownloadProgress) => void) => () => void;
+  onAdminState: (cb: (state: AdminBridgeState) => void) => () => void;
 }
