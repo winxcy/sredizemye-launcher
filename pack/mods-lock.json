@@ -1,17 +1,7 @@
 {
-  "generatedAt": "2026-12-05T18:27:34.922Z",
+  "generatedAt": "2026-12-05T18:40:37.349Z",
   "profiles": {
     "aeronautics-s1": [
-      {
-        "path": "mods/DistantHorizons-3.4.0-1.21.1-fabric-neoforge.jar",
-        "policy": "managed",
-        "size": 31246038,
-        "sha256": "f7fb18da888cd0cdb7130f7e654a6544ef35f788ccf2279f2cbc280d82596730",
-        "sha1": "2975f421a148cc2bee70db15ca97ed2bbde07126",
-        "urls": [
-          "https://cdn.modrinth.com/data/uCdwusMi/versions/NDESCE0g/DistantHorizons-3.4.0-1.21.1-fabric-neoforge.jar"
-        ]
-      },
       {
         "path": "mods/FarmersDelight-1.21.1-1.3.4.jar",
         "policy": "managed",
