@@ -58,6 +58,13 @@ import {
   readServerEntriesFromBuffer,
   serializeServersDat,
 } from '../src/main/sync/servers-dat';
+import {
+  computeCapeUvRect,
+  computeSkinUvMap,
+  hasTransparentPixels,
+  sampleAverageHex,
+  shadeHexColor,
+} from '../src/renderer/utils/minecraft-skin-sprites';
 
 function mkTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1262,5 +1269,66 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     const boot = orch.getBootstrapState();
     expect(boot.isGameRunning).toBe(false);
     expect(boot.isGameWindowReady).toBe(false);
+  });
+
+  it('computes accurate Minecraft skin UV maps for 64x64 classic/slim, 64x32 legacy, and HD skins', () => {
+    const classic = computeSkinUvMap(64, 64, 'classic');
+    expect(classic.isLegacy).toBe(false);
+    expect(classic.armWidth).toBe(4);
+    expect(classic.head.back).toEqual({ x: 24, y: 8, w: 8, h: 8 });
+    expect(classic.head.backOverlay).toEqual({ x: 56, y: 8, w: 8, h: 8 });
+    expect(classic.torso.back).toEqual({ x: 32, y: 20, w: 8, h: 12 });
+    expect(classic.torso.backOverlay).toEqual({ x: 32, y: 36, w: 8, h: 12 });
+    expect(classic.rightArm.back).toEqual({ x: 52, y: 20, w: 4, h: 12 });
+    expect(classic.leftArm.back).toEqual({ x: 44, y: 52, w: 4, h: 12 });
+    expect(classic.leftArm.backOverlay).toEqual({ x: 60, y: 52, w: 4, h: 12 });
+    expect(classic.rightLeg.back).toEqual({ x: 12, y: 20, w: 4, h: 12 });
+    expect(classic.leftLeg.back).toEqual({ x: 28, y: 52, w: 4, h: 12 });
+
+    const slim = computeSkinUvMap(64, 64, 'slim');
+    expect(slim.armWidth).toBe(3);
+    expect(slim.rightArm.back).toEqual({ x: 51, y: 20, w: 3, h: 12 });
+    expect(slim.leftArm.back).toEqual({ x: 43, y: 52, w: 3, h: 12 });
+    expect(slim.leftArm.backOverlay).toEqual({ x: 59, y: 52, w: 3, h: 12 });
+
+    const legacy = computeSkinUvMap(64, 32, 'classic');
+    expect(legacy.isLegacy).toBe(true);
+    expect(legacy.head.backOverlay).toEqual({ x: 56, y: 8, w: 8, h: 8 });
+    expect(legacy.torso.backOverlay).toBeUndefined();
+    expect(legacy.leftArm.flipBackX).toBe(true);
+    expect(legacy.leftArm.back).toEqual(legacy.rightArm.back);
+    expect(legacy.leftLeg.flipBackX).toBe(true);
+    expect(legacy.leftLeg.back).toEqual(legacy.rightLeg.back);
+
+    const hd = computeSkinUvMap(128, 128, 'slim');
+    expect(hd.isLegacy).toBe(false);
+    expect(hd.head.back).toEqual({ x: 48, y: 16, w: 16, h: 16 });
+    expect(hd.rightArm.back).toEqual({ x: 102, y: 40, w: 6, h: 24 });
+    expect(hd.leftArm.backOverlay).toEqual({ x: 118, y: 104, w: 6, h: 24 });
+
+    const opaque = computeSkinUvMap(64, 64, 'classic', { ignoreOverlays: true });
+    expect(opaque.head.backOverlay).toBeUndefined();
+    expect(opaque.torso.backOverlay).toBeUndefined();
+    expect(opaque.leftArm.backOverlay).toBeUndefined();
+    expect(hasTransparentPixels(new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255]))).toBe(false);
+    expect(hasTransparentPixels(new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 0]))).toBe(true);
+  });
+
+  it('computes cape UV bounds and samples/shades pixel colors cleanly', () => {
+    expect(computeCapeUvRect(64, 32)).toEqual({ x: 1, y: 1, w: 10, h: 16 });
+    expect(computeCapeUvRect(128, 64)).toEqual({ x: 2, y: 2, w: 20, h: 32 });
+    expect(computeCapeUvRect(46, 22)).toEqual({ x: 1, y: 1, w: 10, h: 16 });
+    expect(computeCapeUvRect(92, 44)).toEqual({ x: 2, y: 2, w: 20, h: 32 });
+    expect(computeCapeUvRect(22, 17)).toEqual({ x: 1, y: 1, w: 10, h: 16 });
+
+    const buf = new Uint8ClampedArray([
+      255, 0, 0, 255,
+      0, 0, 255, 255,
+      0, 255, 0, 0, // fully transparent pixel must be ignored
+    ]);
+    expect(sampleAverageHex(buf, '#112233')).toBe('#800080');
+    expect(sampleAverageHex(new Uint8ClampedArray([10, 20, 30, 0]), '#112233')).toBe('#112233');
+    expect(shadeHexColor('#808080', 0.5)).toBe('#404040');
+    expect(shadeHexColor('#ffffff', 1.2)).toBe('#ffffff');
   });
 });

@@ -491,17 +491,12 @@ export const App: React.FC = () => {
                 {showSkinGameHint && (
                   <div
                     role="status"
-                    className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 z-20 w-[170px] bg-[#141d18]/95 border border-[#64bd86]/70 px-2.5 py-1.5 text-center shadow-[0_8px_22px_rgba(0,0,0,0.65)]"
+                    className="pointer-events-none absolute -top-1 left-1/2 -translate-x-1/2 z-20 whitespace-nowrap bg-[#141d18]/92 border border-[#64bd86]/55 px-2.5 py-1 text-[11px] font-semibold text-white shadow-[0_6px_16px_rgba(0,0,0,0.55)]"
                   >
-                    <div className="text-[11px] font-bold text-white leading-tight">
-                      Нажми два раза на скин!
-                    </div>
-                    <div className="text-[10px] text-[#8ad7a7] leading-tight mt-0.5">
-                      Мини-игра пока идёт загрузка
-                    </div>
+                    Нажми два раза на скин
                     <span
                       aria-hidden="true"
-                      className="absolute left-1/2 -bottom-[5px] -translate-x-1/2 w-2 h-2 rotate-45 bg-[#141d18] border-r border-b border-[#64bd86]/70"
+                      className="absolute left-1/2 -bottom-[5px] -translate-x-1/2 w-2 h-2 rotate-45 bg-[#141d18] border-r border-b border-[#64bd86]/55"
                     />
                   </div>
                 )}
@@ -1246,6 +1241,9 @@ export const App: React.FC = () => {
         onClose={() => setMiniGameOpen(false)}
         progress={progress}
         isPreparingGame={isPreparingGame}
+        skinDataUrl={state.account?.skinDataUrl}
+        capeDataUrl={state.account?.capeDataUrl}
+        skinModel={state.account?.skinModel ?? 'classic'}
       />
     </div>
   );

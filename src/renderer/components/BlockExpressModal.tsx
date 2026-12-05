@@ -1,13 +1,20 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, X } from 'lucide-react';
 import type { LaunchProgress } from '../../shared/types';
-import wordmarkImg from '../../../pack/branding/wordmark-moss.png';
+import {
+  buildRunnerSkinSprites,
+  type RunnerPartSprite,
+  type RunnerSkinSprites,
+} from '../utils/minecraft-skin-sprites';
 
 interface Props {
   open: boolean;
   onClose: () => void;
   progress: LaunchProgress;
   isPreparingGame: boolean;
+  skinDataUrl?: string;
+  capeDataUrl?: string;
+  skinModel?: 'classic' | 'slim';
 }
 
 type GameMode = 'intro' | 'running' | 'paused' | 'over';
@@ -23,7 +30,7 @@ interface RouteTheme {
 interface TrackItem {
   z: number;
   l: number;
-  type: 'coin' | 'train' | 'flat' | 'barrier';
+  type: 'diamond' | 'train' | 'flat' | 'barrier';
   high?: boolean;
   taken?: boolean;
 }
@@ -43,20 +50,74 @@ const FLATCAR = { height: 0.59, length: 2.9 };
 const HURDLE = { height: 0.54, length: 0.42 };
 const RECORD_KEY = 'sredizemye.block-express.best.v1';
 
+const DIAMOND_PIXELS = [
+  '................',
+  '.....oooooo.....',
+  '...ooedccbaoo...',
+  '..oefedccbbbao..',
+  '.oefeccbbbbbbao.',
+  '.oedccbbbbbbbao.',
+  '.odccbbbbcbbbao.',
+  '.occbbbbccbbbao.',
+  '..ocbbbbbbbbao..',
+  '..oobbbbbbbaoo..',
+  '...oobbbbbaoo...',
+  '....oobbaaoo....',
+  '.....ooaaoo.....',
+  '......oooo......',
+  '................',
+  '................',
+];
+
+const DIAMOND_PALETTE: Record<string, string> = {
+  o: '#134e5e',
+  a: '#18889e',
+  b: '#29c7d9',
+  c: '#52e8f2',
+  d: '#9cf7fc',
+  e: '#d5fdff',
+  f: '#ffffff',
+};
+
+const TROPHY_PIXELS = [
+  '................',
+  '....aaaaaaa.....',
+  '..aaabbbbbaaa...',
+  '..ababcbbabab...',
+  '..ababcbbabab...',
+  '..ababcbbabab...',
+  '...aaabbbbaa....',
+  '.....abbbba.....',
+  '......abb.......',
+  '.......ab.......',
+  '.......ab.......',
+  '.....aabba......',
+  '....aaaaaaa.....',
+  '................',
+  '................',
+  '................',
+];
+
+const TROPHY_PALETTE: Record<string, string> = {
+  a: '#a8b8a9',
+  b: '#d3dfc9',
+  c: '#f2f0d9',
+};
+
 const DEMO_ITEMS: TrackItem[] = [
   { z: 12, l: 1, type: 'train' },
   { z: 29, l: -1, type: 'train' },
   { z: 45, l: 0, type: 'flat' },
-  ...[7.7, 9.4, 11.1, 12.8, 14.5].map((z) => ({ z, l: 0, type: 'coin' as const })),
+  ...[7.7, 9.4, 11.1, 12.8, 14.5].map((z) => ({ z, l: 0, type: 'diamond' as const })),
 ];
 
-function paintPixelIcon(
-  canvas: HTMLCanvasElement | null,
-  rows: string[],
-  colors: Record<string, string>,
-): void {
-  const pen = canvas?.getContext('2d');
-  if (!pen) return;
+function createPixelIconCanvas(rows: string[], colors: Record<string, string>): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 16;
+  c.height = 16;
+  const pen = c.getContext('2d');
+  if (!pen) return null;
   pen.clearRect(0, 0, 16, 16);
   rows.forEach((row, y) => {
     for (let x = 0; x < row.length; x++) {
@@ -67,6 +128,7 @@ function paintPixelIcon(
       }
     }
   });
+  return c;
 }
 
 function readBestRecord(): number {
@@ -82,36 +144,52 @@ export const BlockExpressModal: React.FC<Props> = ({
   onClose,
   progress,
   isPreparingGame,
+  skinDataUrl,
+  capeDataUrl,
+  skinModel = 'classic',
 }) => {
   const [mode, setMode] = useState<GameMode>('intro');
-  const [coinsCount, setCoinsCount] = useState(0);
+  const [diamondsCount, setDiamondsCount] = useState(0);
   const [bestMeters, setBestMeters] = useState<number>(() => readBestRecord());
   const [distanceMeters, setDistanceMeters] = useState(0);
-  const [sectionTitle, setSectionTitle] = useState('1 · Сосновый бор');
+  const [sectionTitle, setSectionTitle] = useState(ROUTES[0].name);
   const [sectionProgress, setSectionProgress] = useState(0);
-  const [lastFinishStats, setLastFinishStats] = useState<{ route: string; meters: number; coins: number } | null>(
-    null,
-  );
+  const [lastFinishStats, setLastFinishStats] = useState<{
+    route: string;
+    meters: number;
+    diamonds: number;
+    isNewBest: boolean;
+  } | null>(null);
 
   const worldCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const brandIconRef = useRef<HTMLCanvasElement | null>(null);
-  const goldIconRef = useRef<HTMLCanvasElement | null>(null);
-  const trophyIconRef = useRef<HTMLCanvasElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const actionBtnRef = useRef<HTMLButtonElement | null>(null);
+  const skinSpritesRef = useRef<RunnerSkinSprites | null>(null);
 
   const startFnRef = useRef<(() => void) | null>(null);
   const pauseFnRef = useRef<(() => void) | null>(null);
   const resumeFnRef = useRef<(() => void) | null>(null);
+  const redrawFnRef = useRef<(() => void) | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  const { diamondSpriteCanvas, diamondDataUrl, trophyDataUrl } = useMemo(() => {
+    const dCanvas = createPixelIconCanvas(DIAMOND_PIXELS, DIAMOND_PALETTE);
+    const tCanvas = createPixelIconCanvas(TROPHY_PIXELS, TROPHY_PALETTE);
+    return {
+      diamondSpriteCanvas: dCanvas,
+      diamondDataUrl: dCanvas ? dCanvas.toDataURL('image/png') : '',
+      trophyDataUrl: tCanvas ? tCanvas.toDataURL('image/png') : '',
+    };
+  }, []);
 
   // Reset UI mode cleanly whenever modal opens
   useEffect(() => {
     if (!open) return;
     setMode('intro');
-    setCoinsCount(0);
+    setDiamondsCount(0);
     setDistanceMeters(0);
-    setSectionTitle('1 · Сосновый бор');
+    setSectionTitle(ROUTES[0].name);
     setSectionProgress(0);
     setLastFinishStats(null);
     setBestMeters(readBestRecord());
@@ -119,69 +197,35 @@ export const BlockExpressModal: React.FC<Props> = ({
     return () => clearTimeout(t);
   }, [open]);
 
-  // Paint crisp 16x16 pixel icons whenever modal mounts
+  // Transfer player's Minecraft skin + cape into runner sprite sheets
   useEffect(() => {
-    if (!open) return;
-    paintPixelIcon(
-      brandIconRef.current,
-      [
-        '.......gg',
-        '.......gg',
-        '......gggg',
-        '.....gggggg',
-        '......gggg',
-        '.....gggggg',
-        '....gggggggg',
-        '.....gggggg',
-        '....gggggggg',
-        '...gggggggggg',
-        '....gggggggg',
-        '...gggggggggg',
-        '..gggggggggggg',
-        '......tttt',
-        '.......tt',
-      ],
-      { g: '#92d08c', t: '#c7b394' },
-    );
-    paintPixelIcon(
-      goldIconRef.current,
-      [
-        '',
-        '.....aaaa',
-        '...aabbbbaa',
-        '..abbbccbbda',
-        '..abcbccbbda',
-        '..abcbccbbda',
-        '..abcbccbbda',
-        '..abcbccbbda',
-        '..abcbccbbda',
-        '..abbbccbbda',
-        '...abbbbbda',
-        '....adddda',
-        '.....aaaa',
-      ],
-      { a: '#91602d', b: '#ffcb50', c: '#fff1a0', d: '#d79934' },
-    );
-    paintPixelIcon(
-      trophyIconRef.current,
-      [
-        '',
-        '....aaaaaaa',
-        '..aaabbbbbaaa',
-        '..ababcbbabab',
-        '..ababcbbabab',
-        '..ababcbbabab',
-        '...aaabbbbaa',
-        '.....abbbba',
-        '......abb',
-        '.......ab',
-        '.......ab',
-        '.....aabba',
-        '....aaaaaaa',
-      ],
-      { a: '#a8b8a9', b: '#d3dfc9', c: '#f2f0d9' },
-    );
-  }, [open]);
+    if (!open) {
+      skinSpritesRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    skinSpritesRef.current = null;
+    redrawFnRef.current?.();
+    buildRunnerSkinSprites({
+      skinDataUrl,
+      capeDataUrl,
+      model: skinModel,
+    })
+      .then((sprites) => {
+        if (cancelled) return;
+        skinSpritesRef.current = sprites;
+        redrawFnRef.current?.();
+      })
+      .catch(() => {
+        if (!cancelled) {
+          skinSpritesRef.current = null;
+          redrawFnRef.current?.();
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, skinDataUrl, capeDataUrl, skinModel]);
 
   // Run the 2D isometric runner canvas loop while modal is open
   useEffect(() => {
@@ -202,7 +246,7 @@ export const BlockExpressModal: React.FC<Props> = ({
 
     let currentMode: GameMode = 'intro';
     let meters = 0;
-    let coins = 0;
+    let diamonds = 0;
     let lane = 0;
     let x = 0;
     let jumpT = -1;
@@ -210,8 +254,8 @@ export const BlockExpressModal: React.FC<Props> = ({
     let nextRow = 0;
     let rowsBeforeHurdle = 0;
 
-    let w = 340;
-    let h = 510;
+    let w = 332;
+    let h = 498;
     let focal = w * 0.92;
     let horizon = h * 0.15;
     let center = w / 2;
@@ -269,6 +313,47 @@ export const BlockExpressModal: React.FC<Props> = ({
       if (high < CAMERA) slab(left, right, high, bz, back, top);
       const [sx, sy] = point(left, high, bz);
       rect(sx, sy, (bw * focal) / bz, (bh * focal) / bz, front);
+    };
+    const texturedBlock = (
+      bx: number,
+      by: number,
+      bz: number,
+      bw: number,
+      bh: number,
+      bd: number,
+      part: RunnerPartSprite,
+    ) => {
+      const left = bx - bw / 2;
+      const right = bx + bw / 2;
+      const back = bz + bd;
+      const high = by + bh;
+      if (right < 0) {
+        poly(
+          part.rightSide,
+          point(right, by, bz),
+          point(right, high, bz),
+          point(right, high, back),
+          point(right, by, back),
+        );
+      } else if (left > 0) {
+        poly(
+          part.leftSide,
+          point(left, by, bz),
+          point(left, high, bz),
+          point(left, high, back),
+          point(left, by, back),
+        );
+      }
+      if (high < CAMERA) slab(left, right, high, bz, back, part.top);
+      const [sx, sy] = point(left, high, bz);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        part.backCanvas,
+        Math.round(sx),
+        Math.round(sy),
+        Math.max(1, Math.round((bw * focal) / bz)),
+        Math.max(1, Math.round((bh * focal) / bz)),
+      );
     };
     const noise = (n: number) => {
       const v = Math.sin(n * 17.73 + 9.31) * 43758.54;
@@ -451,18 +536,20 @@ export const BlockExpressModal: React.FC<Props> = ({
       }
     };
 
-    const drawCoin = (l: number, z: number, high?: boolean) => {
-      const goldCanvas = goldIconRef.current;
-      if (!goldCanvas) return;
-      const [cx, cy] = point(l * TRACK, high ? 1.8 : 0.79, z);
-      const scale = (focal / z) * 0.028;
-      const width = Math.max(3, Math.round(16 * scale * (0.7 + 0.3 * Math.cos(meters * 0.7 + z * 0.22))));
+    const drawDiamond = (l: number, z: number, high?: boolean) => {
+      if (!diamondSpriteCanvas) return;
+      const bob = Math.sin(sceneryOffset * 1.15 + z * 0.45) * 0.07;
+      const [cx, cy] = point(l * TRACK, (high ? 1.82 : 0.8) + bob, z);
+      const scale = (focal / z) * 0.031;
+      const drawH = Math.max(4, Math.round(16 * scale));
+      const drawW = Math.max(3, Math.round(16 * scale * (0.72 + 0.28 * Math.cos(sceneryOffset * 0.75 + z * 0.24))));
+      ctx.imageSmoothingEnabled = false;
       ctx.drawImage(
-        goldCanvas,
-        Math.round(cx - width / 2),
-        Math.round(cy - 8 * scale),
-        width,
-        Math.max(3, Math.round(16 * scale)),
+        diamondSpriteCanvas,
+        Math.round(cx - drawW / 2),
+        Math.round(cy - drawH / 2),
+        drawW,
+        drawH,
       );
     };
 
@@ -471,6 +558,7 @@ export const BlockExpressModal: React.FC<Props> = ({
       const [cx, cy] = point(pickupLane * TRACK, pickupHeight, PLAYER_Z);
       const radius = (0.028 + t * 0.067) * w;
       const size = Math.max(1, (1 - t) * w * 0.013);
+      const colors = ['#2ce6f5', '#9cf7fc', '#ffffff'];
       for (let i = 0; i < 6; i++) {
         const angle = (i * Math.PI) / 3;
         rect(
@@ -478,7 +566,46 @@ export const BlockExpressModal: React.FC<Props> = ({
           cy + Math.sin(angle) * radius - t * w * 0.045,
           size,
           size,
-          i % 2 ? '#ffe583' : '#fff6c2',
+          colors[i % colors.length],
+        );
+      }
+    };
+
+    const drawCape = (
+      capeCanvas: HTMLCanvasElement,
+      px: number,
+      py: number,
+      pz: number,
+      stride: number,
+    ) => {
+      const strips = 4;
+      const totalH = 0.66;
+      const baseW = 0.46;
+      const flare = 0.07 + Math.abs(stride) * 0.42 + (jumpT >= 0 ? 0.14 : 0);
+      const sway = Math.sin(meters * 2.4) * 0.035;
+      const srcStripH = capeCanvas.height / strips;
+      ctx.imageSmoothingEnabled = false;
+      for (let i = 0; i < strips; i++) {
+        const t0 = i / strips;
+        const t1 = (i + 1) / strips;
+        const yTop = py + 0.99 - t0 * totalH;
+        const yBot = py + 0.99 - t1 * totalH;
+        const zTop = pz - 0.015 - t0 * t0 * flare;
+        const zBot = pz - 0.015 - t1 * t1 * flare;
+        const wTop = baseW * (1 + t0 * 0.08);
+        const wBot = baseW * (1 + t1 * 0.08);
+        const [sxTop, syTop] = point(px - wTop / 2 + sway * t0, yTop, zTop);
+        const [, syBot] = point(px - wBot / 2 + sway * t1, yBot, zBot);
+        ctx.drawImage(
+          capeCanvas,
+          0,
+          i * srcStripH,
+          capeCanvas.width,
+          Math.max(1, srcStripH),
+          Math.round(sxTop),
+          Math.round(syTop),
+          Math.max(1, Math.round((wTop * focal) / zTop)),
+          Math.max(1, Math.round(syBot) - Math.round(syTop)),
         );
       }
     };
@@ -487,45 +614,109 @@ export const BlockExpressModal: React.FC<Props> = ({
       const z = PLAYER_Z;
       const px = x * TRACK;
       const y = heightAt(jumpT);
-      const stride = jumpT < 0 ? Math.sin(meters * 1.7) * 0.18 : 0.16;
-      const part = (
-        dx: number,
-        dy: number,
-        dz: number,
-        bx: number,
-        by: number,
-        bz: number,
-        front: string,
-        side: string,
-        top: string,
-      ) => block(px + dx, y + dy, z + dz, bx, by, bz, front, side, top);
+      const stride = currentMode === 'intro' ? 0.08 : jumpT < 0 ? Math.sin(meters * 1.7) * 0.18 : 0.16;
+      const sprites = skinSpritesRef.current;
 
-      for (const s of [-1, 1]) {
-        const dz = s * stride;
-        const lift = Math.max(0, -dz) * 0.48;
-        part(s * 0.126, lift + 0.09, dz, 0.225, 0.39, 0.27, '#404f59', '#313f4a', '#5b6669');
-        part(s * 0.126, lift, dz - 0.025, 0.24, 0.13, 0.32, '#444137', '#34382f', '#736950');
+      if (!sprites) {
+        // Minimal Ranger fallback for the brief tick before skin canvas resolves
+        const part = (
+          dx: number,
+          dy: number,
+          dz: number,
+          bx: number,
+          by: number,
+          bz: number,
+          front: string,
+          side: string,
+          top: string,
+        ) => block(px + dx, y + dy, z + dz, bx, by, bz, front, side, top);
+
+        for (const s of [-1, 1]) {
+          const dz = s * stride;
+          const lift = Math.max(0, -dz) * 0.42;
+          part(s * 0.115, lift, dz, 0.215, 0.48, 0.24, '#252c25', '#1c211c', '#3a2719');
+        }
+        part(0, 0.46, 0, 0.46, 0.56, 0.24, '#19541d', '#134016', '#216b26');
+        for (const s of [-1, 1]) {
+          const dz = -s * stride;
+          part(s * 0.33, 0.46, dz, 0.205, 0.54, 0.22, '#144417', '#103612', '#1d5d21');
+        }
+        part(0, 1.0, 0, 0.45, 0.45, 0.42, '#3b281c', '#2d1e15', '#4a3324');
+        return;
       }
-      part(0, 0.46, 0, 0.52, 0.55, 0.3, '#3f948c', '#317970', '#69b0a1');
-      for (const s of [-1, 1]) {
-        const dz = -s * stride;
-        part(s * 0.34, 0.47, dz, 0.17, 0.29, 0.19, '#c98b60', '#ab714d', '#dfa979');
-        part(s * 0.34, 0.73, dz, 0.19, 0.23, 0.22, '#52a297', '#377e72', '#70b5a0');
+
+      const armW = sprites.armWidth === 3 ? 0.165 : 0.205;
+      const armOffset = 0.23 + armW / 2;
+
+      const legs: Array<{ side: -1 | 1; dz: number; lift: number; sprite: RunnerPartSprite }> = [
+        { side: -1, dz: -stride, lift: Math.max(0, stride) * 0.42, sprite: sprites.leftLeg },
+        { side: 1, dz: stride, lift: Math.max(0, -stride) * 0.42, sprite: sprites.rightLeg },
+      ];
+      legs.sort((a, b) => b.dz - a.dz);
+      for (const leg of legs) {
+        texturedBlock(
+          px + leg.side * 0.115,
+          y + leg.lift,
+          z + leg.dz,
+          0.215,
+          0.48,
+          0.24,
+          leg.sprite,
+        );
       }
-      part(0, 0.55, -0.12, 0.36, 0.41, 0.14, '#ae693c', '#925330', '#dd9852');
-      part(0, 0.79, -0.14, 0.39, 0.13, 0.12, '#e4a654', '#ad703e', '#f0b765');
-      part(0, 0.72, -0.15, 0.07, 0.1, 0.05, '#ffda89', '#c28e50', '#ffdf96');
-      part(0, 1.0, 0, 0.47, 0.47, 0.44, '#694735', '#513e33', '#906145');
-      part(-0.15, 1.05, -0.006, 0.12, 0.09, 0.015, '#825339', '#664633', '#956646');
-      part(0.13, 1.27, -0.006, 0.17, 0.11, 0.012, '#795039', '#61432f', '#875a40');
-      part(0, 1.0, -0.009, 0.24, 0.08, 0.015, '#bc805a', '#a87250', '#cd976a');
+
+      const arms: Array<{ side: -1 | 1; dz: number; sprite: RunnerPartSprite }> = [
+        { side: -1, dz: stride, sprite: sprites.leftArm },
+        { side: 1, dz: -stride, sprite: sprites.rightArm },
+      ];
+
+      // Forward-swinging arm(s) behind the torso
+      for (const arm of arms) {
+        if (arm.dz > 0) {
+          texturedBlock(
+            px + arm.side * armOffset,
+            y + 0.45,
+            z + arm.dz,
+            armW,
+            0.54,
+            0.22,
+            arm.sprite,
+          );
+        }
+      }
+
+      // Torso (player's actual skin back & jacket overlay)
+      texturedBlock(px, y + 0.46, z, 0.46, 0.56, 0.24, sprites.torso);
+
+      // Fluttering cape behind torso when equipped
+      if (sprites.capeCanvas) {
+        drawCape(sprites.capeCanvas, px, y, z, stride);
+      }
+
+      // Backward-swinging arm(s) closer to camera than torso
+      for (const arm of arms) {
+        if (arm.dz <= 0) {
+          texturedBlock(
+            px + arm.side * armOffset,
+            y + 0.45,
+            z + arm.dz,
+            armW,
+            0.54,
+            0.22,
+            arm.sprite,
+          );
+        }
+      }
+
+      // Head on top (base + hat overlay)
+      texturedBlock(px, y + 1.0, z, 0.45, 0.45, 0.42, sprites.head);
     };
 
     const draw = () => {
       sceneryOffset = currentMode === 'intro' ? 3 : meters;
       ctx.drawImage(backdrop, 0, 0);
       ground();
-      slab(x * TRACK - 0.36, x * TRACK + 0.36, 0.025, PLAYER_Z - 0.14, PLAYER_Z + 0.34, '#504e40');
+      slab(x * TRACK - 0.34, x * TRACK + 0.34, 0.025, PLAYER_Z - 0.14, PLAYER_Z + 0.34, '#504e40');
 
       const objects: Array<{ z: number; paint: () => void }> = [];
       const first = Math.floor(sceneryOffset / 4.8);
@@ -556,8 +747,8 @@ export const BlockExpressModal: React.FC<Props> = ({
       for (const item of activeItems) {
         const z = currentMode === 'intro' ? item.z : item.z - meters;
         if (item.taken || z < 0.7 || z > FAR) continue;
-        if (item.type === 'coin') {
-          objects.push({ z, paint: () => drawCoin(item.l, z, item.high) });
+        if (item.type === 'diamond') {
+          objects.push({ z, paint: () => drawDiamond(item.l, z, item.high) });
         } else if (item.type === 'train') {
           objects.push({ z, paint: () => train(item.l, z, false) });
         } else {
@@ -587,7 +778,7 @@ export const BlockExpressModal: React.FC<Props> = ({
         const flat = Math.random() < 0.38;
         rows.push({ z: nextRow, l, type: flat ? 'flat' : 'train' });
         if (flat && nextRow >= SECTION_LENGTH) {
-          rows.push({ z: nextRow + 1.3, l, type: 'coin', high: true });
+          rows.push({ z: nextRow + 1.3, l, type: 'diamond', high: true });
         }
         const free = [-1, 0, 1].filter((i) => i !== l);
         const pathLane = free[Math.floor(Math.random() * 2)];
@@ -595,7 +786,7 @@ export const BlockExpressModal: React.FC<Props> = ({
           rows.push({ z: nextRow, l: free.find((i) => i !== pathLane) ?? 0, type: 'train' });
         }
         for (let j = 0; j < 3; j++) {
-          rows.push({ z: nextRow - 4 + j * 1.9, l: pathLane, type: 'coin' });
+          rows.push({ z: nextRow - 4 + j * 1.9, l: pathLane, type: 'diamond' });
         }
         nextRow += 15 + Math.random() * 4;
       }
@@ -604,11 +795,11 @@ export const BlockExpressModal: React.FC<Props> = ({
     const enterSection = (index: number) => {
       section = index;
       region = ROUTES[index % ROUTES.length];
-      setSectionTitle(`${index + 1} · ${region.name}`);
+      setSectionTitle(region.name);
       refreshBackdrop();
     };
 
-    const show = (nextState: GameMode) => {
+    const show = (nextState: GameMode, isNewBest = false) => {
       if (disposed) return;
       currentMode = nextState;
       cancelAnimationFrame(frame);
@@ -621,7 +812,8 @@ export const BlockExpressModal: React.FC<Props> = ({
           setLastFinishStats({
             route: region.name,
             meters: Math.floor(meters),
-            coins,
+            diamonds,
+            isNewBest,
           });
         }
         setTimeout(() => actionBtnRef.current?.focus({ preventScroll: true }), 10);
@@ -634,29 +826,31 @@ export const BlockExpressModal: React.FC<Props> = ({
     };
 
     const finish = () => {
-      best = Math.max(best, Math.floor(meters));
+      const finalMeters = Math.floor(meters);
+      const isNewBest = finalMeters > 0 && finalMeters > best;
+      best = Math.max(best, finalMeters);
       setBestMeters(best);
       try {
         localStorage.setItem(RECORD_KEY, String(best));
       } catch {
         // ignore storage error
       }
-      show('over');
+      show('over', isNewBest);
     };
 
     const start = () => {
       meters = 0;
-      coins = 0;
+      diamonds = 0;
       x = 0;
       lane = 0;
       jumpT = -1;
       nextRow = 23;
       rowsBeforeHurdle = 0;
       pickupTime = 0;
-      rows = [9, 11, 13].map((z) => ({ z, l: 0, type: 'coin' }));
+      rows = [9, 11, 13].map((z) => ({ z, l: 0, type: 'diamond' }));
       enterSection(0);
       populate();
-      setCoinsCount(0);
+      setDiamondsCount(0);
       setDistanceMeters(0);
       setSectionProgress(0);
       setLastFinishStats(null);
@@ -677,14 +871,14 @@ export const BlockExpressModal: React.FC<Props> = ({
       for (const item of rows) {
         const ahead = item.z - meters - PLAYER_Z;
         if (item.taken || (item.type !== 'barrier' && Math.abs(x - item.l) > 0.51)) continue;
-        if (item.type === 'coin') {
+        if (item.type === 'diamond') {
           if (Math.abs(ahead) < 0.4 && (item.high ? y >= 0.59 : y < 1.12)) {
             item.taken = true;
-            coins++;
-            setCoinsCount(coins);
+            diamonds++;
+            setDiamondsCount(diamonds);
             pickupTime = 0.28;
             pickupLane = item.l;
-            pickupHeight = item.high ? 1.8 : 0.79;
+            pickupHeight = item.high ? 1.82 : 0.8;
           }
         } else {
           const shape = item.type === 'barrier' ? HURDLE : FLATCAR;
@@ -735,6 +929,7 @@ export const BlockExpressModal: React.FC<Props> = ({
     startFnRef.current = start;
     pauseFnRef.current = pause;
     resumeFnRef.current = resume;
+    redrawFnRef.current = draw;
 
     const resize = () => {
       if (disposed) return;
@@ -751,6 +946,29 @@ export const BlockExpressModal: React.FC<Props> = ({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const dialogEl = dialogRef.current;
+
+      if (e.code === 'Tab' && dialogEl) {
+        const focusables = Array.from(
+          dialogEl.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+        );
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const active = document.activeElement as HTMLElement | null;
+          if (e.shiftKey) {
+            if (!active || active === first || !dialogEl.contains(active)) {
+              e.preventDefault();
+              last.focus();
+            }
+          } else if (!active || active === last || !dialogEl.contains(active)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+        return;
+      }
+
       if (e.code === 'Escape') {
         e.preventDefault();
         if (e.repeat) return;
@@ -759,7 +977,24 @@ export const BlockExpressModal: React.FC<Props> = ({
         else onCloseRef.current();
         return;
       }
-      if (currentMode !== 'running') return;
+      if (currentMode !== 'running') {
+        const target = e.target as HTMLElement | null;
+        const insideModal = !dialogEl || !target || dialogEl.contains(target);
+        const onInteractive = Boolean(
+          target?.closest('button, input, textarea, select, a, [contenteditable="true"]'),
+        );
+        if (
+          insideModal &&
+          !onInteractive &&
+          (e.code === 'Space' || e.code === 'Enter') &&
+          !e.repeat
+        ) {
+          e.preventDefault();
+          if (currentMode === 'paused') resume();
+          else start();
+        }
+        return;
+      }
       const commands: Record<string, () => void> = {
         ArrowLeft: () => move(-1),
         KeyA: () => move(-1),
@@ -819,6 +1054,7 @@ export const BlockExpressModal: React.FC<Props> = ({
       startFnRef.current = null;
       pauseFnRef.current = null;
       resumeFnRef.current = null;
+      redrawFnRef.current = null;
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('blur', pause);
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -828,7 +1064,7 @@ export const BlockExpressModal: React.FC<Props> = ({
       ro.disconnect();
       io.disconnect();
     };
-  }, [open]);
+  }, [open, diamondSpriteCanvas]);
 
   if (!open) return null;
 
@@ -836,94 +1072,103 @@ export const BlockExpressModal: React.FC<Props> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-xs p-3"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[3px] p-3"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Мини-игра Блок-экспресс"
-        className="mc-panel w-[348px] max-w-[92vw] flex flex-col overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.8)]"
+        className="mc-panel flex flex-col overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.82)] outline-none"
+        style={{ width: 'min(332px, 90vw, calc((100vh - 76px) * 2 / 3))' }}
       >
-        {/* Compact Header */}
-        <header className="h-9 px-3 bg-[#0c0f0e] border-b border-white/[0.08] flex items-center gap-2 shrink-0">
-          <canvas
-            ref={brandIconRef}
-            width={16}
-            height={16}
-            aria-hidden="true"
-            className="w-3.5 h-3.5 shrink-0"
-            style={{ imageRendering: 'pixelated' }}
-          />
-          <span className="text-xs font-bold text-white mr-auto truncate">Блок-экспресс</span>
+        {/* Minimal Header */}
+        <header className="h-9 px-3 bg-[#0c0f0e] border-b border-white/[0.07] flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold ${
+                diamondsCount > 0 ? 'text-[#aaf6fc]' : 'text-zinc-300'
+              }`}
+              title="Алмазы за забег"
+            >
+              {diamondDataUrl && (
+                <img
+                  src={diamondDataUrl}
+                  alt=""
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={{ imageRendering: 'pixelated' }}
+                />
+              )}
+              <span>{diamondsCount}</span>
+            </div>
 
-          <div className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-zinc-200" title="Монеты за забег">
-            <canvas
-              ref={goldIconRef}
-              width={16}
-              height={16}
-              aria-hidden="true"
-              className="w-3.5 h-3.5 shrink-0"
-              style={{ imageRendering: 'pixelated' }}
-            />
-            <span>{coinsCount}</span>
+            <div
+              className="inline-flex items-center gap-1.5 text-[11px] font-mono font-medium text-zinc-400"
+              title="Рекорд дистанции"
+            >
+              {trophyDataUrl && (
+                <img
+                  src={trophyDataUrl}
+                  alt=""
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 shrink-0 opacity-85"
+                  style={{ imageRendering: 'pixelated' }}
+                />
+              )}
+              <span>{bestMeters} м</span>
+            </div>
           </div>
 
-          <div className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-zinc-200" title="Рекорд дистанции">
-            <canvas
-              ref={trophyIconRef}
-              width={16}
-              height={16}
-              aria-hidden="true"
-              className="w-3.5 h-3.5 shrink-0"
-              style={{ imageRendering: 'pixelated' }}
-            />
-            <span>{bestMeters} м</span>
+          <div className="ml-auto flex items-center gap-1.5 shrink-0">
+            {isPreparingGame && (
+              <span
+                title={progress.message}
+                className="inline-flex items-center gap-1 text-[10px] font-mono text-[#8ad7a7] px-1.5 py-0.5 bg-[#16221b] border border-[#64bd86]/25"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-[#64bd86] animate-pulse" />
+                {pct > 0 ? `${pct}%` : '…'}
+              </span>
+            )}
+
+            {(mode === 'running' || mode === 'paused') && (
+              <button
+                type="button"
+                onClick={() => (mode === 'paused' ? resumeFnRef.current?.() : pauseFnRef.current?.())}
+                aria-label={mode === 'paused' ? 'Продолжить' : 'Пауза'}
+                title="Пауза (Esc)"
+                className="p-1 text-zinc-300 hover:text-white transition"
+              >
+                {mode === 'paused' ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Закрыть мини-игру"
+              className="p-1 text-zinc-400 hover:text-white transition"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-
-          <button
-            type="button"
-            disabled={mode !== 'running' && mode !== 'paused'}
-            onClick={() => (mode === 'paused' ? resumeFnRef.current?.() : pauseFnRef.current?.())}
-            aria-label={mode === 'paused' ? 'Продолжить' : 'Пауза'}
-            title="Пауза (Esc)"
-            className="mc-btn-matte w-6 h-6 flex items-center justify-center text-zinc-200 disabled:opacity-35"
-          >
-            {mode === 'paused' ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Закрыть мини-игру"
-            className="p-1 text-zinc-400 hover:text-white transition"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </header>
 
-        {/* Compact Live Download Status Strip */}
-        {isPreparingGame && (
-          <div className="px-3 py-1.5 bg-[#121915] border-b border-white/[0.07] shrink-0">
-            <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-200">
-              <span className="truncate">{progress.message}</span>
-              {pct > 0 && pct < 100 && (
-                <span className="font-mono text-[#64bd86] shrink-0">{pct}%</span>
-              )}
-            </div>
-            <div className="h-1 bg-black/50 mt-1 overflow-hidden">
+        {/* Strict 2:3 Stage Canvas + Minimalist Overlays */}
+        <div className="relative w-full aspect-[2/3] bg-[#38434a] overflow-hidden select-none">
+          {isPreparingGame && (
+            <div className="absolute top-0 inset-x-0 z-20 h-[2px] bg-black/40 pointer-events-none">
               <div
-                className="h-full bg-[#38945d] transition-all duration-200"
-                style={{ width: `${pct > 0 ? pct : 35}%` }}
+                className="h-full bg-[#64bd86] transition-all duration-200"
+                style={{ width: `${pct > 0 ? pct : 30}%` }}
               />
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Stage Canvas + Overlays */}
-        <div className="relative w-full aspect-[2/3] max-h-[calc(100vh-160px)] bg-[#38434a] overflow-hidden select-none">
           <canvas
             ref={worldCanvasRef}
             aria-label="Три железнодорожных пути в кубическом лесу"
@@ -933,12 +1178,12 @@ export const BlockExpressModal: React.FC<Props> = ({
 
           {mode === 'running' && (
             <>
-              <div className="absolute top-2.5 left-2.5 bg-[#111514]/90 border border-white/[0.1] px-2 py-1 font-mono text-xs font-bold text-[#eef1ef]">
+              <div className="absolute top-2.5 left-2.5 bg-black/45 backdrop-blur-[2px] px-2 py-0.5 font-mono text-xs font-bold text-white">
                 {distanceMeters} м
               </div>
-              <div className="absolute top-2.5 right-2.5 bg-[#111514]/90 border border-white/[0.1] px-2 py-1 text-[11px] font-semibold text-[#eef1ef]">
+              <div className="absolute top-2.5 right-2.5 bg-black/45 backdrop-blur-[2px] px-2 py-1 text-[11px] font-medium text-zinc-100">
                 <div>{sectionTitle}</div>
-                <div className="mt-1 h-[3px] w-full bg-[#343c37]">
+                <div className="mt-1 h-[2px] w-full bg-white/15">
                   <div
                     className="h-full bg-[#64bd86]"
                     style={{ width: `${Math.min(100, (sectionProgress / SECTION_LENGTH) * 100)}%` }}
@@ -953,63 +1198,75 @@ export const BlockExpressModal: React.FC<Props> = ({
               className="absolute inset-0 flex flex-col justify-end"
               style={{
                 background:
-                  mode === 'intro'
-                    ? 'linear-gradient(0deg,#0d100f 5%,#0d100fea 36%,#0d100f99 66%,#0d100f30 100%)'
-                    : 'linear-gradient(0deg,#0d100ff5 5%,#0d100fbe 42%,#0d100f20 75%)',
+                  'linear-gradient(0deg, rgba(11,14,13,0.96) 0%, rgba(11,14,13,0.84) 33%, rgba(11,14,13,0.12) 62%, transparent 100%)',
               }}
             >
-              <div className="px-4 pb-3 space-y-2">
-                {mode === 'intro' && (
-                  <img
-                    src={wordmarkImg}
-                    alt="Средиземье"
-                    className="w-[82%] h-auto block drop-shadow-[0_2px_3px_rgba(0,0,0,0.65)]"
-                  />
-                )}
-                <h2 className="text-xl font-extrabold text-[#f5f6f5] leading-tight tracking-tight">
-                  {mode === 'over' ? 'Финиш!' : mode === 'paused' ? 'Пауза' : 'Блок-экспресс'}
-                </h2>
-                <p className="border-l-2 border-[#af8d4e] pl-2.5 text-xs text-[#d7dbd8] leading-relaxed">
-                  {mode === 'over' && lastFinishStats
-                    ? `${lastFinishStats.route} · ${lastFinishStats.meters} м · Монеты — ${lastFinishStats.coins}`
-                    : mode === 'paused'
-                      ? 'Забег приостановлен.'
-                      : 'Мини-игра, чтобы не скучать, пока всё грузится. Обходи поезда и перепрыгивай барьеры!'}
-                </p>
-                <p className="text-[11px] text-[#8ad7a7]/90 leading-snug">
-                  Как только откроется Minecraft, мини-игра закроется сама.
-                </p>
-              </div>
+              <div className="px-4 pb-4 pt-8 space-y-2.5">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-lg font-extrabold text-[#f5f6f5] leading-tight tracking-tight">
+                      {mode === 'over' && lastFinishStats
+                        ? `${lastFinishStats.meters} м`
+                        : mode === 'paused'
+                          ? 'Пауза'
+                          : 'Блок-экспресс'}
+                    </h2>
+                    {mode === 'over' && lastFinishStats?.isNewBest && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-[#dfaa4c]/20 text-[#f3ca7a] border border-[#dfaa4c]/40">
+                        Новый рекорд
+                      </span>
+                    )}
+                  </div>
 
-              <div className="px-4 py-3 bg-[#0d100f] border-t border-white/[0.1]">
+                  <p className="text-xs text-zinc-300 leading-snug">
+                    {mode === 'over' && lastFinishStats ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        {diamondDataUrl && (
+                          <img
+                            src={diamondDataUrl}
+                            alt=""
+                            aria-hidden="true"
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ imageRendering: 'pixelated' }}
+                          />
+                        )}
+                        <span className="font-mono font-semibold text-[#aaf6fc]">
+                          {lastFinishStats.diamonds}
+                        </span>
+                        <span className="text-zinc-500">·</span>
+                        <span>{lastFinishStats.route}</span>
+                      </span>
+                    ) : mode === 'paused' ? (
+                      'Забег на паузе'
+                    ) : (
+                      'Обходи поезда, собирай алмазы и не скучай.'
+                    )}
+                  </p>
+                </div>
+
                 <button
                   ref={actionBtnRef}
                   type="button"
                   onClick={() => (mode === 'paused' ? resumeFnRef.current?.() : startFnRef.current?.())}
-                  className="mc-btn-play w-full py-2.5 text-xs font-extrabold tracking-[0.14em] uppercase text-white flex items-center justify-center gap-2"
+                  className="mc-btn-play w-full py-2 text-xs font-bold tracking-[0.1em] uppercase text-white"
                 >
-                  <svg viewBox="0 0 28 28" className="w-5 h-5 shrink-0" aria-hidden="true">
-                    <polygon
-                      points="14,1.5 25,7.75 25,20.25 14,26.5 3,20.25 3,7.75"
-                      fill="#1b4d30"
-                      stroke="#8ad7a7"
-                      strokeOpacity="0.55"
-                    />
-                    <polygon points="11.5,9 20,14 11.5,19" fill="#ffffff" />
-                  </svg>
-                  {mode === 'over' ? 'Ещё забег' : mode === 'paused' ? 'Продолжить' : 'Играть'}
+                  {mode === 'over' ? 'Ещё раз' : mode === 'paused' ? 'Продолжить' : 'Играть'}
                 </button>
+
+                <div className="text-center space-y-0.5 pt-0.5">
+                  <div className="text-[10px] font-mono text-zinc-400">
+                    ← →  ·  Пробел  ·  Esc
+                  </div>
+                  {mode === 'intro' && (
+                    <div className="text-[10px] text-[#8ad7a7]/75">
+                      Закроется сама, когда откроется Minecraft
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           )}
         </div>
-
-        {/* Compact Key Hints */}
-        <footer className="h-8 px-3 bg-[#111514] border-t border-white/[0.08] flex items-center justify-between text-[11px] text-zinc-400 shrink-0">
-          <span>← → Путь</span>
-          <span>Пробел Прыжок</span>
-          <span>Esc Пауза</span>
-        </footer>
       </div>
     </div>
   );

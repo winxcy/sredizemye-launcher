@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { SkinViewer, IdleAnimation } from 'skinview3d';
+import { createDefaultRangerSkinDataUrl } from '../utils/minecraft-skin-sprites';
 
 interface Props {
   skinDataUrl?: string;
@@ -8,53 +9,6 @@ interface Props {
   width?: number;
   height?: number;
   onDoubleClick?: () => void;
-}
-
-function createDefaultRangerSkinDataUrl(): string {
-  const c = document.createElement('canvas');
-  c.width = 64;
-  c.height = 64;
-  const ctx = c.getContext('2d')!;
-  ctx.imageSmoothingEnabled = false;
-
-  ctx.fillStyle = '#d9a982';
-  ctx.fillRect(0, 0, 32, 16);
-  ctx.fillStyle = '#3b281c';
-  ctx.fillRect(8, 0, 8, 8);
-  ctx.fillRect(0, 8, 8, 3);
-  ctx.fillRect(16, 8, 16, 4);
-  ctx.fillRect(8, 8, 8, 2);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(9, 11, 2, 1);
-  ctx.fillRect(13, 11, 2, 1);
-  ctx.fillStyle = '#1e5c24';
-  ctx.fillRect(10, 11, 1, 1);
-  ctx.fillRect(13, 11, 1, 1);
-  ctx.fillStyle = '#8b5c3c';
-  ctx.fillRect(10, 14, 4, 1);
-
-  ctx.fillStyle = '#19541d';
-  ctx.fillRect(16, 16, 24, 16);
-  ctx.fillStyle = '#4a321f';
-  ctx.fillRect(16, 28, 24, 2);
-  ctx.fillStyle = '#e5a93c';
-  ctx.fillRect(23, 28, 2, 2);
-
-  ctx.fillStyle = '#144417';
-  ctx.fillRect(40, 16, 16, 16);
-  ctx.fillRect(32, 48, 16, 16);
-  ctx.fillStyle = '#d9a982';
-  ctx.fillRect(40, 29, 16, 3);
-  ctx.fillRect(32, 61, 16, 3);
-
-  ctx.fillStyle = '#252c25';
-  ctx.fillRect(0, 16, 16, 16);
-  ctx.fillRect(16, 48, 16, 16);
-  ctx.fillStyle = '#3a2719';
-  ctx.fillRect(0, 28, 16, 4);
-  ctx.fillRect(16, 60, 16, 4);
-
-  return c.toDataURL('image/png');
 }
 
 const Fallback2DHead: React.FC<{
@@ -234,7 +188,7 @@ export const SkinViewer3D: React.FC<Props> = ({
   }
 
   return (
-    <div className="relative flex items-center justify-center" onDoubleClick={onDoubleClick}>
+    <div className="relative flex items-center justify-center select-none" onDoubleClick={onDoubleClick}>
       <canvas
         ref={canvasRef}
         className="cursor-grab active:cursor-grabbing"
