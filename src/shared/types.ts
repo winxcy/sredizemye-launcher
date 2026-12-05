@@ -317,6 +317,84 @@ export interface VoiceBridgeState {
   groups: VoiceGroupInfo[];
 }
 
+export type ContentKind = 'shader' | 'resourcepack';
+export type ModrinthSortIndex = 'downloads' | 'relevance' | 'updated';
+
+export interface ModrinthSearchHit {
+  projectId: string;
+  slug: string;
+  title: string;
+  description: string;
+  author: string;
+  iconUrl?: string;
+  downloads: number;
+  categories: string[];
+  projectUrl: string;
+}
+
+export interface ModrinthSearchRequest {
+  kind: ContentKind;
+  query?: string;
+  index?: ModrinthSortIndex;
+  offset?: number;
+  limit?: number;
+}
+
+export interface ModrinthSearchResult {
+  ok: boolean;
+  hits: ModrinthSearchHit[];
+  totalHits: number;
+  offset: number;
+  limit: number;
+  error?: string;
+}
+
+export interface InstalledContentItem {
+  kind: ContentKind;
+  filename: string;
+  title: string;
+  size: number;
+  active: boolean;
+  managed: boolean;
+  isDirectory?: boolean;
+  projectId?: string;
+  slug?: string;
+  versionId?: string;
+  versionNumber?: string;
+  iconUrl?: string;
+  author?: string;
+  installedAt?: string;
+}
+
+export interface InstalledContentState {
+  instanceId: string;
+  shaders: InstalledContentItem[];
+  resourcepacks: InstalledContentItem[];
+  hasIrisMod: boolean;
+  minecraftVersion: string;
+  activeInstalls: ContentDownloadProgress[];
+}
+
+export interface ContentDownloadProgress {
+  kind: ContentKind;
+  projectId: string;
+  instanceId: string;
+  status: 'downloading' | 'done' | 'error';
+  filename?: string;
+  percent: number;
+  downloaded: number;
+  total: number;
+  error?: string;
+}
+
+export interface ContentMutationResult {
+  ok: boolean;
+  error?: string;
+  warning?: string;
+  installed?: InstalledContentState;
+  installedFilename?: string;
+}
+
 export interface SredizemyeApi {
   getBootstrapState: () => Promise<AppBootstrapState>;
   loginEly: (req: LoginRequest) => Promise<LoginResult>;
@@ -336,6 +414,28 @@ export interface SredizemyeApi {
   exportDiagnostics: () => Promise<{ ok: boolean; path?: string; error?: string }>;
   openExternal: (url: string) => Promise<void>;
   openInstanceFolder: () => Promise<void>;
+  openScreenshotsFolder: () => Promise<void>;
+  contentSearch: (req: ModrinthSearchRequest) => Promise<ModrinthSearchResult>;
+  contentListInstalled: () => Promise<InstalledContentState>;
+  contentInstall: (req: {
+    kind: ContentKind;
+    projectId: string;
+    expectedInstanceId?: string;
+  }) => Promise<ContentMutationResult>;
+  contentRemove: (req: {
+    kind: ContentKind;
+    filename: string;
+    expectedInstanceId?: string;
+  }) => Promise<ContentMutationResult>;
+  contentSetShader: (
+    filename: string | null,
+    expectedInstanceId?: string,
+  ) => Promise<ContentMutationResult>;
+  contentToggleResourcePack: (req: {
+    filename: string;
+    enabled: boolean;
+    expectedInstanceId?: string;
+  }) => Promise<ContentMutationResult>;
   openMapView: (bounds: MapViewBounds) => Promise<{ ok: boolean; error?: string }>;
   setMapViewBounds: (bounds: MapViewBounds) => Promise<void>;
   setMapViewVisible: (visible: boolean) => Promise<void>;
@@ -358,4 +458,5 @@ export interface SredizemyeApi {
   onMapState: (cb: (state: MapViewState) => void) => () => void;
   onVoiceState: (cb: (state: VoiceBridgeState) => void) => () => void;
   onVoiceAudio: (cb: (senderUuid: string, pcm: Uint8Array) => void) => () => void;
+  onContentProgress: (cb: (p: ContentDownloadProgress) => void) => () => void;
 }

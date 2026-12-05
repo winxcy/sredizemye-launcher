@@ -24,12 +24,20 @@ export const VOICE_BRIDGE_ALLOWED_UUIDS: readonly string[] = [
   'd859c12de361424292c8c870c010eb02', // winxcy
 ];
 
-export function isVoiceBridgeAllowedAccount(
+export const ADMIN_ALLOWED_UUIDS: readonly string[] = VOICE_BRIDGE_ALLOWED_UUIDS;
+
+export function isAdminAccount(
   account?: { type?: string; uuid?: string } | null,
 ): boolean {
   if (!account || account.type !== 'ely' || !account.uuid) return false;
   const norm = account.uuid.trim().replace(/-/g, '').toLowerCase();
-  return VOICE_BRIDGE_ALLOWED_UUIDS.includes(norm);
+  return ADMIN_ALLOWED_UUIDS.includes(norm);
+}
+
+export function isVoiceBridgeAllowedAccount(
+  account?: { type?: string; uuid?: string } | null,
+): boolean {
+  return isAdminAccount(account);
 }
 
 export const AUTHLIB_INJECTOR_DEFAULT = {
@@ -66,6 +74,7 @@ export const BUILTIN_USER_PRESERVED: string[] = [
   'options.txt',
   'optionsof.txt',
   'optionsshaders.txt',
+  'config/iris.properties',
   'config/voicechat/**',
   'config/sodium-options.json',
   'config/immediatelyfast.json',

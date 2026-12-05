@@ -1,12 +1,15 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AppBootstrapState,
+  ContentDownloadProgress,
+  ContentKind,
   LauncherSettings,
   LaunchProgress,
   LogEntry,
   LoginRequest,
   MapViewBounds,
   MapViewState,
+  ModrinthSearchRequest,
   SredizemyeApi,
   VoiceBridgeState,
 } from '../shared/types';
@@ -30,6 +33,20 @@ const api: SredizemyeApi = {
   exportDiagnostics: () => ipcRenderer.invoke('launcher:exportDiagnostics'),
   openExternal: (url: string) => ipcRenderer.invoke('launcher:openExternal', url),
   openInstanceFolder: () => ipcRenderer.invoke('launcher:openInstanceFolder'),
+  openScreenshotsFolder: () => ipcRenderer.invoke('launcher:openScreenshotsFolder'),
+  contentSearch: (req: ModrinthSearchRequest) => ipcRenderer.invoke('launcher:contentSearch', req),
+  contentListInstalled: () => ipcRenderer.invoke('launcher:contentListInstalled'),
+  contentInstall: (req: { kind: ContentKind; projectId: string; expectedInstanceId?: string }) =>
+    ipcRenderer.invoke('launcher:contentInstall', req),
+  contentRemove: (req: { kind: ContentKind; filename: string; expectedInstanceId?: string }) =>
+    ipcRenderer.invoke('launcher:contentRemove', req),
+  contentSetShader: (filename: string | null, expectedInstanceId?: string) =>
+    ipcRenderer.invoke('launcher:contentSetShader', filename, expectedInstanceId),
+  contentToggleResourcePack: (req: {
+    filename: string;
+    enabled: boolean;
+    expectedInstanceId?: string;
+  }) => ipcRenderer.invoke('launcher:contentToggleResourcePack', req),
   openMapView: (bounds: MapViewBounds) => ipcRenderer.invoke('launcher:openMapView', bounds),
   setMapViewBounds: (bounds: MapViewBounds) => ipcRenderer.invoke('launcher:setMapViewBounds', bounds),
   setMapViewVisible: (visible: boolean) => ipcRenderer.invoke('launcher:setMapViewVisible', visible),
@@ -76,6 +93,11 @@ const api: SredizemyeApi = {
       cb(senderUuid, pcm);
     ipcRenderer.on('launcher:voiceAudio', handler);
     return () => ipcRenderer.removeListener('launcher:voiceAudio', handler);
+  },
+  onContentProgress: (cb: (p: ContentDownloadProgress) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, data: ContentDownloadProgress) => cb(data);
+    ipcRenderer.on('launcher:contentProgress', handler);
+    return () => ipcRenderer.removeListener('launcher:contentProgress', handler);
   },
 };
 

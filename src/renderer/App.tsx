@@ -22,9 +22,10 @@ import {
   ArrowLeft,
   ExternalLink,
   Headphones,
+  Layers,
 } from 'lucide-react';
 import type { AppBootstrapState, LaunchProgress, LogEntry, MapViewState, VoiceBridgeState } from '../shared/types';
-import { DEFAULT_SERVER, ELY_BY, isVoiceBridgeAllowedAccount } from '../shared/constants';
+import { DEFAULT_SERVER, ELY_BY, isAdminAccount, isVoiceBridgeAllowedAccount } from '../shared/constants';
 import logoImg from './assets/logo.png';
 import wordmarkImg from '../../pack/branding/wordmark-moss.png';
 import { HeroBackground } from './components/HeroBackground';
@@ -35,6 +36,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { LogsDrawer } from './components/LogsDrawer';
 import { CrashModal } from './components/CrashModal';
 import { VoiceChatPanel } from './components/VoiceChatPanel';
+import { ContentBrowserPanel } from './components/ContentBrowserPanel';
 
 function Wordmark({ className, src = wordmarkImg }: { className: string; src?: string }) {
   return (
@@ -111,6 +113,7 @@ export const App: React.FC = () => {
   const [mapOpen, setMapOpen] = useState(false);
   const [mapState, setMapState] = useState<MapViewState>({ loading: false, error: null });
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [contentOpen, setContentOpen] = useState(false);
   const [voiceState, setVoiceState] = useState<VoiceBridgeState>({
     status: 'disconnected',
     error: null,
@@ -173,6 +176,7 @@ export const App: React.FC = () => {
 
   const activeServer = state?.activeManifest?.server ?? DEFAULT_SERVER;
   const canUseVoiceBridge = isVoiceBridgeAllowedAccount(state?.account);
+  const canOpenInstanceFolder = isAdminAccount(state?.account);
   const activeBluemapUrl = activeServer.bluemapUrl;
 
   useEffect(() => {
@@ -613,11 +617,28 @@ export const App: React.FC = () => {
 
           {/* Frameless Bottom Utilities */}
           <div className="space-y-0.5 pt-3 border-t border-white/[0.07] mt-3">
+            <button
+              type="button"
+              onClick={() => {
+                setMapOpen(false);
+                setVoiceOpen(false);
+                setContentOpen((v) => !v);
+              }}
+              className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
+                contentOpen
+                  ? 'bg-[#2f7d4e]/25 border-l-2 border-[#64bd86] text-white'
+                  : 'text-zinc-200 hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 text-[#64bd86] shrink-0" />
+              Шейдеры и текстуры
+            </button>
             {canUseVoiceBridge && (
               <button
                 type="button"
                 onClick={() => {
                   setMapOpen(false);
+                  setContentOpen(false);
                   setVoiceOpen((v) => !v);
                 }}
                 className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
@@ -635,6 +656,7 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setVoiceOpen(false);
+                  setContentOpen(false);
                   setMapOpen((v) => !v);
                 }}
                 className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
@@ -647,20 +669,31 @@ export const App: React.FC = () => {
                 3D-карта мира
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => window.sredizemye.openInstanceFolder()}
-              className="mc-btn-ghost w-full py-2 px-2 text-xs font-medium text-zinc-300 hover:text-white flex items-center gap-2"
-            >
-              <FolderOpen className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              Папка сборки
-            </button>
+            {canOpenInstanceFolder && (
+              <button
+                type="button"
+                onClick={() => window.sredizemye.openInstanceFolder()}
+                className="mc-btn-ghost w-full py-2 px-2 text-xs font-medium text-zinc-300 hover:text-white flex items-center gap-2"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                Папка сборки
+              </button>
+            )}
           </div>
         </aside>
 
-        {/* Right Hero Canvas & Seamless Action Dock (or In-Launcher 3D Map / Voice Workspace) */}
+        {/* Right Hero Canvas & Seamless Action Dock (or In-Launcher Workspace) */}
         <main className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
-          {voiceOpen && canUseVoiceBridge ? (
+          {contentOpen ? (
+            <ContentBrowserPanel
+              key={`${manifest?.instanceId ?? 'sredizemye-s1-1.21.1'}:${manifest?.minecraft ?? '1.21.1'}`}
+              instanceId={manifest?.instanceId ?? 'sredizemye-s1-1.21.1'}
+              minecraftVersion={manifest?.minecraft ?? '1.21.1'}
+              isGameRunning={state.isGameRunning}
+              onBack={() => setContentOpen(false)}
+              onToast={showToast}
+            />
+          ) : voiceOpen && canUseVoiceBridge ? (
             <VoiceChatPanel voiceState={voiceState} onBack={() => setVoiceOpen(false)} />
           ) : mapOpen ? (
             <div className="flex-1 flex flex-col min-h-0 bg-[#0b0e0d]">
@@ -1146,7 +1179,9 @@ export const App: React.FC = () => {
             else if (!res.cancelled && res.error) showToast(res.error);
           }}
           onExportDiagnostics={handleExportDiagnostics}
+          canOpenInstanceFolder={canOpenInstanceFolder}
           onOpenFolder={() => window.sredizemye.openInstanceFolder()}
+          onOpenScreenshots={() => window.sredizemye.openScreenshotsFolder()}
         />
       )}
 

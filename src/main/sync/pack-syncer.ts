@@ -6,6 +6,7 @@ import { NETWORK_TIMEOUTS } from '../../shared/constants';
 import { sha256File } from '../../shared/crypto';
 import { renameSyncWithRetry, type MirrorNetworkClient } from './mirror-net';
 import { isUserPreservedPath, validateSafeRelativePath } from './manifest';
+import { readActiveShader, setActiveShader } from '../content/game-content-config';
 import type { LauncherLogger } from '../logger';
 
 interface SyncJournal {
@@ -232,7 +233,7 @@ export class PackSyncer {
 
   migrateUserPrefsIfNewInstance(prevGameDir: string, nextGameDir: string): void {
     if (!fs.existsSync(prevGameDir)) return;
-    const filesToCopy = ['options.txt', 'config/sodium-options.json'];
+    const filesToCopy = ['options.txt', 'optionsshaders.txt', 'config/iris.properties', 'config/sodium-options.json'];
     for (const rel of filesToCopy) {
       const src = path.join(prevGameDir, ...rel.split('/'));
       const dst = path.join(nextGameDir, ...rel.split('/'));
@@ -246,6 +247,17 @@ export class PackSyncer {
     if (fs.existsSync(prevVoice) && !fs.existsSync(nextVoice)) {
       assertNoSymlinkPath(nextGameDir, 'config/voicechat');
       fs.cpSync(prevVoice, nextVoice, { recursive: true });
+    }
+    try {
+      const migratedShader = readActiveShader(nextGameDir);
+      if (migratedShader) {
+        const shaderExists = fs.existsSync(path.join(nextGameDir, 'shaderpacks', migratedShader));
+        if (!shaderExists) {
+          setActiveShader(nextGameDir, null);
+        }
+      }
+    } catch {
+      // ignore invalid shader config during migration
     }
     this.logger.info('sync', 'Пользовательские настройки (клавиши, микрофон) перенесены в новый сезон.');
   }

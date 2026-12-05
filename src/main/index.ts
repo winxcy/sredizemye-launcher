@@ -3,8 +3,8 @@ import path from 'path';
 import http from 'http';
 import crypto from 'crypto';
 import { app, BrowserWindow, WebContentsView, dialog, ipcMain, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
-import { APP_NAME, DEFAULT_SERVER, isVoiceBridgeAllowedAccount } from '../shared/constants';
-import type { MapViewBounds, MapViewState } from '../shared/types';
+import { APP_NAME, DEFAULT_SERVER, isAdminAccount, isVoiceBridgeAllowedAccount } from '../shared/constants';
+import type { ContentKind, MapViewBounds, MapViewState, ModrinthSearchRequest } from '../shared/types';
 import { createElectronSafeStorageCipher } from './auth/token-store';
 import { LauncherOrchestrator } from './orchestrator';
 
@@ -428,6 +428,9 @@ if (!gotSingleLock) {
     orchestrator.voiceBridge.onAudio((senderUuid, pcm) => {
       sendToRenderer('launcher:voiceAudio', senderUuid, pcm);
     });
+    orchestrator.content.onProgress((p) => {
+      sendToRenderer('launcher:contentProgress', p);
+    });
 
     orchestrator.startBackgroundPolling();
 
@@ -495,7 +498,63 @@ if (!gotSingleLock) {
     });
 
     handleTrusted('launcher:openInstanceFolder', async () => {
+      if (!isAdminAccount(orchestrator!.auth.getCurrentAccount())) return;
       await shell.openPath(orchestrator!.getInstanceGameDir());
+    });
+
+    handleTrusted('launcher:openScreenshotsFolder', async () => {
+      const dir = path.join(orchestrator!.getInstanceGameDir(), 'screenshots');
+      fs.mkdirSync(dir, { recursive: true });
+      await shell.openPath(dir);
+    });
+
+    handleTrusted('launcher:contentSearch', (req) =>
+      orchestrator!.content.search((req ?? {}) as ModrinthSearchRequest),
+    );
+    handleTrusted('launcher:contentListInstalled', () =>
+      orchestrator!.content.listInstalled(),
+    );
+    handleTrusted('launcher:contentInstall', (req) => {
+      const { kind, projectId, expectedInstanceId } = (req ?? {}) as {
+        kind: ContentKind;
+        projectId: string;
+        expectedInstanceId?: string;
+      };
+      return orchestrator!.content.install(
+        kind,
+        String(projectId ?? ''),
+        typeof expectedInstanceId === 'string' ? expectedInstanceId : undefined,
+      );
+    });
+    handleTrusted('launcher:contentRemove', (req) => {
+      const { kind, filename, expectedInstanceId } = (req ?? {}) as {
+        kind: ContentKind;
+        filename: string;
+        expectedInstanceId?: string;
+      };
+      return orchestrator!.content.remove(
+        kind,
+        String(filename ?? ''),
+        typeof expectedInstanceId === 'string' ? expectedInstanceId : undefined,
+      );
+    });
+    handleTrusted('launcher:contentSetShader', (filename, expectedInstanceId) =>
+      orchestrator!.content.setShader(
+        filename === null ? null : String(filename),
+        typeof expectedInstanceId === 'string' ? expectedInstanceId : undefined,
+      ),
+    );
+    handleTrusted('launcher:contentToggleResourcePack', (req) => {
+      const { filename, enabled, expectedInstanceId } = (req ?? {}) as {
+        filename: string;
+        enabled: boolean;
+        expectedInstanceId?: string;
+      };
+      return orchestrator!.content.toggleResourcePack(
+        String(filename ?? ''),
+        Boolean(enabled),
+        typeof expectedInstanceId === 'string' ? expectedInstanceId : undefined,
+      );
     });
 
     handleTrusted('launcher:openMapView', async (rawBounds) => {

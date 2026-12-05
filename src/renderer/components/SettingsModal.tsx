@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { X, Cpu, Globe, Wrench, FileArchive, FolderOpen, Server, Copy, Check, AlertTriangle } from 'lucide-react';
+import { X, Cpu, Globe, Wrench, FileArchive, FolderOpen, Server, Copy, Check, AlertTriangle, Camera } from 'lucide-react';
 import type { LauncherSettings, MirrorMode } from '../../shared/types';
 import { useDialogA11y } from '../hooks/useDialogA11y';
 
@@ -25,7 +25,9 @@ interface Props {
   onSave: (patch: Partial<LauncherSettings>) => Promise<void>;
   onRepair: () => Promise<void>;
   onExportDiagnostics: () => Promise<void>;
+  canOpenInstanceFolder: boolean;
   onOpenFolder: () => void;
+  onOpenScreenshots: () => void;
 }
 
 const MIRROR_OPTIONS: Array<{ id: MirrorMode; label: string; hint: string }> = [
@@ -44,7 +46,9 @@ export const SettingsModal: React.FC<Props> = ({
   onSave,
   onRepair,
   onExportDiagnostics,
+  canOpenInstanceFolder,
   onOpenFolder,
+  onOpenScreenshots,
 }) => {
   const maxRamMb = Math.max(4096, Math.floor((totalRamMb - 2048) / 1024) * 1024);
   const initialSnappedRam = Math.min(maxRamMb, Math.max(2048, Math.round(settings.ramMb / 1024) * 1024));
@@ -281,14 +285,25 @@ export const SettingsModal: React.FC<Props> = ({
 
           {/* Maintenance actions */}
           <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={onOpenFolder}
-              className="mc-btn-matte py-2 px-3 text-xs font-semibold text-zinc-200 flex items-center justify-center gap-1.5"
-            >
-              <FolderOpen className="w-3.5 h-3.5 text-zinc-300" />
-              Папка игры
-            </button>
+            {canOpenInstanceFolder ? (
+              <button
+                type="button"
+                onClick={onOpenFolder}
+                className="mc-btn-matte py-2 px-3 text-xs font-semibold text-zinc-200 flex items-center justify-center gap-1.5"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-zinc-300" />
+                Папка игры
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenScreenshots}
+                className="mc-btn-matte py-2 px-3 text-xs font-semibold text-zinc-200 flex items-center justify-center gap-1.5"
+              >
+                <Camera className="w-3.5 h-3.5 text-zinc-300" />
+                Скриншоты
+              </button>
+            )}
             <button
               type="button"
               onClick={handleRepairClick}

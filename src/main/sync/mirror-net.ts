@@ -24,6 +24,8 @@ export interface DownloadOptions {
   expectedSize?: number;
   expectedSha256?: string;
   expectedSha1?: string;
+  expectedSha512?: string;
+  allowedRedirectOrigin?: string;
   signal?: AbortSignal;
   onProgress?: (downloaded: number, total: number, sourceLabel: string) => void;
 }
@@ -314,11 +316,37 @@ export class MirrorNetworkClient {
 
       try {
         resetStall(NETWORK_TIMEOUTS.ttfbMs);
-        const resp = await fetch(url, {
-          headers: { 'User-Agent': 'SredizemyeLauncher/1.0' },
-          redirect: 'follow',
-          signal: controller.signal,
-        });
+        let currentUrl = url;
+        let resp: Response;
+        if (opts.allowedRedirectOrigin) {
+          let hops = 0;
+          while (true) {
+            resp = await fetch(currentUrl, {
+              headers: { 'User-Agent': 'SredizemyeLauncher/1.0' },
+              redirect: 'manual',
+              signal: controller.signal,
+            });
+            if (resp.status >= 300 && resp.status < 400) {
+              const loc = resp.headers.get('location');
+              if (!loc || ++hops > 5) {
+                throw new Error('Слишком много перенаправлений или отсутствует Location');
+              }
+              const nextUrl = new URL(loc, currentUrl);
+              if (nextUrl.origin !== opts.allowedRedirectOrigin) {
+                throw new Error(`Перенаправление на недоверенный источник: ${nextUrl.origin}`);
+              }
+              currentUrl = nextUrl.toString();
+              continue;
+            }
+            break;
+          }
+        } else {
+          resp = await fetch(url, {
+            headers: { 'User-Agent': 'SredizemyeLauncher/1.0' },
+            redirect: 'follow',
+            signal: controller.signal,
+          });
+        }
 
         if (resp.status === 429) {
           const retryAfter = Number(resp.headers.get('retry-after') || '5');
@@ -347,6 +375,7 @@ export class MirrorNetworkClient {
 
         const hash256 = crypto.createHash('sha256');
         const hash1 = crypto.createHash('sha1');
+        const hash512 = opts.expectedSha512 ? crypto.createHash('sha512') : null;
         let downloaded = 0;
 
         const outStream = fs.createWriteStream(partPath, { flags: 'wx' });
@@ -372,6 +401,7 @@ export class MirrorNetworkClient {
             }
             hash256.update(chunk);
             hash1.update(chunk);
+            hash512?.update(chunk);
             opts.onProgress?.(downloaded, total, sourceLabel);
             if (!outStream.write(chunk)) {
               nodeStream.pause();
@@ -392,6 +422,7 @@ export class MirrorNetworkClient {
 
         const actualSha256 = hash256.digest('hex');
         const actualSha1 = hash1.digest('hex');
+        const actualSha512 = hash512?.digest('hex');
 
         if (expectedSize !== undefined && downloaded !== expectedSize) {
           throw new Error(`Несовпадение размера: получено ${downloaded}, ожидалось ${expectedSize}`);
@@ -401,6 +432,9 @@ export class MirrorNetworkClient {
         }
         if (opts.expectedSha1 && actualSha1 !== opts.expectedSha1.toLowerCase()) {
           throw new Error('Несовпадение SHA-1');
+        }
+        if (opts.expectedSha512 && actualSha512 !== opts.expectedSha512.toLowerCase()) {
+          throw new Error('Несовпадение SHA-512');
         }
 
         renameSyncWithRetry(partPath, opts.destPath);

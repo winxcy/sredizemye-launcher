@@ -35,6 +35,7 @@ import { XmclGameEngine } from './runtime/xmcl-engine';
 import { pingMinecraftServer } from './network/server-ping';
 import { Ed25519LauncherUpdater } from './updater/ed25519-updater';
 import { VoiceBridgeClient } from './voice/voice-bridge-client';
+import { ModrinthContentManager } from './content/modrinth-content';
 
 export interface OrchestratorOptions {
   dataDir: string;
@@ -124,6 +125,7 @@ export class LauncherOrchestrator {
   readonly gameEngine: XmclGameEngine;
   readonly updater: Ed25519LauncherUpdater;
   readonly voiceBridge: VoiceBridgeClient;
+  readonly content: ModrinthContentManager;
 
   private settingsPath: string;
   private settings: LauncherSettings;
@@ -192,6 +194,33 @@ export class LauncherOrchestrator {
       () => this.activeManifest?.server?.bluemapUrl ?? DEFAULT_SERVER.bluemapUrl,
       () => this.auth.getCurrentAccount(),
     );
+    this.content = new ModrinthContentManager({
+      dataDir: opts.dataDir,
+      net: this.net,
+      logger: this.logger,
+      getGameDir: (id) => this.getInstanceGameDir(id),
+      getInstanceId: () => this.activeManifest?.instanceId ?? 'sredizemye-s1-1.21.1',
+      getMinecraftVersion: () => this.activeManifest?.minecraft ?? '1.21.1',
+      hasIrisMod: () =>
+        Boolean(
+          this.activeManifest?.files.some(
+            (f) =>
+              /^mods\/(?:iris|oculus)(?:[-_+].*)?\.jar$/i.test(f.path),
+          ),
+        ),
+      isGameLocked: () => this.isBusy || this.applyingLauncherUpdate || this.currentGameProc !== null,
+      ensureUserPrefsMigrated: (targetInstanceId) => {
+        if (
+          this.activeManifest &&
+          this.activeManifest.instanceId === targetInstanceId &&
+          this.activeManifest.copyUserPrefsFrom
+        ) {
+          const prevDir = path.join(this.opts.dataDir, 'instances', this.activeManifest.copyUserPrefsFrom);
+          const nextDir = this.getInstanceGameDir(targetInstanceId);
+          this.syncer.migrateUserPrefsIfNewInstance(prevDir, nextDir);
+        }
+      },
+    });
 
     this.hydrateFromCache();
   }
@@ -555,6 +584,7 @@ export class LauncherOrchestrator {
     }
 
     this.isBusy = true;
+    await this.content.abortAndWaitAllInstalls();
     this.lastCrash = null;
     this.launchAbort = new AbortController();
     const signal = this.launchAbort.signal;

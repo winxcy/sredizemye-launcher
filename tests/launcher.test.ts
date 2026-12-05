@@ -31,7 +31,19 @@ import { Ed25519LauncherUpdater, currentPlatformKey } from '../src/main/updater/
 import { pingMinecraftServer } from '../src/main/network/server-ping';
 import { diagnoseMinecraftCrash } from '../src/main/orchestrator';
 import { buildAuthlibJvmArgs } from '../src/main/runtime/xmcl-engine';
-import { ELY_BY, isVoiceBridgeAllowedAccount } from '../src/shared/constants';
+import { ELY_BY, isAdminAccount, isVoiceBridgeAllowedAccount } from '../src/shared/constants';
+import {
+  readActiveResourcePacks,
+  readActiveShader,
+  sanitizeExistingContentEntry,
+  sanitizeZipFilename,
+  setActiveShader,
+  setResourcePackEnabled,
+} from '../src/main/content/game-content-config';
+import {
+  ModrinthContentManager,
+  validateModrinthDownloadUrl,
+} from '../src/main/content/modrinth-content';
 import {
   buildOutboundFlushFrame,
   buildOutboundVoiceFrame,
@@ -902,5 +914,338 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
         members: [{ uuid: 'u1', name: 't0nuki' }],
       },
     ]);
+  });
+
+  it('locks admin folder check and manages iris.properties & options.txt safely', () => {
+    expect(isAdminAccount(null)).toBe(false);
+    expect(isAdminAccount({ type: 'ely', uuid: '24a4faf3-41b2-47b8-9aed-f61e7d12ee79' })).toBe(false);
+    expect(isAdminAccount({ type: 'ely', uuid: 'd859c12d-e361-4242-92c8-c870c010eb02' })).toBe(true);
+
+    expect(sanitizeZipFilename('ComplementaryReimagined_r5.10.1.zip')).toBe(
+      'ComplementaryReimagined_r5.10.1.zip',
+    );
+    expect(() => sanitizeZipFilename(' leading-space.zip')).toThrow();
+    expect(sanitizeExistingContentEntry(' Pack.zip')).toBe(' Pack.zip');
+    expect(() => sanitizeZipFilename('evil-mod.jar')).toThrow(/\.zip/);
+    expect(() => sanitizeZipFilename('../escape.zip')).toThrow();
+    expect(() => sanitizeZipFilename('sub/dir.zip')).toThrow();
+    expect(() => sanitizeZipFilename('CON.zip')).toThrow();
+
+    expect(() =>
+      validateModrinthDownloadUrl('https://cdn.modrinth.com/data/abc/versions/1/pack.zip'),
+    ).not.toThrow();
+    expect(() =>
+      validateModrinthDownloadUrl('https://evil.example.com/pack.zip'),
+    ).toThrow(/Недоверенный источник/);
+    expect(() =>
+      validateModrinthDownloadUrl('http://cdn.modrinth.com/pack.zip'),
+    ).toThrow(/Недоверенный источник/);
+
+    const gameDir = mkTempDir('srz-content-cfg-');
+    expect(readActiveShader(gameDir)).toBeNull();
+
+    // Preserves existing keys in config/iris.properties
+    fs.mkdirSync(path.join(gameDir, 'config'), { recursive: true });
+    fs.writeFileSync(
+      path.join(gameDir, 'config', 'iris.properties'),
+      '# Header\nmaxShadowRenderDistance=16\nenableShaders=false\nshaderPack=\n',
+      'utf8',
+    );
+    setActiveShader(gameDir, 'BSL_v10.1.8.zip');
+    expect(readActiveShader(gameDir)).toBe('BSL_v10.1.8.zip');
+    const irisRaw = fs.readFileSync(path.join(gameDir, 'config', 'iris.properties'), 'utf8');
+    expect(irisRaw).toContain('maxShadowRenderDistance=16');
+    expect(irisRaw).toContain('enableShaders=true');
+
+    // Preserves leading space and escapes non-ASCII (Cyrillic) shader names for Java Properties
+    setActiveShader(gameDir, ' Шейдер_Тест.zip');
+    expect(readActiveShader(gameDir)).toBe(' Шейдер_Тест.zip');
+    expect(fs.readFileSync(path.join(gameDir, 'config', 'iris.properties'), 'utf8')).toContain(
+      'shaderPack=\\ \\u0428\\u0435\\u0439\\u0434\\u0435\\u0440_\\u0422\\u0435\\u0441\\u0442.zip',
+    );
+
+    setActiveShader(gameDir, null);
+    expect(readActiveShader(gameDir)).toBeNull();
+
+    // Preserves existing keys in options.txt and toggles resourcePacks cleanly
+    fs.writeFileSync(
+      path.join(gameDir, 'options.txt'),
+      'fov:0.5\nresourcePacks:["vanilla","mod_resources"]\nguiScale:2\n',
+      'utf8',
+    );
+    setResourcePackEnabled(gameDir, 'FreshAnimations_v1.11.2.zip', true);
+    expect(readActiveResourcePacks(gameDir)).toEqual(['FreshAnimations_v1.11.2.zip']);
+    setResourcePackEnabled(gameDir, 'FreshAnimations_v1.11.2.zip', true); // idempotent dedup
+    expect(readActiveResourcePacks(gameDir)).toEqual(['FreshAnimations_v1.11.2.zip']);
+
+    setResourcePackEnabled(gameDir, 'FreshAnimations_v1.11.2.zip', false);
+    expect(readActiveResourcePacks(gameDir)).toEqual([]);
+    const optRaw = fs.readFileSync(path.join(gameDir, 'options.txt'), 'utf8');
+    expect(optRaw).toContain('fov:0.5');
+    expect(optRaw).toContain('guiScale:2');
+    expect(optRaw).toContain('resourcePacks:["vanilla","mod_resources"]');
+
+    // Migration clears stale active shader if shaderpacks/<name> is absent in new season
+    const dataDir = mkTempDir('srz-migrate-shader-');
+    const syncer = new PackSyncer(dataDir, new MirrorNetworkClient(new LauncherLogger(path.join(dataDir, 'logs')), 'auto'), new LauncherLogger(path.join(dataDir, 'logs')));
+    const nextDir = mkTempDir('srz-next-season-');
+    setActiveShader(gameDir, 'BSL_v10.1.8.zip');
+    syncer.migrateUserPrefsIfNewInstance(gameDir, nextDir);
+    expect(readActiveShader(nextDir)).toBeNull();
+    expect(fs.readFileSync(path.join(nextDir, 'config', 'iris.properties'), 'utf8')).toContain(
+      'maxShadowRenderDistance=16',
+    );
+  });
+
+  it('searches, verifies SHA-512, installs, toggles, and removes Modrinth shaders & resourcepacks', async () => {
+    const cryptoMod = await import('crypto');
+    const shaderPayload = Buffer.from('PK\x03\x04shader-zip-content', 'binary');
+    const shaderSha1 = cryptoMod.createHash('sha1').update(shaderPayload).digest('hex');
+    const shaderSha512 = cryptoMod.createHash('sha512').update(shaderPayload).digest('hex');
+
+    const rpPayload = Buffer.from('PK\x03\x04resourcepack-zip-content', 'binary');
+    const rpSha1 = cryptoMod.createHash('sha1').update(rpPayload).digest('hex');
+    const rpSha512 = cryptoMod.createHash('sha512').update(rpPayload).digest('hex');
+
+    let serverPort = 0;
+    const srv = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', `http://127.0.0.1:${serverPort}`);
+      if (url.pathname === '/v2/search') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            total_hits: 1,
+            hits: [
+              {
+                project_id: 'HVnmMxH1',
+                slug: 'complementary-reimagined',
+                title: 'Complementary Reimagined',
+                description: 'Best shader',
+                author: 'EminGT',
+                icon_url: 'https://cdn.modrinth.com/icon.png',
+                downloads: 500000,
+                categories: ['iris'],
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/v2/project/HVnmMxH1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'HVnmMxH1',
+            slug: 'complementary-reimagined',
+            title: 'Complementary Reimagined',
+            project_type: 'shader',
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/v2/project/HVnmMxH1/version') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify([
+            {
+              id: 'verSh1',
+              version_number: 'r5.10.1',
+              version_type: 'release',
+              files: [
+                {
+                  filename: 'ComplementaryReimagined_r5.10.1.zip',
+                  url: `http://127.0.0.1:${serverPort}/cdn/ComplementaryReimagined_r5.10.1.zip`,
+                  size: shaderPayload.length,
+                  primary: true,
+                  hashes: { sha1: shaderSha1, sha512: shaderSha512 },
+                },
+              ],
+            },
+          ]),
+        );
+        return;
+      }
+      if (url.pathname === '/v2/project/BadModId') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'BadModId',
+            slug: 'evil-mod',
+            title: 'Evil Mod',
+            project_type: 'mod',
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/v2/project/50dA9Sha') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: '50dA9Sha',
+            slug: 'fresh-animations',
+            title: 'Fresh Animations',
+            project_type: 'resourcepack',
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/v2/project/50dA9Sha/version') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify([
+            {
+              id: 'verRp1',
+              version_number: '1.11.2',
+              version_type: 'release',
+              files: [
+                {
+                  filename: 'FreshAnimations_v1.11.2.zip',
+                  url: `http://127.0.0.1:${serverPort}/cdn/FreshAnimations_v1.11.2.zip`,
+                  size: rpPayload.length,
+                  primary: true,
+                  hashes: { sha1: rpSha1, sha512: rpSha512 },
+                },
+              ],
+            },
+          ]),
+        );
+        return;
+      }
+      if (url.pathname === '/v2/project/NoHashId') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'NoHashId',
+            slug: 'no-hash',
+            title: 'No Hash Shader',
+            project_type: 'shader',
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/v2/project/NoHashId/version') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify([
+            {
+              id: 'verNoHash',
+              version_number: '1.0',
+              version_type: 'release',
+              files: [
+                {
+                  filename: 'NoHash.zip',
+                  url: `http://127.0.0.1:${serverPort}/cdn/ComplementaryReimagined_r5.10.1.zip`,
+                  size: shaderPayload.length,
+                  primary: true,
+                  hashes: {},
+                },
+              ],
+            },
+          ]),
+        );
+        return;
+      }
+      if (url.pathname === '/cdn/ComplementaryReimagined_r5.10.1.zip') {
+        res.writeHead(200, { 'Content-Type': 'application/zip' });
+        res.end(shaderPayload);
+        return;
+      }
+      if (url.pathname === '/cdn/FreshAnimations_v1.11.2.zip') {
+        res.writeHead(200, { 'Content-Type': 'application/zip' });
+        res.end(rpPayload);
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+
+    await new Promise<void>((resolve) => {
+      srv.listen(0, '127.0.0.1', () => {
+        serverPort = (srv.address() as net.AddressInfo).port;
+        resolve();
+      });
+    });
+
+    try {
+      const dataDir = mkTempDir('srz-modrinth-data-');
+      const gameDir = path.join(dataDir, 'instances', 'sredizemye-s1-1.21.1');
+      fs.mkdirSync(gameDir, { recursive: true });
+      const logger = new LauncherLogger(path.join(dataDir, 'logs'));
+      const netClient = new MirrorNetworkClient(logger, 'auto');
+      let gameRunning = false;
+
+      const mgr = new ModrinthContentManager({
+        dataDir,
+        net: netClient,
+        logger,
+        getGameDir: () => gameDir,
+        getInstanceId: () => 'sredizemye-s1-1.21.1',
+        getMinecraftVersion: () => '1.21.1',
+        hasIrisMod: () => false,
+        isGameLocked: () => gameRunning,
+        apiBaseUrl: `http://127.0.0.1:${serverPort}/v2`,
+        allowedCdnOrigin: `http://127.0.0.1:${serverPort}`,
+      });
+
+      const searchRes = await mgr.search({ kind: 'shader', query: 'complementary' });
+      expect(searchRes.ok).toBe(true);
+      expect(searchRes.hits).toHaveLength(1);
+      expect(searchRes.hits[0].title).toBe('Complementary Reimagined');
+
+      // Anti-mod-injection check: reject project_type: "mod"
+      const rejectedMod = await mgr.install('shader', 'BadModId');
+      expect(rejectedMod.ok).toBe(false);
+      expect(rejectedMod.error).toMatch(/тип mod/i);
+
+      // Digest enforcement check: reject versions missing sha1 & sha512
+      const rejectedNoHash = await mgr.install('shader', 'NoHashId');
+      expect(rejectedNoHash.ok).toBe(false);
+      expect(rejectedNoHash.error).toMatch(/контрольной суммой/i);
+
+      // Collision check: pre-existing manual file must NOT be overwritten; install disambiguates filename
+      fs.mkdirSync(path.join(gameDir, 'shaderpacks'), { recursive: true });
+      fs.writeFileSync(
+        path.join(gameDir, 'shaderpacks', 'ComplementaryReimagined_r5.10.1.zip'),
+        'manual-pack-data',
+        'utf8',
+      );
+      const shRes = await mgr.install('shader', 'HVnmMxH1');
+      expect(shRes.ok).toBe(true);
+      expect(shRes.installedFilename).toBe('ComplementaryReimagined_r5.10.1-HVnmMxH1.zip');
+      expect(
+        fs.readFileSync(path.join(gameDir, 'shaderpacks', 'ComplementaryReimagined_r5.10.1.zip'), 'utf8'),
+      ).toBe('manual-pack-data');
+      expect(readActiveShader(gameDir)).toBe('ComplementaryReimagined_r5.10.1-HVnmMxH1.zip');
+
+      // Install resourcepack + auto-enable
+      const rpRes = await mgr.install('resourcepack', '50dA9Sha');
+      expect(rpRes.ok).toBe(true);
+      expect(readActiveResourcePacks(gameDir)).toEqual(['FreshAnimations_v1.11.2.zip']);
+
+      // Expected instance mismatch guard
+      const wrongInst = await mgr.setShader(null, 'other-season');
+      expect(wrongInst.ok).toBe(false);
+
+      // Block mutations while game is running
+      gameRunning = true;
+      const blocked = await mgr.setShader(null);
+      expect(blocked.ok).toBe(false);
+      gameRunning = false;
+
+      // Remove managed shader -> clears iris.properties active selection & leaves manual file intact
+      const rmRes = await mgr.remove('shader', 'ComplementaryReimagined_r5.10.1-HVnmMxH1.zip');
+      expect(rmRes.ok).toBe(true);
+      expect(readActiveShader(gameDir)).toBeNull();
+      expect(rmRes.installed?.shaders.map((s) => s.filename)).toEqual([
+        'ComplementaryReimagined_r5.10.1.zip',
+      ]);
+
+      // Reject deletion of unmanaged/manual files or directories
+      const rmManual = await mgr.remove('shader', 'ComplementaryReimagined_r5.10.1.zip');
+      expect(rmManual.ok).toBe(false);
+      expect(fs.existsSync(path.join(gameDir, 'shaderpacks', 'ComplementaryReimagined_r5.10.1.zip'))).toBe(true);
+    } finally {
+      srv.close();
+    }
   });
 });
