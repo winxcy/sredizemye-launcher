@@ -29,7 +29,7 @@ import { TokenStore, type SecretCipher } from '../src/main/auth/token-store';
 import { ElyAuthService } from '../src/main/auth/ely-yggdrasil';
 import { Ed25519LauncherUpdater, currentPlatformKey } from '../src/main/updater/ed25519-updater';
 import { pingMinecraftServer } from '../src/main/network/server-ping';
-import { diagnoseMinecraftCrash } from '../src/main/orchestrator';
+import { diagnoseMinecraftCrash, LauncherOrchestrator } from '../src/main/orchestrator';
 import { buildAuthlibJvmArgs } from '../src/main/runtime/xmcl-engine';
 import { ELY_BY, isAdminAccount, isVoiceBridgeAllowedAccount } from '../src/shared/constants';
 import {
@@ -1247,5 +1247,20 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     } finally {
       srv.close();
     }
+  });
+
+  it('reports isGameWindowReady=false on initial orchestrator bootstrap state', () => {
+    const dataDir = mkTempDir('srz-orch-boot-');
+    const orch = new LauncherOrchestrator({
+      dataDir,
+      appVersion: '1.0.8',
+      cipher: mockCipher,
+      packPublicKeyPem: null,
+      launcherPublicKeyPem: null,
+      requireSignature: false,
+    });
+    const boot = orch.getBootstrapState();
+    expect(boot.isGameRunning).toBe(false);
+    expect(boot.isGameWindowReady).toBe(false);
   });
 });

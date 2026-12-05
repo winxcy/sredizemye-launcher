@@ -7,6 +7,7 @@ interface Props {
   model?: 'classic' | 'slim';
   width?: number;
   height?: number;
+  onDoubleClick?: () => void;
 }
 
 function createDefaultRangerSkinDataUrl(): string {
@@ -56,10 +57,16 @@ function createDefaultRangerSkinDataUrl(): string {
   return c.toDataURL('image/png');
 }
 
-const Fallback2DHead: React.FC<{ skinSrc: string; width: number; height: number }> = ({
+const Fallback2DHead: React.FC<{
+  skinSrc: string;
+  width: number;
+  height: number;
+  onDoubleClick?: () => void;
+}> = ({
   skinSrc,
   width,
   height,
+  onDoubleClick,
 }) => {
   const headCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -84,7 +91,9 @@ const Fallback2DHead: React.FC<{ skinSrc: string; width: number; height: number 
   return (
     <div
       style={{ width, height }}
-      className="flex flex-col items-center justify-center gap-2 text-center p-3"
+      onDoubleClick={onDoubleClick}
+      title="2× клик — мини-игра"
+      className="flex flex-col items-center justify-center gap-2 text-center p-3 cursor-pointer"
     >
       <canvas
         ref={headCanvasRef}
@@ -104,6 +113,7 @@ export const SkinViewer3D: React.FC<Props> = ({
   model = 'classic',
   width = 180,
   height = 200,
+  onDoubleClick,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewerRef = useRef<SkinViewer | null>(null);
@@ -218,16 +228,17 @@ export const SkinViewer3D: React.FC<Props> = ({
         skinSrc={skinDataUrl || fallbackSkinRef.current || ''}
         width={width}
         height={height}
+        onDoubleClick={onDoubleClick}
       />
     );
   }
 
   return (
-    <div className="relative flex items-center justify-center">
+    <div className="relative flex items-center justify-center" onDoubleClick={onDoubleClick}>
       <canvas
         ref={canvasRef}
         className="cursor-grab active:cursor-grabbing"
-        title="Потяните, чтобы покрутить скин"
+        title="Потяните, чтобы покрутить · 2× клик — мини-игра"
       />
     </div>
   );

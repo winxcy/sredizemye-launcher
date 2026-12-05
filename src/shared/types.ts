@@ -264,6 +264,7 @@ export interface AppBootstrapState {
   launcherUpdate: LauncherUpdateInfo | null;
   progress: LaunchProgress;
   isGameRunning: boolean;
+  isGameWindowReady: boolean;
   serverPing: ServerPingResult | null;
   offlineModeBanner: string | null;
   displacedMods: string[];

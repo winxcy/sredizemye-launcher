@@ -147,6 +147,7 @@ export class LauncherOrchestrator {
   };
 
   private currentGameProc: ChildProcess | null = null;
+  private gameWindowReady = false;
   private launchAbort: AbortController | null = null;
   private isBusy = false;
   private applyingLauncherUpdate = false;
@@ -378,6 +379,7 @@ export class LauncherOrchestrator {
       launcherUpdate: this.launcherUpdate,
       progress: this.progress,
       isGameRunning: this.currentGameProc !== null,
+      isGameWindowReady: this.gameWindowReady,
       serverPing: this.serverPing,
       offlineModeBanner: this.offlineModeBanner,
       displacedMods: [...this.displacedMods],
@@ -584,6 +586,7 @@ export class LauncherOrchestrator {
     }
 
     this.isBusy = true;
+    this.gameWindowReady = false;
     await this.content.abortAndWaitAllInstalls();
     this.lastCrash = null;
     this.launchAbort = new AbortController();
@@ -775,6 +778,7 @@ export class LauncherOrchestrator {
         prefetchedElyMetaBase64: prefetchedMeta,
         customJvmArgs: this.settings.customJvmArgs,
         onWindowReady: () => {
+          this.gameWindowReady = true;
           this.emitProgress({
             stage: 'running',
             message: 'Игра запущена',
@@ -788,6 +792,7 @@ export class LauncherOrchestrator {
         },
         onExit: ({ code, crashReportLocation }) => {
           this.currentGameProc = null;
+          this.gameWindowReady = false;
           this.isBusy = false;
           if (code !== 0 && code !== null) {
             const recentTail = this.logger
@@ -837,6 +842,7 @@ export class LauncherOrchestrator {
     } catch (err) {
       const isCancelled = signal.aborted || (err instanceof Error && err.name === 'AbortError');
       this.currentGameProc = null;
+      this.gameWindowReady = false;
       this.isBusy = false;
       this.launchAbort = null;
 

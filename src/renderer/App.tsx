@@ -37,6 +37,7 @@ import { LogsDrawer } from './components/LogsDrawer';
 import { CrashModal } from './components/CrashModal';
 import { VoiceChatPanel } from './components/VoiceChatPanel';
 import { ContentBrowserPanel } from './components/ContentBrowserPanel';
+import { BlockExpressModal } from './components/BlockExpressModal';
 
 function Wordmark({ className, src = wordmarkImg }: { className: string; src?: string }) {
   return (
@@ -114,6 +115,7 @@ export const App: React.FC = () => {
   const [mapState, setMapState] = useState<MapViewState>({ loading: false, error: null });
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [contentOpen, setContentOpen] = useState(false);
+  const [miniGameOpen, setMiniGameOpen] = useState(false);
   const [voiceState, setVoiceState] = useState<VoiceBridgeState>({
     status: 'disconnected',
     error: null,
@@ -122,6 +124,7 @@ export const App: React.FC = () => {
   });
   const mapHostRef = useRef<HTMLDivElement | null>(null);
   const wasGameRunningRef = useRef(false);
+  const wasWindowReadyRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -137,6 +140,7 @@ export const App: React.FC = () => {
       setState(st);
       setProgress(st.progress);
       wasGameRunningRef.current = st.isGameRunning;
+      wasWindowReadyRef.current = st.isGameWindowReady;
     });
     api.getRecentLogs().then(setLogs);
 
@@ -157,10 +161,14 @@ export const App: React.FC = () => {
         setMapOpen(false);
         setVoiceOpen(false);
       }
+      if (st.isGameWindowReady && !wasWindowReadyRef.current) {
+        setMiniGameOpen(false);
+      }
       if (!isVoiceBridgeAllowedAccount(st.account)) {
         setVoiceOpen(false);
       }
       wasGameRunningRef.current = st.isGameRunning;
+      wasWindowReadyRef.current = st.isGameWindowReady;
     });
     const offMap = api.onMapState((ms) => setMapState(ms));
     const offVoice = api.onVoiceState((vs) => setVoiceState(vs));
@@ -223,7 +231,12 @@ export const App: React.FC = () => {
   }, [mapOpen, activeBluemapUrl]);
 
   const hasMapOverlay =
-    settingsOpen || logsOpen || loginOpen || Boolean(state?.lastCrash) || Boolean(mapState.error);
+    settingsOpen ||
+    logsOpen ||
+    loginOpen ||
+    miniGameOpen ||
+    Boolean(state?.lastCrash) ||
+    Boolean(mapState.error);
 
   useEffect(() => {
     if (!mapOpen) return;
@@ -234,6 +247,8 @@ export const App: React.FC = () => {
   const isBusy =
     applyingUpdate ||
     (progress.stage !== 'idle' && progress.stage !== 'error' && progress.stage !== 'running');
+  const isPreparingGame = isBusy || (Boolean(state?.isGameRunning) && !state?.isGameWindowReady);
+  const showSkinGameHint = isPreparingGame && !miniGameOpen;
 
   const openLoginDialog = (opts?: {
     continueToPlay?: boolean;
@@ -473,6 +488,23 @@ export const App: React.FC = () => {
             {/* Open 3D Character Pedestal */}
             <div className="flex flex-col items-center">
               <div className="relative flex items-center justify-center w-full">
+                {showSkinGameHint && (
+                  <div
+                    role="status"
+                    className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 z-20 w-[170px] bg-[#141d18]/95 border border-[#64bd86]/70 px-2.5 py-1.5 text-center shadow-[0_8px_22px_rgba(0,0,0,0.65)]"
+                  >
+                    <div className="text-[11px] font-bold text-white leading-tight">
+                      Нажми два раза на скин!
+                    </div>
+                    <div className="text-[10px] text-[#8ad7a7] leading-tight mt-0.5">
+                      Мини-игра пока идёт загрузка
+                    </div>
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-1/2 -bottom-[5px] -translate-x-1/2 w-2 h-2 rotate-45 bg-[#141d18] border-r border-b border-[#64bd86]/70"
+                    />
+                  </div>
+                )}
                 <div
                   className="pointer-events-none absolute inset-x-2 top-3 bottom-1 rounded-full opacity-75"
                   style={{
@@ -486,6 +518,7 @@ export const App: React.FC = () => {
                   model={state.account?.skinModel ?? 'classic'}
                   width={170}
                   height={215}
+                  onDoubleClick={() => setMiniGameOpen(true)}
                 />
                 <div
                   className="pointer-events-none absolute bottom-1.5 w-24 h-2.5 rounded-full"
@@ -1207,6 +1240,13 @@ export const App: React.FC = () => {
           onOpenLogs={() => setLogsOpen(true)}
         />
       )}
+
+      <BlockExpressModal
+        open={miniGameOpen}
+        onClose={() => setMiniGameOpen(false)}
+        progress={progress}
+        isPreparingGame={isPreparingGame}
+      />
     </div>
   );
 };
