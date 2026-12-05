@@ -117,7 +117,7 @@ disableUnchangedChunkCheck = false
 [common.multiThreading]
 #
 # How many threads should be used by Distant Horizons?
-numberOfThreads = 2
+numberOfThreads = 1
 #
 # A value between 1.0 and 0.0 that represents the percentage
 # of time each thread can run before going idle.
@@ -131,7 +131,7 @@ threadRunTimeRatio = "0.75"
 #
 # You probably don't need to change this unless you are also
 # running C2ME and are seeing thread starvation in either C2ME or DH.
-threadPriority = 4
+threadPriority = 3
 
 [common.logging]
 #
@@ -495,17 +495,17 @@ positionFinderMarginPercent = "0.0"
 [client.advanced.graphics]
 #
 # Enabling Anti-Aliasing smooths edges and reduces flickering when moving.
-enableAntiAliasing = true
+enableAntiAliasing = false
 #
 # Enable Screen Space Ambient Occlusion
-enableSsao = true
+enableSsao = false
 #
 # If true some vanilla graphics settings will be automatically changed
 # during DH setup to provide a better experience.
 #
 # IE disabling vanilla clouds (which render on top of DH LODs),
 # and chunk fading (DH already fades MC chunks)
-overrideVanillaGraphicsSettings = true
+overrideVanillaGraphicsSettings = false
 
 [client.advanced.graphics.culling]
 #
@@ -628,7 +628,7 @@ maxTexturedLodDetailLevel = 2
 # Only applies to high detail LODs where the texture is actually visible,
 # distant LODs always use flat colors.
 # Some shader packs nay not have an affect.
-enableTexturedLods = true
+enableTexturedLods = false
 #
 # A comma separated list of block resource locations
 # that DH won't render textures on.
@@ -683,13 +683,13 @@ noiseIntensity = "0.05"
 # If false all LODs render as full cubes.
 #
 # Only applies to the highest detail LODs.
-enableBlockModels = true
+enableBlockModels = false
 #
 # If true blocks without collision (plants, flowers)
 # also render with their block model.
 #
 # Turned off when LOD block models are turned off.
-enableNonCollidingBlockModels = true
+enableNonCollidingBlockModels = false
 #
 # A comma separated list of block resource locations
 # that DH won't render with their model.
@@ -780,7 +780,7 @@ enableMultiLayerClouds = true
 #
 # Fastest: CHUNK
 # Fanciest: BLOCK
-maxHorizontalResolution = "BLOCK"
+maxHorizontalResolution = "TWO_BLOCKS"
 #
 # If true LODs will fade away as you get closer to them.
 # If false LODs will cut off abruptly at a set distance from the camera.
@@ -830,14 +830,14 @@ saturationMultiplier = "1.0"
 #
 # Lowest Quality: HEIGHT_MAP
 # Highest Quality: PIXEL_ART
-verticalQuality = "MEDIUM"
+verticalQuality = "LOW"
 #
 # The radius of the mod's render distance. (measured in chunks)
 #
 # Note: this is a best effort number.
 # The actual render distance may be above or below this number
 # depending on your other graphic settings.
-lodChunkRenderDistanceRadius = 128
+lodChunkRenderDistanceRadius = 96
 #
 # How should the sides and bottom of grass block LODs render?
 #
@@ -852,7 +852,7 @@ grassSideRendering = "GRASS_TOP_BLOCK"
 #
 # Higher settings will increase the distance between drops
 # but will increase memory and GPU usage.
-horizontalQuality = "MEDIUM"
+horizontalQuality = "LOW"
 #
 # How should LOD transparency be handled.
 #
@@ -866,7 +866,7 @@ transparency = "COMPLETE"
 # '0' equals to Vanilla Biome Blending of '1x1' or 'OFF',
 # '1' equals to Vanilla Biome Blending of '3x3',
 # '2' equals to Vanilla Biome Blending of '5x5'...
-lodBiomeBlending = 3
+lodBiomeBlending = 1
 #
 # How should vanilla Minecraft fade into Distant Horizons LODs?
 #
@@ -882,7 +882,7 @@ vanillaFadeMode = "NONE"
 #
 # When zoomed in LODs will load to the same detail level
 # they would have if you were close to them.
-increaseQualityWhenZoomedIn = true
+increaseQualityWhenZoomedIn = false
 
 [client.advanced.graphics.fog]
 #

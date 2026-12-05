@@ -23,6 +23,7 @@ profiles:
     wordmarkUrl: "https://winxcy.github.io/sredizemye-launcher/branding/wordmark-moss.png"
     announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Стройте дирижабли Create: Aeronautics, общайтесь в голосовом чате и исследуйте 3D-карту мира."
     changelog:
+      - "Оптимизирован пресет Distant Horizons и SSRD для слабых ПК и встроенной графики (96/48 чанков, отключены тяжёлые SSAO/AA/3D-модели LOD)"
       - "Исправлен сбой рендера Distant Horizons 3.4 на macOS и включён приём серверных LOD-чанков"
       - "Добавлены Distant Horizons 3.4 и SSRD — преднастроенная дальняя прорисовка мира (128 чанков) и дирижаблей Create: Aeronautics (64 чанка) с поддержкой с сервера"
       - "Серверная прорисовка повышена до 14 чанков с умным авто-масштабированием до 8 под нагрузкой (ServerCore)"
@@ -31,7 +32,7 @@ profiles:
       - "Новые фирменные сплеши, статичный фон главного меню и единое название «Средиземье»"
     instanceId: sredizemye-s1-1.21.1
     copyUserPrefsFrom: null
-    version: "1.0.9"
+    version: "1.0.10"
     minecraft: "1.21.1"
     loader:
       type: neoforge      # neoforge | fabric | forge | vanilla
