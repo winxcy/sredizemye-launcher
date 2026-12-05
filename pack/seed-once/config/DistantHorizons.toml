@@ -310,7 +310,7 @@ chunkGeneratorMode = "PRE_EXISTING_ONLY"
 #
 # DISABLED
 # No distant terrain will be generated.
-generatorPlan = "DISABLED"
+generatorPlan = "CHUNKS_ONLY"
 #
 # If true and the player/camera is moving quickly
 # Distant Horizons will pause world gen to improve loading speed
@@ -744,7 +744,7 @@ earthCurveRatio = 0
 dimensionEnabledCloudRenderingCsv = "minecraft:overworld"
 #
 # If true LOD clouds will be rendered.
-enableCloudRendering = true
+enableCloudRendering = false
 #
 # If true LOD beacon beams will be rendered wider at extreme distances,
 # making them easier to see.
@@ -757,11 +757,11 @@ expandDistantBeacons = true
 beaconRenderHeight = 6000
 #
 # If true LOD beacon beams will be rendered.
-enableBeaconRendering = true
+enableBeaconRendering = false
 #
 # If true non terrain objects will be rendered by DH.
 # i.e. beacon beams and clouds.
-enableGenericRendering = true
+enableGenericRendering = false
 #
 # False = DH will render a single layer of clouds, like vanilla Minecraft.
 # True = DH will render 3 layers of clouds at different heights.
