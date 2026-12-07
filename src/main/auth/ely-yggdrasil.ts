@@ -4,7 +4,56 @@ import type { AccountProfile, LoginRequest, LoginResult, RefreshSkinResult } fro
 import { ELY_BY } from '../../shared/constants';
 import { formatDashedUuid, offlineUuid, sha256Buffer } from '../../shared/crypto';
 import type { LauncherLogger } from '../logger';
+import { renameSyncWithRetry } from '../sync/mirror-net';
 import type { TokenStore } from './token-store';
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const MAX_TEXTURE_BYTES = 2 * 1024 * 1024; // 2 MiB hard cap for skin/cape PNGs
+
+async function readBoundedBuffer(resp: Response, maxBytes: number): Promise<Buffer> {
+  const lenHeader = resp.headers.get('content-length');
+  if (lenHeader) {
+    const declared = Number.parseInt(lenHeader, 10);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new Error(`Текстура превышает допустимый размер (${declared} байт)`);
+    }
+  }
+  if (!resp.body) {
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length > maxBytes) {
+      throw new Error(`Текстура превышает допустимый размер (${buf.length} байт)`);
+    }
+    return buf;
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Текстура превышает допустимый размер (${total} байт)`);
+      }
+      chunks.push(value);
+    }
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function isAllowedTextureUrl(rawUrl: string, skinsBase: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'https:') return true;
+    const baseParsed = new URL(skinsBase);
+    // Allow http:// ONLY when pointing at the same local mock host used in tests
+    return parsed.protocol === 'http:' && parsed.origin === baseParsed.origin;
+  } catch {
+    return false;
+  }
+}
 
 interface ElyAuthResponse {
   accessToken: string;
@@ -40,6 +89,8 @@ export class ElyAuthService {
   private skinsBase: string;
   private authlibMetaUrl: string;
   private prefetchedMetaPath: string;
+  private inflightSessionCheck: { generation: number; promise: Promise<SessionCheckStatus> } | null = null;
+  private cachedAccountMemo: { key: string; profile: AccountProfile } | null = null;
 
   constructor(
     private tokenStore: TokenStore,
@@ -55,33 +106,56 @@ export class ElyAuthService {
     fs.mkdirSync(this.skinCacheDir, { recursive: true });
     fs.mkdirSync(stateDir, { recursive: true });
 
-    // Register any stored access token for automatic log redaction
-    this.logger.registerSecret(this.tokenStore.getAccessToken());
+    // Register any stored access token under its own key for automatic log redaction
+    this.logger.setSecret('ely:accessToken', this.tokenStore.getAccessToken());
+  }
+
+  private readCachedPngDataUrl(hash?: string): string | undefined {
+    if (!hash || !SHA256_HEX_RE.test(hash)) return undefined;
+    const p = path.join(this.skinCacheDir, `${hash.toLowerCase()}.png`);
+    if (!fs.existsSync(p)) return undefined;
+    try {
+      const b64 = fs.readFileSync(p).toString('base64');
+      return `data:image/png;base64,${b64}`;
+    } catch {
+      return undefined;
+    }
   }
 
   getCurrentAccount(): AccountProfile | null {
-    const account = this.tokenStore.getMeta().account;
-    if (!account) return null;
-    if (account.skinHash) {
-      const p = path.join(this.skinCacheDir, `${account.skinHash}.png`);
-      if (fs.existsSync(p)) {
-        const b64 = fs.readFileSync(p).toString('base64');
-        return { ...account, skinDataUrl: `data:image/png;base64,${b64}` };
-      }
+    const meta = this.tokenStore.getMeta();
+    const account = meta.account;
+    if (!account) {
+      this.cachedAccountMemo = null;
+      return null;
     }
-    return account;
+    const memoKey = `${meta.generation}|${account.uuid}|${account.username}|${account.skinHash ?? ''}|${account.capeHash ?? ''}|${account.skinModel}|${account.lastValidatedAt ?? ''}`;
+    if (this.cachedAccountMemo && this.cachedAccountMemo.key === memoKey) {
+      return { ...this.cachedAccountMemo.profile };
+    }
+    const skinDataUrl = this.readCachedPngDataUrl(account.skinHash);
+    const capeDataUrl = this.readCachedPngDataUrl(account.capeHash);
+    const hydrated: AccountProfile = {
+      ...account,
+      ...(skinDataUrl ? { skinDataUrl } : {}),
+      ...(capeDataUrl ? { capeDataUrl } : {}),
+    };
+    this.cachedAccountMemo = { key: memoKey, profile: hydrated };
+    return { ...hydrated };
   }
 
   async loginEly(req: LoginRequest): Promise<LoginResult> {
+    if (!req || typeof req !== 'object' || typeof req.username !== 'string' || typeof req.password !== 'string') {
+      return { ok: false, error: 'Введите логин/email и пароль Ely.by' };
+    }
     const username = req.username.trim();
     if (!username || !req.password) {
       return { ok: false, error: 'Введите логин/email и пароль Ely.by' };
     }
 
     const meta = this.tokenStore.getMeta();
-    const passwordPayload = req.totpToken?.trim()
-      ? `${req.password}:${req.totpToken.trim()}`
-      : req.password;
+    const totp = typeof req.totpToken === 'string' ? req.totpToken.trim() : '';
+    const passwordPayload = totp ? `${req.password}:${totp}` : req.password;
 
     try {
       const resp = await fetch(`${this.authBase}/auth/authenticate`, {
@@ -133,7 +207,9 @@ export class ElyAuthService {
         skinModel: 'classic',
       };
 
-      this.logger.registerSecret(data.accessToken);
+      this.inflightSessionCheck = null;
+      this.cachedAccountMemo = null;
+      this.logger.setSecret('ely:accessToken', data.accessToken);
       const { persistedToken } = this.tokenStore.saveNewAccount(account, data.accessToken);
       if (!persistedToken) {
         this.logger.warn('auth', 'Хранилище ключей ОС недоступно — токен сохранён только на текущую сессию.');
@@ -167,6 +243,9 @@ export class ElyAuthService {
       lastValidatedAt: new Date().toISOString(),
       skinModel: 'classic',
     };
+    this.inflightSessionCheck = null;
+    this.cachedAccountMemo = null;
+    this.logger.clearSecret('ely:accessToken');
     this.tokenStore.saveNewAccount(account);
     this.logger.info('auth', `Оффлайн-профиль выбран: ${account.username} (${account.uuid})`);
     return { ok: true, account };
@@ -175,24 +254,30 @@ export class ElyAuthService {
   async logout(): Promise<void> {
     const meta = this.tokenStore.getMeta();
     const token = this.tokenStore.getAccessToken();
+    this.inflightSessionCheck = null;
+    this.cachedAccountMemo = null;
     // Clear local session FIRST so any concurrent async refreshSkin/launch immediately sees logout!
     this.tokenStore.clear();
-    this.logger.clearSecrets();
 
-    if (meta.account?.type === 'ely' && token) {
-      try {
-        await fetch(`${this.authBase}/auth/invalidate`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            accessToken: token,
-            clientToken: meta.clientToken,
-          }),
-          signal: AbortSignal.timeout(5_000),
-        });
-      } catch {
-        // ignore network errors during logout
+    try {
+      if (meta.account?.type === 'ely' && token) {
+        try {
+          await fetch(`${this.authBase}/auth/invalidate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              accessToken: token,
+              clientToken: meta.clientToken,
+            }),
+            signal: AbortSignal.timeout(5_000),
+          });
+        } catch {
+          // ignore network errors during logout
+        }
       }
+    } finally {
+      // Remove ONLY the Ely token secret — never wipe admin GitHub/Pterodactyl secrets!
+      this.logger.clearSecret('ely:accessToken');
     }
     this.logger.info('auth', 'Выход из аккаунта выполнен.');
   }
@@ -207,6 +292,26 @@ export class ElyAuthService {
       return { status: 'offline-account', account };
     }
 
+    if (this.inflightSessionCheck && this.inflightSessionCheck.generation === meta.generation) {
+      return this.inflightSessionCheck.promise;
+    }
+
+    const gen = meta.generation;
+    const checkPromise = this.runSessionCheck(meta, account);
+    this.inflightSessionCheck = { generation: gen, promise: checkPromise };
+    try {
+      return await checkPromise;
+    } finally {
+      if (this.inflightSessionCheck?.promise === checkPromise) {
+        this.inflightSessionCheck = null;
+      }
+    }
+  }
+
+  private async runSessionCheck(
+    meta: ReturnType<TokenStore['getMeta']>,
+    account: AccountProfile,
+  ): Promise<SessionCheckStatus> {
     const token = this.tokenStore.getAccessToken();
     if (!token) {
       return {
@@ -215,7 +320,7 @@ export class ElyAuthService {
         sessionExpired: true,
       };
     }
-    this.logger.registerSecret(token);
+    this.logger.setSecret('ely:accessToken', token);
 
     try {
       const valResp = await fetch(`${this.authBase}/auth/validate`, {
@@ -231,6 +336,7 @@ export class ElyAuthService {
       if (valResp.status === 200 || valResp.status === 204) {
         const updated: AccountProfile = { ...account, lastValidatedAt: new Date().toISOString() };
         this.tokenStore.updateAccountMetaIfGenerationMatches(meta.generation, updated);
+        this.cachedAccountMemo = null;
         return { status: 'valid', account: updated, accessToken: token };
       }
 
@@ -255,12 +361,13 @@ export class ElyAuthService {
               username: data.selectedProfile.name,
               lastValidatedAt: new Date().toISOString(),
             };
-            this.logger.registerSecret(data.accessToken);
+            this.logger.setSecret('ely:accessToken', data.accessToken);
             const applied = this.tokenStore.updateAccountMetaIfGenerationMatches(
               meta.generation,
               refreshed,
               data.accessToken,
             );
+            this.cachedAccountMemo = null;
             if (!applied) {
               return { status: 'invalid', reason: 'Аккаунт был изменён во время проверки сессии.' };
             }
@@ -334,33 +441,43 @@ export class ElyAuthService {
 
       let skinHash = account.skinHash;
       let skinDataUrl = account.skinDataUrl;
+      let capeHash = texResp.ok ? undefined : account.capeHash;
+      let capeDataUrl = texResp.ok ? undefined : account.capeDataUrl;
 
-      if (skinUrl) {
+      if (skinUrl && isAllowedTextureUrl(skinUrl, this.skinsBase)) {
         const imgResp = await fetch(skinUrl, {
           headers: force ? { 'Cache-Control': 'no-cache' } : undefined,
           signal: AbortSignal.timeout(8_000),
         });
         if (imgResp.ok) {
-          const buf = Buffer.from(await imgResp.arrayBuffer());
+          const buf = await readBoundedBuffer(imgResp, MAX_TEXTURE_BYTES);
           if (buf.length > 64 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
             fetchedFresh = true;
             skinHash = sha256Buffer(buf);
             const cacheFile = path.join(this.skinCacheDir, `${skinHash}.png`);
             if (!fs.existsSync(cacheFile)) {
-              fs.writeFileSync(cacheFile, buf);
+              const tmp = `${cacheFile}.tmp-${process.pid}`;
+              fs.writeFileSync(tmp, buf);
+              renameSyncWithRetry(tmp, cacheFile);
             }
             skinDataUrl = `data:image/png;base64,${buf.toString('base64')}`;
           }
         }
       }
 
-      let capeDataUrl: string | undefined;
-      if (capeUrl) {
+      if (capeUrl && isAllowedTextureUrl(capeUrl, this.skinsBase)) {
         try {
           const capeResp = await fetch(capeUrl, { signal: AbortSignal.timeout(6_000) });
           if (capeResp.ok) {
-            const cbuf = Buffer.from(await capeResp.arrayBuffer());
-            if (cbuf.length > 64 && cbuf[0] === 0x89 && cbuf[1] === 0x50) {
+            const cbuf = await readBoundedBuffer(capeResp, MAX_TEXTURE_BYTES);
+            if (cbuf.length > 64 && cbuf[0] === 0x89 && cbuf[1] === 0x50 && cbuf[2] === 0x4e && cbuf[3] === 0x47) {
+              capeHash = sha256Buffer(cbuf);
+              const capeFile = path.join(this.skinCacheDir, `${capeHash}.png`);
+              if (!fs.existsSync(capeFile)) {
+                const tmp = `${capeFile}.tmp-${process.pid}`;
+                fs.writeFileSync(tmp, cbuf);
+                renameSyncWithRetry(tmp, capeFile);
+              }
               capeDataUrl = `data:image/png;base64,${cbuf.toString('base64')}`;
             }
           }
@@ -372,11 +489,13 @@ export class ElyAuthService {
       const { skinDataUrl: _s, capeDataUrl: _c, ...metaOnly } = {
         ...account,
         skinHash,
+        capeHash,
         skinModel,
       };
 
       // Guard against resurrecting a logged-out or switched account!
       const applied = this.tokenStore.updateAccountMetaIfGenerationMatches(expectedGen, metaOnly);
+      this.cachedAccountMemo = null;
       if (!applied) {
         return { ok: false, fromCache: true, account: this.getCurrentAccount() };
       }
@@ -460,7 +579,9 @@ export class ElyAuthService {
       if (resp.ok) {
         const text = await resp.text();
         JSON.parse(text);
-        fs.writeFileSync(this.prefetchedMetaPath, text, 'utf8');
+        const tmp = `${this.prefetchedMetaPath}.tmp-${process.pid}`;
+        fs.writeFileSync(tmp, text, 'utf8');
+        renameSyncWithRetry(tmp, this.prefetchedMetaPath);
         return Buffer.from(text, 'utf8').toString('base64');
       }
     } catch {

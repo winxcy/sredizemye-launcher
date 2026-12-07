@@ -27,6 +27,7 @@ import {
   Video,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import type {
   AdminBridgeState,
@@ -83,6 +84,17 @@ function formatBytesShort(bytes: number): string {
   return `${Math.round(bytes / 1024)} КБ`;
 }
 
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   adminState,
   activeProfileId,
@@ -108,7 +120,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [manualNick, setManualNick] = useState('');
   const [banTarget, setBanTarget] = useState<{ name: string; uuid?: string } | null>(null);
   const [banReason, setBanReason] = useState('Нарушение правил сервера');
+  const [pendingPlayerConfirm, setPendingPlayerConfirm] = useState<
+    | { type: 'kick'; name: string }
+    | { type: 'op'; name: string; nextOp: boolean }
+    | null
+  >(null);
+  const [confirmDeleteMod, setConfirmDeleteMod] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const consolePreRef = useRef<HTMLPreElement | null>(null);
+  const mountedRef = useRef(true);
 
   // Mods & pack tab state
   const [packConfig, setPackConfig] = useState<AdminPackEditableConfig | null>(null);
@@ -188,21 +208,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setBrandWordmarkUrl(cfg.wordmarkUrl);
   };
 
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+  const onRefreshLauncherUpdatesRef = useRef(onRefreshLauncherUpdates);
+  onRefreshLauncherUpdatesRef.current = onRefreshLauncherUpdates;
+  const planBaseShaRef = useRef(planBaseSha);
+  planBaseShaRef.current = planBaseSha;
+
   const loadRemotePack = async (targetProfile?: string) => {
     const gen = ++loadGenRef.current;
     setRemoteLoadStatus('loading');
     setRemoteLoadError(null);
     try {
       const res = await api.adminLoadRemotePack(targetProfile);
-      if (gen !== loadGenRef.current) return;
+      if (!mountedRef.current || gen !== loadGenRef.current) return;
       if (res.ok && res.config && res.baseRevisionSha) {
-        if (planBaseSha && planBaseSha !== res.baseRevisionSha) {
+        if (planBaseShaRef.current && planBaseShaRef.current !== res.baseRevisionSha) {
           setSyncPlan(null);
           setPlanBaseSha(null);
           setIncludedOptional({});
           setRemovedServerMods({});
           setAddedCustomEntries({});
-          onToast('Ревизия сборки обновилась — старый план модов сброшен');
+          onToastRef.current('Ревизия сборки обновилась — старый план модов сброшен');
         }
         setBaseRevisionSha(res.baseRevisionSha);
         hydratePackConfig(res.config);
@@ -215,33 +242,60 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setRemoteLoadError(res.error || 'Не удалось загрузить pack/pack.yaml из репозитория');
       }
     } catch (err) {
-      if (gen !== loadGenRef.current) return;
+      if (!mountedRef.current || gen !== loadGenRef.current) return;
       setBaseRevisionSha(null);
       setRemoteLoadStatus('error');
       setRemoteLoadError(err instanceof Error ? err.message : String(err));
     }
   };
+  const loadRemotePackRef = useRef(loadRemotePack);
+  loadRemotePackRef.current = loadRemotePack;
+
+  // Track mount status & cleanly disconnect admin bridge on unmount
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadGenRef.current++;
+      api.adminDisconnectBridge().catch(() => {});
+    };
+  }, [api]);
 
   useEffect(() => {
-    api.adminGetSecretsStatus().then((st) => {
-      setSecretsStatus(st);
-      setGhRepoInput(st.githubRepo);
-      setPteroUrlInput(st.pterodactylUrl);
-      setPteroIdInput(st.pterodactylServerId);
-    }).catch(() => {});
-  }, []);
+    let cancelled = false;
+    api
+      .adminGetSecretsStatus()
+      .then((st) => {
+        if (cancelled) return;
+        setSecretsStatus(st);
+        setGhRepoInput(st.githubRepo);
+        setPteroUrlInput(st.pterodactylUrl);
+        setPteroIdInput(st.pterodactylServerId);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
 
   // Reload remote pack and reset server-derived state cleanly whenever active season/profile changes
   useEffect(() => {
+    setPackConfig(null);
+    setBaseRevisionSha(null);
+    setPendingDeploySha(null);
     setServerMods([]);
     setLogLines([]);
     setCommandOutput([]);
+    setPteroRes(null);
+    setPteroBackups([]);
     setBanTarget(null);
+    setPendingPlayerConfirm(null);
+    setConfirmDeleteMod(null);
     setConfirmPower(null);
     resetDrafts();
     api.adminConnectBridge(activeProfileId).catch(() => {});
-    loadRemotePack(activeProfileId);
-  }, [activeProfileId]);
+    loadRemotePackRef.current(activeProfileId);
+  }, [activeProfileId, api]);
 
   const targetProfileMatches =
     !adminState.targetProfileId || !activeProfileId || adminState.targetProfileId === activeProfileId;
@@ -253,43 +307,75 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   }, [scopedSnapshot]);
 
-  // Track exact published commit SHA through GitHub Actions deployment completion
+  // Auto-scroll server console log pane whenever logs or command outputs update
+  useEffect(() => {
+    if (tab !== 'console') return;
+    const pre = consolePreRef.current;
+    if (pre) {
+      pre.scrollTop = pre.scrollHeight;
+    }
+  }, [tab, logLines, commandOutput]);
+
+  // Track exact published commit SHA through GitHub Actions deployment completion (sequential, cancelled-safe)
   useEffect(() => {
     if (!pendingDeploySha) return;
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     let attempts = 0;
-    const id = setInterval(async () => {
+
+    const pollOnce = async () => {
+      if (cancelled) return;
       attempts++;
       try {
         const res = await api.adminGetWorkflows();
-        if (!res.ok || !res.runs) return;
-        setWorkflows(res.runs);
-        const match = res.runs.find(
-          (r) => r.workflowFile === 'pack-release.yml' && r.headSha === pendingDeploySha,
-        );
-        if (match && match.status === 'completed') {
-          setPendingDeploySha(null);
-          if (match.conclusion === 'success') {
-            await onRefreshLauncherUpdates();
-            await loadRemotePack(activeProfileId);
-            onToast('Обновление сборки подписано и выложено в GitHub Pages');
-          } else {
-            onToast(`Сборка публикации завершилась со статусом: ${match.conclusion || 'ошибка'}`);
+        if (cancelled) return;
+        if (res.ok && res.runs) {
+          setWorkflows(res.runs);
+          const match = res.runs.find(
+            (r) => r.workflowFile === 'pack-release.yml' && r.headSha === pendingDeploySha,
+          );
+          if (match && match.status === 'completed') {
+            setPendingDeploySha(null);
+            if (match.conclusion === 'success') {
+              try {
+                await onRefreshLauncherUpdatesRef.current();
+              } catch {
+                // ignore refresh failure
+              }
+              if (cancelled) return;
+              await loadRemotePackRef.current(activeProfileId);
+              if (!cancelled) {
+                onToastRef.current('Обновление сборки подписано и выложено в GitHub Pages');
+              }
+            } else {
+              onToastRef.current(
+                `Сборка публикации завершилась со статусом: ${match.conclusion || 'ошибка'}`,
+              );
+            }
+            return;
           }
-          return;
         }
       } catch {
         // retry on next tick
       }
+      if (cancelled) return;
       if (attempts >= 36) {
         setPendingDeploySha(null);
+        return;
       }
-    }, 5000);
-    return () => clearInterval(id);
-  }, [pendingDeploySha, activeProfileId]);
+      timerId = setTimeout(pollOnce, 5000);
+    };
+
+    timerId = setTimeout(pollOnce, 5000);
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [pendingDeploySha, activeProfileId, api]);
 
   const snapshot = scopedSnapshot;
   const metrics = snapshot?.metrics;
-  const targetServerProfileId = packConfig?.profileId ?? activeProfileId;
+  const targetServerProfileId = activeProfileId ?? packConfig?.profileId;
   const canPublishToRepo = remoteLoadStatus === 'ready' && Boolean(baseRevisionSha);
 
   const filteredPlayers = useMemo(() => {
@@ -348,17 +434,95 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleConfirmBan = async () => {
-    if (!banTarget) return;
-    setBusyAction(`ban:${banTarget.name}`);
+    if (!banTarget || busyAction) return;
+    const targetName = banTarget.name;
+    setBusyAction(`ban:${targetName}`);
     try {
       const res = await api.adminBanPlayer({
-        name: banTarget.name,
+        name: targetName,
         uuid: banTarget.uuid,
         reason: banReason.trim() || 'Заблокирован администратором',
         expectedProfileId: targetServerProfileId,
       });
       setBanTarget(null);
-      onToast(res.ok ? `Игрок ${banTarget.name} забанен` : res.error || 'Ошибка бана');
+      if (res.ok && manualNick.trim().toLowerCase() === targetName.toLowerCase()) {
+        setManualNick('');
+      }
+      onToast(res.ok ? `Игрок ${targetName} забанен` : res.error || 'Ошибка бана');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleConfirmPlayerAction = async () => {
+    if (!pendingPlayerConfirm || busyAction) return;
+    const action = pendingPlayerConfirm;
+    setBusyAction(`player:${action.type}:${action.name}`);
+    try {
+      if (action.type === 'kick') {
+        const res = await api.adminKickPlayer({
+          name: action.name,
+          reason: 'Кикнут администратором',
+          expectedProfileId: targetServerProfileId,
+        });
+        onToast(res.ok ? `${action.name} кикнут` : res.error || 'Ошибка');
+      } else {
+        const res = await api.adminSetOp({
+          name: action.name,
+          op: action.nextOp,
+          expectedProfileId: targetServerProfileId,
+        });
+        onToast(res.ok ? `Права OP для ${action.name} обновлены` : res.error || 'Ошибка');
+      }
+      setPendingPlayerConfirm(null);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleConfirmDeleteMod = async (filename: string) => {
+    if (busyAction) return;
+    setBusyAction(`del-mod:${filename}`);
+    try {
+      const res = await api.adminDeleteServerMod(filename, targetServerProfileId);
+      setConfirmDeleteMod(null);
+      if (res.ok && res.mods) {
+        setServerMods(res.mods);
+        setAddedCustomEntries((prev) => {
+          if (!prev[filename]) return prev;
+          const copy = { ...prev };
+          delete copy[filename];
+          return copy;
+        });
+        setIncludedOptional((prev) => {
+          if (!prev[filename]) return prev;
+          const copy = { ...prev };
+          delete copy[filename];
+          return copy;
+        });
+        setRemovedServerMods((prev) => {
+          if (!prev[filename]) return prev;
+          const copy = { ...prev };
+          delete copy[filename];
+          return copy;
+        });
+        const hadPlan = Boolean(syncPlan);
+        if (hadPlan) {
+          setSyncPlan(null);
+          setPlanBaseSha(null);
+        }
+        onToast(
+          hadPlan
+            ? `${filename} перемещён в mods-disabled/ · нажмите «Сверить моды» перед публикацией`
+            : `${filename} перемещён в mods-disabled/`,
+        );
+      } else {
+        onToast(res.error || 'Ошибка удаления');
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -504,16 +668,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       onToast('Ревизия репозитория изменилась — пересканируйте моды перед публикацией');
       return;
     }
+    const trimmedVersion = nextVersion.trim();
+    if (trimmedVersion && !SEMVER_RE.test(trimmedVersion)) {
+      onToast('Версия сборки должна быть в формате semver (например, 1.0.12)');
+      return;
+    }
     setBusyAction('publish-mods');
     try {
       const updatedMods = buildFinalPublishMods();
       const res = await api.adminPublishChanges({
         expectedBaseSha: baseRevisionSha,
         profileId: targetServerProfileId,
-        version: nextVersion.trim() || undefined,
+        version: trimmedVersion || undefined,
         changelog: changelogText.split('\n').map((s) => s.trim()).filter(Boolean),
         updatedMods,
-        commitMessage: `admin: publish modpack v${nextVersion.trim() || packConfig?.version || 'update'}`,
+        commitMessage: `admin: publish modpack v${trimmedVersion || packConfig?.version || 'update'}`,
       });
       if (!res.ok) {
         onToast(res.error || 'Ошибка публикации в GitHub');
@@ -543,27 +712,73 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       onToast('Сначала загрузите актуальную ревизию сборки из GitHub');
       return;
     }
+    const cleanName = brandName.trim();
+    if (!cleanName) {
+      onToast('Укажите название проекта / сезона');
+      return;
+    }
+    const parsedPort = Number.parseInt(brandServerPort.trim(), 10);
+    if (!/^\d+$/.test(brandServerPort.trim()) || parsedPort < 1 || parsedPort > 65535) {
+      onToast('Порт сервера должен быть целым числом от 1 до 65535');
+      return;
+    }
+    const parsedRamMb = Number.parseInt(brandRamMb.trim(), 10);
+    if (!/^\d+$/.test(brandRamMb.trim()) || parsedRamMb < 2048 || parsedRamMb > 65536) {
+      onToast('Рекомендуемая RAM должна быть в пределах от 2048 до 65536 МБ');
+      return;
+    }
+    const cleanMinLauncher = brandMinLauncher.trim();
+    if (cleanMinLauncher && !SEMVER_RE.test(cleanMinLauncher)) {
+      onToast('Мин. версия лаунчера должна быть в формате semver (например, 1.1.0)');
+      return;
+    }
+    const cleanHost = brandServerHost.trim();
+    if (!cleanHost) {
+      onToast('Укажите IP или домен сервера');
+      return;
+    }
+    const cleanBluemap = brandBluemapUrl.trim();
+    if (cleanBluemap && !isValidHttpUrl(cleanBluemap)) {
+      onToast('URL BlueMap должен начинаться с http:// или https://');
+      return;
+    }
+    const cleanBg = brandBgUrl.trim();
+    if (!pickedBgFile && cleanBg && !isValidHttpUrl(cleanBg)) {
+      onToast('URL фоновой картинки должен начинаться с http:// или https://');
+      return;
+    }
+    const cleanVideo = brandVideoUrl.trim();
+    if (!pickedVideoFile && cleanVideo && !isValidHttpUrl(cleanVideo)) {
+      onToast('URL видео-фона должен начинаться с http:// или https://');
+      return;
+    }
+    const cleanWordmark = brandWordmarkUrl.trim();
+    if (!pickedWordmarkFile && cleanWordmark && !isValidHttpUrl(cleanWordmark)) {
+      onToast('URL логотипа должен начинаться с http:// или https://');
+      return;
+    }
+
     setBusyAction('publish-brand');
     try {
       const res = await api.adminPublishChanges({
         expectedBaseSha: baseRevisionSha,
         profileId: targetServerProfileId,
-        displayName: brandName,
+        displayName: cleanName,
         subtitle: brandSubtitle,
         announcement: brandAnnouncement,
-        minLauncher: brandMinLauncher,
+        minLauncher: cleanMinLauncher,
         serverName: brandServerName,
-        serverHost: brandServerHost,
-        serverPort: Number.parseInt(brandServerPort, 10) || 27100,
-        bluemapUrl: brandBluemapUrl,
-        recommendedRamMb: Number.parseInt(brandRamMb, 10) || 6144,
-        backgroundUrl: pickedBgFile ? undefined : brandBgUrl,
-        backgroundVideoUrl: pickedVideoFile ? undefined : brandVideoUrl,
-        wordmarkUrl: pickedWordmarkFile ? undefined : brandWordmarkUrl,
+        serverHost: cleanHost,
+        serverPort: parsedPort,
+        bluemapUrl: cleanBluemap,
+        recommendedRamMb: parsedRamMb,
+        backgroundUrl: pickedBgFile ? undefined : cleanBg,
+        backgroundVideoUrl: pickedVideoFile ? undefined : cleanVideo,
+        wordmarkUrl: pickedWordmarkFile ? undefined : cleanWordmark,
         backgroundFileHandle: pickedBgFile?.handle,
         backgroundVideoFileHandle: pickedVideoFile?.handle,
         wordmarkFileHandle: pickedWordmarkFile?.handle,
-        commitMessage: `admin: update branding & metadata (${brandName || 'Средиземье'})`,
+        commitMessage: `admin: update branding & metadata (${cleanName})`,
       });
       if (!res.ok) {
         onToast(res.error || 'Ошибка публикации оформления');
@@ -720,11 +935,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       </div>
 
       {/* Tabs */}
-      <div className="px-4 pt-2 bg-[#0e1211] border-b border-white/[0.07] flex items-center gap-1 shrink-0 overflow-x-auto">
+      <div
+        role="tablist"
+        aria-label="Разделы админ-панели"
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+          e.preventDefault();
+          const idx = tabItems.findIndex((item) => item.id === tab);
+          const next = tabItems[(idx + (e.key === 'ArrowRight' ? 1 : -1) + tabItems.length) % tabItems.length];
+          setTab(next.id);
+          if (next.id === 'console' && secretsStatus?.hasPterodactylKey) {
+            loadPterodactylOverview();
+          }
+        }}
+        className="px-4 pt-2 bg-[#0e1211] border-b border-white/[0.07] flex items-center gap-1 shrink-0 overflow-x-auto"
+      >
         {tabItems.map((t) => (
           <button
             key={t.id}
             type="button"
+            role="tab"
+            aria-selected={tab === t.id}
             onClick={() => {
               setTab(t.id);
               if (t.id === 'console' && secretsStatus?.hasPterodactylKey) {
@@ -779,7 +1010,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {/* ================= PLAYERS TAB ================= */}
         {tab === 'players' && (
           <>
-            <div className="grid grid-cols-5 gap-2">
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
               <div className="bg-[#121715] border border-white/[0.08] px-3 py-2">
                 <div className="text-[10px] text-zinc-400 uppercase">Онлайн</div>
                 <div className="text-sm font-bold text-white mt-0.5">
@@ -808,7 +1039,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {metrics && (
                   <button
                     type="button"
+                    disabled={busyAction !== null}
                     onClick={async () => {
+                      setBusyAction('wl-toggle');
                       try {
                         const res = await api.adminSetWhitelist({
                           enabled: !metrics.whitelistEnabled,
@@ -817,9 +1050,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         onToast(res.ok ? 'Whitelist обновлён' : res.error || 'Ошибка');
                       } catch (err) {
                         onToast(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setBusyAction(null);
                       }
                     }}
-                    className="mc-btn-matte px-2 py-1 text-[11px] font-semibold text-zinc-200"
+                    className="mc-btn-matte px-2 py-1 text-[11px] font-semibold text-zinc-200 shrink-0"
                   >
                     {metrics.whitelistEnabled ? 'Выкл' : 'Вкл'}
                   </button>
@@ -863,8 +1098,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
                 <button
                   type="button"
-                  disabled={!manualNick.trim()}
+                  disabled={!manualNick.trim() || busyAction !== null}
                   onClick={() => {
+                    setPendingPlayerConfirm(null);
                     setBanTarget({ name: manualNick.trim() });
                     setBanReason('Заблокирован администратором');
                   }}
@@ -874,17 +1110,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={!manualNick.trim()}
+                  disabled={!manualNick.trim() || busyAction !== null}
                   onClick={async () => {
+                    const nick = manualNick.trim();
+                    setBusyAction(`wl-add:${nick}`);
                     try {
                       const res = await api.adminSetWhitelist({
-                        addName: manualNick.trim(),
+                        addName: nick,
                         expectedProfileId: targetServerProfileId,
                       });
-                      onToast(res.ok ? `${manualNick.trim()} добавлен в Whitelist` : res.error || 'Ошибка');
+                      onToast(res.ok ? `${nick} добавлен в Whitelist` : res.error || 'Ошибка');
                       if (res.ok) setManualNick('');
                     } catch (err) {
                       onToast(err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setBusyAction(null);
                     }
                   }}
                   className="mc-btn-matte px-2.5 py-1.5 text-xs font-semibold text-[#8ad7a7] disabled:opacity-40"
@@ -906,18 +1146,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
                 <button
                   type="button"
+                  disabled={busyAction !== null}
                   onClick={handleConfirmBan}
-                  className="px-3 py-1 bg-red-700 hover:bg-red-600 text-xs font-bold text-white"
+                  className="px-3 py-1 bg-red-700 hover:bg-red-600 disabled:opacity-50 text-xs font-bold text-white"
                 >
-                  Забанить
+                  {busyAction?.startsWith('ban:') ? 'Блокировка…' : 'Забанить'}
                 </button>
                 <button
                   type="button"
+                  disabled={busyAction !== null}
                   onClick={() => setBanTarget(null)}
                   className="mc-btn-matte px-2.5 py-1 text-xs text-zinc-300"
                 >
                   Отмена
                 </button>
+              </div>
+            )}
+
+            {pendingPlayerConfirm && (
+              <div className="p-3 bg-amber-950/35 border border-amber-500/40 flex items-center justify-between gap-2 text-xs">
+                <span className="text-amber-100">
+                  {pendingPlayerConfirm.type === 'kick'
+                    ? `Кикнуть игрока ${pendingPlayerConfirm.name} с сервера?`
+                    : pendingPlayerConfirm.nextOp
+                      ? `Выдать права администратора (OP) игроку ${pendingPlayerConfirm.name}?`
+                      : `Снять права администратора (OP) с игрока ${pendingPlayerConfirm.name}?`}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={handleConfirmPlayerAction}
+                    className="px-3 py-1 bg-amber-700 hover:bg-amber-600 disabled:opacity-50 text-xs font-bold text-white"
+                  >
+                    {busyAction?.startsWith('player:') ? 'Выполнение…' : 'Подтвердить'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => setPendingPlayerConfirm(null)}
+                    className="mc-btn-matte px-2.5 py-1 text-xs text-zinc-300"
+                  >
+                    Отмена
+                  </button>
+                </div>
               </div>
             )}
 
@@ -978,25 +1250,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-xs font-bold text-white truncate">{pl.name}</span>
                           {pl.online && (
-                            <span className="px-1.5 py-0.2 bg-[#2f7d4e]/30 border border-[#64bd86]/45 text-[10px] font-semibold text-[#8ad7a7]">
+                            <span className="px-1.5 py-0.5 bg-[#2f7d4e]/30 border border-[#64bd86]/45 text-[10px] font-semibold text-[#8ad7a7]">
                               ОНЛАЙН
                             </span>
                           )}
                           {pl.banned && (
                             <span
                               title={pl.banReason || 'Забанен'}
-                              className="px-1.5 py-0.2 bg-red-950/60 border border-red-500/45 text-[10px] font-semibold text-red-300"
+                              className="px-1.5 py-0.5 bg-red-950/60 border border-red-500/45 text-[10px] font-semibold text-red-300"
                             >
                               БАН{pl.banReason ? `: ${pl.banReason}` : ''}
                             </span>
                           )}
                           {pl.op && (
-                            <span className="px-1.5 py-0.2 bg-[#dfaa4c]/20 border border-[#dfaa4c]/45 text-[10px] font-semibold text-[#f2ca77]">
+                            <span className="px-1.5 py-0.5 bg-[#dfaa4c]/20 border border-[#dfaa4c]/45 text-[10px] font-semibold text-[#f2ca77]">
                               OP
                             </span>
                           )}
                           {pl.whitelisted && (
-                            <span className="px-1.5 py-0.2 bg-sky-950/50 border border-sky-500/40 text-[10px] font-semibold text-sky-300">
+                            <span className="px-1.5 py-0.5 bg-sky-950/50 border border-sky-500/40 text-[10px] font-semibold text-sky-300">
                               WL
                             </span>
                           )}
@@ -1024,17 +1296,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {pl.online && (
                         <button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              const res = await api.adminKickPlayer({
-                                name: pl.name,
-                                reason: 'Кикнут администратором',
-                                expectedProfileId: targetServerProfileId,
-                              });
-                              onToast(res.ok ? `${pl.name} кикнут` : res.error || 'Ошибка');
-                            } catch (err) {
-                              onToast(err instanceof Error ? err.message : String(err));
-                            }
+                          disabled={busyAction !== null}
+                          onClick={() => {
+                            setBanTarget(null);
+                            setPendingPlayerConfirm({ type: 'kick', name: pl.name });
                           }}
                           className="mc-btn-matte px-2 py-1 text-[11px] text-zinc-200 hover:text-white"
                         >
@@ -1044,7 +1309,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {pl.banned ? (
                         <button
                           type="button"
+                          disabled={busyAction !== null}
                           onClick={async () => {
+                            setBusyAction(`unban:${pl.name}`);
                             try {
                               const res = await api.adminUnbanPlayer({
                                 name: pl.name,
@@ -1054,6 +1321,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               onToast(res.ok ? `${pl.name} разбанен` : res.error || 'Ошибка');
                             } catch (err) {
                               onToast(err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setBusyAction(null);
                             }
                           }}
                           className="mc-btn-matte px-2 py-1 text-[11px] font-semibold text-[#8ad7a7]"
@@ -1063,7 +1332,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       ) : (
                         <button
                           type="button"
+                          disabled={busyAction !== null}
                           onClick={() => {
+                            setPendingPlayerConfirm(null);
                             setBanTarget({ name: pl.name, uuid: pl.uuid || undefined });
                             setBanReason('Нарушение правил сервера');
                           }}
@@ -1074,7 +1345,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       )}
                       <button
                         type="button"
+                        disabled={busyAction !== null}
                         onClick={async () => {
+                          setBusyAction(`wl:${pl.name}`);
                           try {
                             const res = await api.adminSetWhitelist(
                               pl.whitelisted
@@ -1084,6 +1357,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             onToast(res.ok ? `Whitelist для ${pl.name} обновлён` : res.error || 'Ошибка');
                           } catch (err) {
                             onToast(err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setBusyAction(null);
                           }
                         }}
                         title={pl.whitelisted ? 'Убрать из Whitelist' : 'Добавить в Whitelist'}
@@ -1093,17 +1368,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          try {
-                            const res = await api.adminSetOp({
-                              name: pl.name,
-                              op: !pl.op,
-                              expectedProfileId: targetServerProfileId,
-                            });
-                            onToast(res.ok ? `Права OP для ${pl.name} обновлены` : res.error || 'Ошибка');
-                          } catch (err) {
-                            onToast(err instanceof Error ? err.message : String(err));
-                          }
+                        disabled={busyAction !== null}
+                        onClick={() => {
+                          setBanTarget(null);
+                          setPendingPlayerConfirm({ type: 'op', name: pl.name, nextOp: !pl.op });
                         }}
                         className="mc-btn-matte px-2 py-1 text-[11px] text-amber-200 hover:text-white"
                       >
@@ -1286,16 +1554,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                 <div className="grid grid-cols-[140px_1fr] gap-2 pt-2 border-t border-white/10">
                   <div>
-                    <label className="block text-[10px] text-zinc-400 mb-1">Версия сборки</label>
+                    <label htmlFor="admin-next-version" className="block text-[10px] text-zinc-400 mb-1">
+                      Версия сборки
+                    </label>
                     <input
+                      id="admin-next-version"
                       value={nextVersion}
                       onChange={(e) => setNextVersion(e.target.value)}
+                      placeholder="1.0.12"
                       className="w-full bg-[#0c0f0e] border border-white/15 px-2.5 py-1.5 text-xs font-mono text-white"
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] text-zinc-400 mb-1">Список изменений (каждая строка — пункт)</label>
+                    <label htmlFor="admin-changelog" className="block text-[10px] text-zinc-400 mb-1">
+                      Список изменений (каждая строка — пункт)
+                    </label>
                     <textarea
+                      id="admin-changelog"
                       rows={2}
                       value={changelogText}
                       onChange={(e) => setChangelogText(e.target.value)}
@@ -1373,6 +1648,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             {serverMods.length > 0 && (
               <div className="bg-[#121715] border border-white/[0.08] p-3 space-y-2">
                 <div className="text-xs font-bold text-zinc-200">Файлы в /mods/ на сервере ({serverMods.length})</div>
+                {confirmDeleteMod && (
+                  <div className="p-2.5 bg-red-950/40 border border-red-500/40 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-red-200 truncate">
+                      Отключить <strong className="font-mono text-white">{confirmDeleteMod}</strong> на сервере (в mods-disabled/)?
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => handleConfirmDeleteMod(confirmDeleteMod)}
+                        className="px-3 py-1 bg-red-700 hover:bg-red-600 disabled:opacity-50 font-bold text-white"
+                      >
+                        {busyAction?.startsWith('del-mod:') ? 'Удаление…' : 'Отключить'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => setConfirmDeleteMod(null)}
+                        className="mc-btn-matte px-2.5 py-1 text-zinc-300"
+                      >
+                        Отмена
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="space-y-1 max-h-52 overflow-y-auto">
                   {serverMods.map((m) => (
                     <div key={m.filename} className="flex items-center justify-between gap-2 px-2 py-1 bg-black/25 text-xs">
@@ -1382,48 +1682,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         {!m.filename.toLowerCase().startsWith('sredizemye-voice-bridge') && (
                           <button
                             type="button"
-                            onClick={async () => {
-                              try {
-                                const res = await api.adminDeleteServerMod(m.filename, targetServerProfileId);
-                                if (res.ok && res.mods) {
-                                  setServerMods(res.mods);
-                                  setAddedCustomEntries((prev) => {
-                                    if (!prev[m.filename]) return prev;
-                                    const copy = { ...prev };
-                                    delete copy[m.filename];
-                                    return copy;
-                                  });
-                                  setIncludedOptional((prev) => {
-                                    if (!prev[m.filename]) return prev;
-                                    const copy = { ...prev };
-                                    delete copy[m.filename];
-                                    return copy;
-                                  });
-                                  setRemovedServerMods((prev) => {
-                                    if (!prev[m.filename]) return prev;
-                                    const copy = { ...prev };
-                                    delete copy[m.filename];
-                                    return copy;
-                                  });
-                                  const hadPlan = Boolean(syncPlan);
-                                  if (hadPlan) {
-                                    setSyncPlan(null);
-                                    setPlanBaseSha(null);
-                                  }
-                                  onToast(
-                                    hadPlan
-                                      ? `${m.filename} перемещён в mods-disabled/ · нажмите «Сверить моды» перед публикацией`
-                                      : `${m.filename} перемещён в mods-disabled/`,
-                                  );
-                                } else {
-                                  onToast(res.error || 'Ошибка удаления');
-                                }
-                              } catch (err) {
-                                onToast(err instanceof Error ? err.message : String(err));
-                              }
-                            }}
+                            disabled={busyAction !== null}
+                            onClick={() => setConfirmDeleteMod(m.filename)}
                             title="Отключить на сервере (в mods-disabled/)"
-                            className="p-1 text-zinc-500 hover:text-red-400"
+                            aria-label={`Отключить мод ${m.filename}`}
+                            className="p-1 text-zinc-500 hover:text-red-400 disabled:opacity-40"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1442,24 +1705,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Название проекта / сезона</label>
+                <label htmlFor="admin-brand-name" className="block text-[11px] text-zinc-400 mb-1">
+                  Название проекта / сезона
+                </label>
                 <input
+                  id="admin-brand-name"
                   value={brandName}
                   onChange={(e) => setBrandName(e.target.value)}
                   className="w-full bg-[#121715] border border-white/10 px-3 py-1.5 text-xs text-white"
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Подзаголовок на главном экране</label>
+                <label htmlFor="admin-brand-subtitle" className="block text-[11px] text-zinc-400 mb-1">
+                  Подзаголовок на главном экране
+                </label>
                 <input
+                  id="admin-brand-subtitle"
                   value={brandSubtitle}
                   onChange={(e) => setBrandSubtitle(e.target.value)}
                   className="w-full bg-[#121715] border border-white/10 px-3 py-1.5 text-xs text-white"
                 />
               </div>
               <div className="col-span-2">
-                <label className="block text-[11px] text-zinc-400 mb-1">Плашка объявления</label>
+                <label htmlFor="admin-brand-announcement" className="block text-[11px] text-zinc-400 mb-1">
+                  Плашка объявления
+                </label>
                 <input
+                  id="admin-brand-announcement"
                   value={brandAnnouncement}
                   onChange={(e) => setBrandAnnouncement(e.target.value)}
                   className="w-full bg-[#121715] border border-white/10 px-3 py-1.5 text-xs text-white"
@@ -1470,133 +1742,220 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="bg-[#121715] border border-white/[0.08] p-3 space-y-3">
               <div className="text-xs font-bold text-white">Фон, видео и логотип (без пересборки .exe / .dmg)</div>
 
-              <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
-                <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Фоновая картинка (URL или локальный файл)</label>
-                  <input
-                    value={pickedBgFile ? `Файл выбран: ${pickedBgFile.name}` : brandBgUrl}
-                    onChange={(e) => {
-                      setPickedBgFile(null);
-                      setBrandBgUrl(e.target.value);
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
+                  <div>
+                    <label htmlFor="admin-brand-bg-url" className="block text-[11px] text-zinc-400 mb-1">
+                      Фоновая картинка (URL или локальный файл)
+                    </label>
+                    <input
+                      id="admin-brand-bg-url"
+                      value={brandBgUrl}
+                      onChange={(e) => {
+                        setPickedBgFile(null);
+                        setBrandBgUrl(e.target.value);
+                      }}
+                      placeholder="https://…"
+                      className="w-full bg-[#0c0f0e] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const p = await api.adminPickMediaFile('image');
+                        if (p.error) onToast(p.error);
+                        else if (!p.canceled && p.handle && p.name) setPickedBgFile({ handle: p.handle, name: p.name });
+                      } catch (err) {
+                        onToast(err instanceof Error ? err.message : String(err));
+                      }
                     }}
-                    className="w-full bg-[#0c0f0e] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200"
-                  />
+                    className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-zinc-100 flex items-center gap-1.5"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-[#64bd86]" />
+                    Выбрать
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const p = await api.adminPickMediaFile('image');
-                      if (p.error) onToast(p.error);
-                      else if (!p.canceled && p.handle && p.name) setPickedBgFile({ handle: p.handle, name: p.name });
-                    } catch (err) {
-                      onToast(err instanceof Error ? err.message : String(err));
-                    }
-                  }}
-                  className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-zinc-100 flex items-center gap-1.5"
-                >
-                  <ImageIcon className="w-3.5 h-3.5 text-[#64bd86]" />
-                  Выбрать
-                </button>
+                {pickedBgFile && (
+                  <div className="inline-flex items-center gap-1.5 bg-[#2f7d4e]/20 border border-[#64bd86]/40 px-2 py-0.5 text-[11px] text-[#8ad7a7]">
+                    <span>Будет загружен файл: {pickedBgFile.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setPickedBgFile(null)}
+                      aria-label="Сбросить выбранный файл фона"
+                      className="hover:text-white"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
               </div>
 
-              <div className="grid grid-cols-[1fr_auto_auto] gap-2 items-end">
-                <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Видео-фон (.webm / .mp4, пусто — выключен)</label>
-                  <input
-                    value={pickedVideoFile ? `Файл выбран: ${pickedVideoFile.name}` : brandVideoUrl}
-                    onChange={(e) => {
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-[1fr_auto_auto] gap-2 items-end">
+                  <div>
+                    <label htmlFor="admin-brand-video-url" className="block text-[11px] text-zinc-400 mb-1">
+                      Видео-фон (.webm / .mp4, пусто — выключен)
+                    </label>
+                    <input
+                      id="admin-brand-video-url"
+                      value={brandVideoUrl}
+                      onChange={(e) => {
+                        setPickedVideoFile(null);
+                        setBrandVideoUrl(e.target.value);
+                      }}
+                      placeholder="https://…/video.webm"
+                      className="w-full bg-[#0c0f0e] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const p = await api.adminPickMediaFile('video');
+                        if (p.error) onToast(p.error);
+                        else if (!p.canceled && p.handle && p.name) setPickedVideoFile({ handle: p.handle, name: p.name });
+                      } catch (err) {
+                        onToast(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                    className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-zinc-100 flex items-center gap-1.5"
+                  >
+                    <Video className="w-3.5 h-3.5 text-[#64bd86]" />
+                    Выбрать
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
                       setPickedVideoFile(null);
-                      setBrandVideoUrl(e.target.value);
+                      setBrandVideoUrl('');
                     }}
-                    className="w-full bg-[#0c0f0e] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200"
-                  />
+                    className="mc-btn-matte px-2.5 py-1.5 text-xs text-zinc-300"
+                  >
+                    Убрать
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const p = await api.adminPickMediaFile('video');
-                      if (p.error) onToast(p.error);
-                      else if (!p.canceled && p.handle && p.name) setPickedVideoFile({ handle: p.handle, name: p.name });
-                    } catch (err) {
-                      onToast(err instanceof Error ? err.message : String(err));
-                    }
-                  }}
-                  className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-zinc-100 flex items-center gap-1.5"
-                >
-                  <Video className="w-3.5 h-3.5 text-[#64bd86]" />
-                  Выбрать
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPickedVideoFile(null);
-                    setBrandVideoUrl('');
-                  }}
-                  className="mc-btn-matte px-2.5 py-1.5 text-xs text-zinc-300"
-                >
-                  Убрать
-                </button>
+                {pickedVideoFile && (
+                  <div className="inline-flex items-center gap-1.5 bg-[#2f7d4e]/20 border border-[#64bd86]/40 px-2 py-0.5 text-[11px] text-[#8ad7a7]">
+                    <span>Будет загружен файл: {pickedVideoFile.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setPickedVideoFile(null)}
+                      aria-label="Сбросить выбранный видеофайл"
+                      className="hover:text-white"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
               </div>
 
-              <div className="grid grid-cols-[1fr_auto_auto] gap-2 items-end">
-                <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Логотип-заголовок (URL PNG/WebP или пусто для текстового названия)</label>
-                  <input
-                    value={pickedWordmarkFile ? `Файл выбран: ${pickedWordmarkFile.name}` : brandWordmarkUrl}
-                    onChange={(e) => {
-                      setPickedWordmarkFile(null);
-                      setBrandWordmarkUrl(e.target.value);
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-[1fr_auto_auto] gap-2 items-end">
+                  <div>
+                    <label htmlFor="admin-brand-wordmark-url" className="block text-[11px] text-zinc-400 mb-1">
+                      Логотип-заголовок (URL PNG/WebP или пусто для текстового названия)
+                    </label>
+                    <input
+                      id="admin-brand-wordmark-url"
+                      value={brandWordmarkUrl}
+                      onChange={(e) => {
+                        setPickedWordmarkFile(null);
+                        setBrandWordmarkUrl(e.target.value);
+                      }}
+                      placeholder="Пусто — рендерить «Название проекта» текстом"
+                      className="w-full bg-[#0c0f0e] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const p = await api.adminPickMediaFile('wordmark');
+                        if (p.error) onToast(p.error);
+                        else if (!p.canceled && p.handle && p.name) setPickedWordmarkFile({ handle: p.handle, name: p.name });
+                      } catch (err) {
+                        onToast(err instanceof Error ? err.message : String(err));
+                      }
                     }}
-                    placeholder="Пусто — рендерить «Название проекта» текстом"
-                    className="w-full bg-[#0c0f0e] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200"
-                  />
+                    className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-zinc-100"
+                  >
+                    Выбрать PNG/WebP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickedWordmarkFile(null);
+                      setBrandWordmarkUrl('');
+                    }}
+                    className="mc-btn-matte px-2.5 py-1.5 text-xs text-zinc-300"
+                  >
+                    Текстом
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const p = await api.adminPickMediaFile('wordmark');
-                      if (p.error) onToast(p.error);
-                      else if (!p.canceled && p.handle && p.name) setPickedWordmarkFile({ handle: p.handle, name: p.name });
-                    } catch (err) {
-                      onToast(err instanceof Error ? err.message : String(err));
-                    }
-                  }}
-                  className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-zinc-100"
-                >
-                  Выбрать PNG/WebP
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPickedWordmarkFile(null);
-                    setBrandWordmarkUrl('');
-                  }}
-                  className="mc-btn-matte px-2.5 py-1.5 text-xs text-zinc-300"
-                >
-                  Текстом
-                </button>
+                {pickedWordmarkFile && (
+                  <div className="inline-flex items-center gap-1.5 bg-[#2f7d4e]/20 border border-[#64bd86]/40 px-2 py-0.5 text-[11px] text-[#8ad7a7]">
+                    <span>Будет загружен файл: {pickedWordmarkFile.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setPickedWordmarkFile(null)}
+                      aria-label="Сбросить выбранный логотип"
+                      className="hover:text-white"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
               <div>
-                <label className="block text-[10px] text-zinc-400 mb-1">IP сервера</label>
-                <input value={brandServerHost} onChange={(e) => setBrandServerHost(e.target.value)} className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white" />
+                <label htmlFor="admin-server-host" className="block text-[10px] text-zinc-400 mb-1">
+                  IP сервера
+                </label>
+                <input
+                  id="admin-server-host"
+                  value={brandServerHost}
+                  onChange={(e) => setBrandServerHost(e.target.value)}
+                  className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
               </div>
               <div>
-                <label className="block text-[10px] text-zinc-400 mb-1">Порт</label>
-                <input value={brandServerPort} onChange={(e) => setBrandServerPort(e.target.value)} className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white" />
+                <label htmlFor="admin-server-port" className="block text-[10px] text-zinc-400 mb-1">
+                  Порт
+                </label>
+                <input
+                  id="admin-server-port"
+                  value={brandServerPort}
+                  onChange={(e) => setBrandServerPort(e.target.value)}
+                  inputMode="numeric"
+                  className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
               </div>
               <div>
-                <label className="block text-[10px] text-zinc-400 mb-1">Мин. версия лаунчера</label>
-                <input value={brandMinLauncher} onChange={(e) => setBrandMinLauncher(e.target.value)} className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white" />
+                <label htmlFor="admin-min-launcher" className="block text-[10px] text-zinc-400 mb-1">
+                  Мин. версия лаунчера
+                </label>
+                <input
+                  id="admin-min-launcher"
+                  value={brandMinLauncher}
+                  onChange={(e) => setBrandMinLauncher(e.target.value)}
+                  placeholder="1.1.0"
+                  className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
               </div>
               <div>
-                <label className="block text-[10px] text-zinc-400 mb-1">Реком. RAM (МБ)</label>
-                <input value={brandRamMb} onChange={(e) => setBrandRamMb(e.target.value)} className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white" />
+                <label htmlFor="admin-ram-mb" className="block text-[10px] text-zinc-400 mb-1">
+                  Реком. RAM (МБ)
+                </label>
+                <input
+                  id="admin-ram-mb"
+                  value={brandRamMb}
+                  onChange={(e) => setBrandRamMb(e.target.value)}
+                  inputMode="numeric"
+                  className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
               </div>
             </div>
 
@@ -1631,14 +1990,54 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="flex items-center gap-1.5">
                 {secretsStatus?.hasPterodactylKey ? (
                   <>
-                    <button type="button" onClick={() => api.adminPteroPower('start').then((r) => onToast(r.ok ? 'Запуск отправлен' : r.error || 'Ошибка')).catch((err) => onToast(err instanceof Error ? err.message : String(err)))} className="mc-btn-matte px-2.5 py-1 text-xs text-[#8ad7a7]">Старт</button>
-                    <button type="button" onClick={() => setConfirmPower('restart')} className="mc-btn-matte px-2.5 py-1 text-xs text-amber-200">Рестарт</button>
-                    <button type="button" onClick={() => setConfirmPower('stop')} className="mc-btn-matte px-2.5 py-1 text-xs text-red-300">Стоп</button>
-                    <button type="button" onClick={loadPterodactylOverview} className="mc-btn-matte px-2 py-1 text-xs text-zinc-300"><RefreshCw className="w-3.5 h-3.5" /></button>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={async () => {
+                        setBusyAction('ptero-start');
+                        try {
+                          const r = await api.adminPteroPower('start');
+                          onToast(r.ok ? 'Запуск отправлен' : r.error || 'Ошибка');
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setBusyAction(null);
+                        }
+                      }}
+                      className="mc-btn-matte px-2.5 py-1 text-xs text-[#8ad7a7]"
+                    >
+                      Старт
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => setConfirmPower('restart')}
+                      className="mc-btn-matte px-2.5 py-1 text-xs text-amber-200"
+                    >
+                      Рестарт
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => setConfirmPower('stop')}
+                      className="mc-btn-matte px-2.5 py-1 text-xs text-red-300"
+                    >
+                      Стоп
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={loadPterodactylOverview}
+                      aria-label="Обновить статус панели"
+                      className="mc-btn-matte px-2 py-1 text-xs text-zinc-300"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
                   </>
                 ) : (
                   <button
                     type="button"
+                    disabled={busyAction !== null}
                     onClick={() => setConfirmPower('stop')}
                     className="mc-btn-matte px-3 py-1 text-xs font-semibold text-red-300 flex items-center gap-1"
                   >
@@ -1657,23 +2056,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex gap-1.5">
                   <button
                     type="button"
+                    disabled={busyAction !== null}
                     onClick={async () => {
                       const sig = confirmPower;
                       setConfirmPower(null);
+                      setBusyAction('ptero-power');
                       try {
                         const res = secretsStatus?.hasPterodactylKey
                           ? await api.adminPteroPower(sig)
-                          : await api.adminStopServer(targetServerProfileId);
+                          : await api.adminStopServer(targetServerProfileId, true);
                         onToast(res.ok ? 'Команда отправлена' : res.error || 'Ошибка');
                       } catch (err) {
                         onToast(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setBusyAction(null);
                       }
                     }}
-                    className="px-3 py-1 bg-red-700 hover:bg-red-600 font-bold text-white"
+                    className="px-3 py-1 bg-red-700 hover:bg-red-600 disabled:opacity-50 font-bold text-white"
                   >
                     Подтвердить
                   </button>
-                  <button type="button" onClick={() => setConfirmPower(null)} className="mc-btn-matte px-2.5 py-1 text-zinc-300">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => setConfirmPower(null)}
+                    className="mc-btn-matte px-2.5 py-1 text-zinc-300"
+                  >
                     Отмена
                   </button>
                 </div>
@@ -1685,21 +2093,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <span>latest.log (последние строки)</span>
                 <button
                   type="button"
+                  disabled={busyAction === 'logs-tail'}
                   onClick={async () => {
+                    setBusyAction('logs-tail');
                     try {
                       const res = await api.adminLogsTail(200, targetServerProfileId);
-                      if (res.ok && res.lines) setLogLines(res.lines);
-                      else if (!res.ok) onToast(res.error || 'Не удалось обновить лог');
+                      if (res.ok && res.lines) {
+                        setLogLines(res.lines);
+                        setCommandOutput([]);
+                      } else if (!res.ok) {
+                        onToast(res.error || 'Не удалось обновить лог');
+                      }
                     } catch (err) {
                       onToast(err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setBusyAction(null);
                     }
                   }}
-                  className="text-[#64bd86] hover:underline"
+                  className="text-[#64bd86] hover:underline disabled:opacity-50"
                 >
-                  Обновить лог
+                  {busyAction === 'logs-tail' ? 'Загрузка…' : 'Обновить лог'}
                 </button>
               </div>
-              <pre className="h-56 overflow-y-auto text-[11px] font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed select-text">
+              <pre
+                ref={consolePreRef}
+                className="h-56 overflow-y-auto text-[11px] font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed select-text"
+              >
                 {[...logLines, ...commandOutput].join('\n') || 'Лог пока пуст…'}
               </pre>
               <form onSubmit={handleRunCommand} className="flex gap-2 pt-1 border-t border-white/[0.08]">
@@ -1728,23 +2147,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
                   <button
                     type="button"
+                    disabled={busyAction !== null}
                     onClick={async () => {
+                      setBusyAction('create-backup');
                       try {
                         const res = await api.adminPteroCreateBackup(`admin-${Date.now()}`);
                         if (res.ok) {
                           onToast('Создание бэкапа запущено');
-                          loadPterodactylOverview();
+                          await loadPterodactylOverview();
                         } else {
                           onToast(res.error || 'Не удалось создать бэкап');
                         }
                       } catch (err) {
                         onToast(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setBusyAction(null);
                       }
                     }}
                     className="mc-btn-matte px-2.5 py-1 text-[11px] font-semibold text-[#8ad7a7] flex items-center gap-1"
                   >
                     <FolderPlus className="w-3.5 h-3.5" />
-                    Создать бэкап
+                    {busyAction === 'create-backup' ? 'Создание…' : 'Создать бэкап'}
                   </button>
                 </div>
                 <div className="space-y-1 max-h-36 overflow-y-auto">
@@ -1794,18 +2217,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Репозиторий (owner/repo)</label>
+                  <label htmlFor="admin-gh-repo" className="block text-[11px] text-zinc-400 mb-1">
+                    Репозиторий (owner/repo)
+                  </label>
                   <input
+                    id="admin-gh-repo"
                     value={ghRepoInput}
                     onChange={(e) => setGhRepoInput(e.target.value)}
                     className="w-full bg-[#0c0f0e] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">
+                  <label htmlFor="admin-gh-token" className="block text-[11px] text-zinc-400 mb-1">
                     GitHub Fine-grained Token ({secretsStatus?.hasGithubToken ? 'сохранён ✓' : 'не задан'})
                   </label>
                   <input
+                    id="admin-gh-token"
                     type="password"
                     value={ghTokenInput}
                     onChange={(e) => setGhTokenInput(e.target.value)}
@@ -1818,19 +2245,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={busyAction !== null}
                   onClick={async () => {
+                    setBusyAction('test-gh');
                     try {
                       const res = await api.adminTestGithub();
                       onToast(res.ok ? `GitHub OK: ${res.repo}` : res.error || 'Проверка не пройдена');
                     } catch (err) {
                       onToast(err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setBusyAction(null);
                     }
                   }}
                   className="mc-btn-matte px-3 py-1 text-xs font-semibold text-zinc-200 flex items-center gap-1"
                 >
                   <UserCheck className="w-3.5 h-3.5 text-[#64bd86]" />
-                  Проверить GitHub
+                  {busyAction === 'test-gh' ? 'Проверка…' : 'Проверить GitHub'}
                 </button>
+                {(ghTokenInput.trim() || ghRepoInput.trim() !== (secretsStatus?.githubRepo ?? '')) && (
+                  <span className="text-[11px] text-amber-300">Сначала нажмите «Сохранить ключи»</span>
+                )}
               </div>
             </div>
 
@@ -1853,26 +2287,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">URL панели</label>
+                  <label htmlFor="admin-ptero-url" className="block text-[11px] text-zinc-400 mb-1">
+                    URL панели
+                  </label>
                   <input
+                    id="admin-ptero-url"
                     value={pteroUrlInput}
                     onChange={(e) => setPteroUrlInput(e.target.value)}
                     className="w-full bg-[#0c0f0e] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">ID сервера</label>
+                  <label htmlFor="admin-ptero-id" className="block text-[11px] text-zinc-400 mb-1">
+                    ID сервера
+                  </label>
                   <input
+                    id="admin-ptero-id"
                     value={pteroIdInput}
                     onChange={(e) => setPteroIdInput(e.target.value)}
                     className="w-full bg-[#0c0f0e] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">
+                  <label htmlFor="admin-ptero-key" className="block text-[11px] text-zinc-400 mb-1">
                     Client API Key ({secretsStatus?.hasPterodactylKey ? 'сохранён ✓' : 'нет'})
                   </label>
                   <input
+                    id="admin-ptero-key"
                     type="password"
                     value={pteroKeyInput}
                     onChange={(e) => setPteroKeyInput(e.target.value)}
@@ -1883,27 +2324,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div className="flex items-center justify-between pt-1">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const res = await api.adminTestPterodactyl();
-                      onToast(res.ok ? `Панель OK: ${res.resources?.state}` : res.error || 'Не удалось подключиться');
-                    } catch (err) {
-                      onToast(err instanceof Error ? err.message : String(err));
-                    }
-                  }}
-                  className="mc-btn-matte px-3 py-1 text-xs font-semibold text-zinc-200"
-                >
-                  Проверить панель
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={async () => {
+                      setBusyAction('test-ptero');
+                      try {
+                        const res = await api.adminTestPterodactyl();
+                        onToast(res.ok ? `Панель OK: ${res.resources?.state}` : res.error || 'Не удалось подключиться');
+                      } catch (err) {
+                        onToast(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setBusyAction(null);
+                      }
+                    }}
+                    className="mc-btn-matte px-3 py-1 text-xs font-semibold text-zinc-200"
+                  >
+                    {busyAction === 'test-ptero' ? 'Проверка…' : 'Проверить панель'}
+                  </button>
+                  {(pteroKeyInput.trim() ||
+                    pteroUrlInput.trim() !== (secretsStatus?.pterodactylUrl ?? '') ||
+                    pteroIdInput.trim() !== (secretsStatus?.pterodactylServerId ?? '')) && (
+                    <span className="text-[11px] text-amber-300">Сначала сохраните ключи</span>
+                  )}
+                </div>
 
                 <button
                   type="submit"
                   disabled={busyAction === 'save-secrets'}
                   className="mc-btn-play px-4 py-1.5 text-xs font-bold text-white"
                 >
-                  Сохранить ключи
+                  {busyAction === 'save-secrets' ? 'Сохранение…' : 'Сохранить ключи'}
                 </button>
               </div>
             </div>

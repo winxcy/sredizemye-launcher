@@ -12,7 +12,7 @@ import type {
   ModrinthSearchResult,
   ModrinthSortIndex,
 } from '../../shared/types';
-import { renameSyncWithRetry, type MirrorNetworkClient } from '../sync/mirror-net';
+import { renameSyncWithRetry, unlinkSyncWithRetry, type MirrorNetworkClient } from '../sync/mirror-net';
 import type { LauncherLogger } from '../logger';
 import {
   assertNoSymlinkSegments,
@@ -791,16 +791,17 @@ export class ModrinthContentManager {
 
       this.opts.ensureUserPrefsMigrated?.(instanceId);
 
+      // Delete file BEFORE mutating iris.properties/options.txt so Windows locks never leave config desynced
+      if (fs.existsSync(targetAbs)) {
+        unlinkSyncWithRetry(targetAbs);
+      }
+
       if (kind === 'shader') {
         if (readActiveShader(gameDir) === safeName) {
           setActiveShader(gameDir, null);
         }
       } else {
         setResourcePackEnabled(gameDir, safeName, false);
-      }
-
-      if (fs.existsSync(targetAbs)) {
-        fs.unlinkSync(targetAbs);
       }
 
       const nextMeta = currentMeta.filter(

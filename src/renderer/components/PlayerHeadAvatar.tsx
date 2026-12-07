@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ELY_BY } from '../../shared/constants';
 
 interface Props {
@@ -28,6 +28,11 @@ function hashName(name: string): number {
  */
 export const PlayerHeadAvatar: React.FC<Props> = ({ name, size = 22 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [name]);
+
   const palette = AVATAR_PALETTES[hashName(name) % AVATAR_PALETTES.length];
   const skinUrl = `${ELY_BY.skinsBase}/skins/${encodeURIComponent(name)}.png`;
 

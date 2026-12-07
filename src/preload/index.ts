@@ -7,6 +7,8 @@ import type {
   AppBootstrapState,
   ContentDownloadProgress,
   ContentKind,
+  CrashQuickFixId,
+  GraphicsPreset,
   LauncherSettings,
   LaunchProgress,
   LogEntry,
@@ -32,6 +34,15 @@ const api: SredizemyeApi = {
   cancelLaunch: () => ipcRenderer.invoke('launcher:cancelLaunch'),
   killGame: () => ipcRenderer.invoke('launcher:killGame'),
   clearCrash: () => ipcRenderer.invoke('launcher:clearCrash'),
+  applyCrashQuickFix: (fixId: CrashQuickFixId, targetRamMb?: number) =>
+    ipcRenderer.invoke('launcher:applyCrashQuickFix', fixId, targetRamMb),
+  applyGraphicsPreset: (preset: GraphicsPreset) =>
+    ipcRenderer.invoke('launcher:applyGraphicsPreset', preset),
+  listScreenshots: (profileId?: string) => ipcRenderer.invoke('launcher:listScreenshots', profileId),
+  copyScreenshotToClipboard: (filename: string, profileId?: string) =>
+    ipcRenderer.invoke('launcher:copyScreenshotToClipboard', filename, profileId),
+  openScreenshot: (filename: string, profileId?: string) =>
+    ipcRenderer.invoke('launcher:openScreenshot', filename, profileId),
   repairPack: () => ipcRenderer.invoke('launcher:repairPack'),
   applyLauncherUpdate: () => ipcRenderer.invoke('launcher:applyLauncherUpdate'),
   exportDiagnostics: () => ipcRenderer.invoke('launcher:exportDiagnostics'),
@@ -86,7 +97,8 @@ const api: SredizemyeApi = {
     ipcRenderer.invoke('launcher:adminRunCommand', command, expectedProfileId),
   adminLogsTail: (lines?: number, expectedProfileId?: string) =>
     ipcRenderer.invoke('launcher:adminLogsTail', lines, expectedProfileId),
-  adminStopServer: (expectedProfileId?: string) => ipcRenderer.invoke('launcher:adminStopServer', expectedProfileId),
+  adminStopServer: (expectedProfileId?: string, force?: boolean) =>
+    ipcRenderer.invoke('launcher:adminStopServer', expectedProfileId, force),
   adminListServerMods: (expectedProfileId?: string) => ipcRenderer.invoke('launcher:adminListServerMods', expectedProfileId),
   adminDeleteServerMod: (filename: string, expectedProfileId?: string) =>
     ipcRenderer.invoke('launcher:adminDeleteServerMod', filename, expectedProfileId),
@@ -118,7 +130,13 @@ const api: SredizemyeApi = {
   getRecentLogs: () => ipcRenderer.invoke('launcher:getRecentLogs'),
   windowMinimize: () => ipcRenderer.invoke('window:minimize'),
   windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
+  getWindowMaximized: () => ipcRenderer.invoke('window:isMaximized'),
   windowClose: () => ipcRenderer.invoke('window:close'),
+  onWindowStateChanged: (cb: (state: { maximized: boolean }) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, data: { maximized: boolean }) => cb(data);
+    ipcRenderer.on('window:stateChanged', handler);
+    return () => ipcRenderer.removeListener('window:stateChanged', handler);
+  },
   onProgress: (cb: (progress: LaunchProgress) => void) => {
     const handler = (_ev: Electron.IpcRendererEvent, data: LaunchProgress) => cb(data);
     ipcRenderer.on('launcher:progress', handler);

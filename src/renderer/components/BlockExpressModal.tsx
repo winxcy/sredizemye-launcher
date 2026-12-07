@@ -183,9 +183,10 @@ export const BlockExpressModal: React.FC<Props> = ({
     };
   }, []);
 
-  // Reset UI mode cleanly whenever modal opens
+  // Reset UI mode cleanly whenever modal opens & restore focus on close
   useEffect(() => {
     if (!open) return;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
     setMode('intro');
     setDiamondsCount(0);
     setDistanceMeters(0);
@@ -194,7 +195,12 @@ export const BlockExpressModal: React.FC<Props> = ({
     setLastFinishStats(null);
     setBestMeters(readBestRecord());
     const t = setTimeout(() => actionBtnRef.current?.focus({ preventScroll: true }), 20);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      if (previouslyFocused && typeof previouslyFocused.focus === 'function' && previouslyFocused.isConnected) {
+        previouslyFocused.focus();
+      }
+    };
   }, [open]);
 
   // Transfer player's Minecraft skin + cape into runner sprite sheets
@@ -263,6 +269,7 @@ export const BlockExpressModal: React.FC<Props> = ({
     let lastTime = 0;
     let frame = 0;
     let hudTick = 0;
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
 
     const heightAt = (t: number) => (t < 0 ? 0 : Math.max(0, 6.8 * t - 8.5 * t * t));
@@ -816,7 +823,10 @@ export const BlockExpressModal: React.FC<Props> = ({
             isNewBest,
           });
         }
-        setTimeout(() => actionBtnRef.current?.focus({ preventScroll: true }), 10);
+        if (focusTimer) clearTimeout(focusTimer);
+        focusTimer = setTimeout(() => {
+          if (!disposed) actionBtnRef.current?.focus({ preventScroll: true });
+        }, 10);
       }
       if (nextState === 'running') {
         lastTime = performance.now();
@@ -951,7 +961,7 @@ export const BlockExpressModal: React.FC<Props> = ({
       if (e.code === 'Tab' && dialogEl) {
         const focusables = Array.from(
           dialogEl.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])'),
-        );
+        ).filter((el) => el.offsetParent !== null);
         if (focusables.length > 0) {
           const first = focusables[0];
           const last = focusables[focusables.length - 1];
@@ -1011,21 +1021,40 @@ export const BlockExpressModal: React.FC<Props> = ({
     };
 
     let touch: [number, number] | null = null;
+    let swiped = false;
     const onPointerDown = (e: PointerEvent) => {
       if (currentMode !== 'running' || !e.isPrimary) return;
       canvas.setPointerCapture(e.pointerId);
       touch = [e.clientX, e.clientY];
+      swiped = false;
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!touch || swiped || !e.isPrimary || currentMode !== 'running') return;
+      const dx = e.clientX - touch[0];
+      const dy = e.clientY - touch[1];
+      if (Math.abs(dx) > 20 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        swiped = true;
+        move(Math.sign(dx));
+      } else if (dy < -22 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+        swiped = true;
+        jump();
+      }
     };
     const onPointerUp = (e: PointerEvent) => {
       if (!touch || !e.isPrimary || currentMode !== 'running') return;
       const dx = e.clientX - touch[0];
       const dy = e.clientY - touch[1];
       touch = null;
+      if (swiped) {
+        swiped = false;
+        return;
+      }
       if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy)) move(Math.sign(dx));
-      else if (dy < 12) jump();
+      else if (dy < -14 || (Math.abs(dx) <= 14 && Math.abs(dy) <= 14)) jump();
     };
     const onPointerCancel = () => {
       touch = null;
+      swiped = false;
     };
 
     const onVisibilityChange = () => {
@@ -1036,6 +1065,7 @@ export const BlockExpressModal: React.FC<Props> = ({
     window.addEventListener('blur', pause);
     document.addEventListener('visibilitychange', onVisibilityChange);
     canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointercancel', onPointerCancel);
 
@@ -1051,6 +1081,7 @@ export const BlockExpressModal: React.FC<Props> = ({
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
+      if (focusTimer) clearTimeout(focusTimer);
       startFnRef.current = null;
       pauseFnRef.current = null;
       resumeFnRef.current = null;
@@ -1059,6 +1090,7 @@ export const BlockExpressModal: React.FC<Props> = ({
       window.removeEventListener('blur', pause);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerup', onPointerUp);
       canvas.removeEventListener('pointercancel', onPointerCancel);
       ro.disconnect();
@@ -1257,7 +1289,7 @@ export const BlockExpressModal: React.FC<Props> = ({
                   <div className="text-[10px] font-mono text-zinc-400">
                     ← →  ·  Пробел  ·  Esc
                   </div>
-                  {mode === 'intro' && (
+                  {mode === 'intro' && isPreparingGame && (
                     <div className="text-[10px] text-[#8ad7a7]/75">
                       Закроется сама, когда откроется Minecraft
                     </div>

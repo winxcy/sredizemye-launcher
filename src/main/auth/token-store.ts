@@ -148,6 +148,8 @@ export class TokenStore {
         } catch {
           this.removeSecretFile();
         }
+      } else {
+        this.removeSecretFile();
       }
     }
 
@@ -209,7 +211,19 @@ export function createElectronSafeStorageCipher(): SecretCipher {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { safeStorage } = require('electron') as typeof import('electron');
   return {
-    isAvailable: () => safeStorage.isEncryptionAvailable(),
+    isAvailable: () => {
+      if (!safeStorage.isEncryptionAvailable()) return false;
+      if (process.platform === 'linux' && typeof safeStorage.getSelectedStorageBackend === 'function') {
+        try {
+          if (safeStorage.getSelectedStorageBackend() === 'basic_text') {
+            return false;
+          }
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    },
     encrypt: (plain: string) => safeStorage.encryptString(plain),
     decrypt: (blob: Buffer) => safeStorage.decryptString(blob),
   };

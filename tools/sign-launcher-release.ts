@@ -16,13 +16,14 @@ async function main(): Promise<void> {
   }
 
   const platforms: Record<string, LauncherPlatformArtifact> = {};
-  const entries = fs.readdirSync(artifactsDir);
+  const entries = fs.readdirSync(artifactsDir).sort();
 
   for (const file of entries) {
     const abs = path.join(artifactsDir, file);
     if (!fs.statSync(abs).isFile()) continue;
 
-    if (file.endsWith('.exe') && /win|x64/i.test(file)) {
+    // Strict OS + architecture matching (supported targets: win32-x64 and darwin-arm64)
+    if (file.endsWith('.exe') && /(?:win.*x64|x64.*win)/i.test(file)) {
       if (platforms['win32-x64']) throw new Error('Multiple win32-x64 installers found');
       platforms['win32-x64'] = {
         url: `${baseUrl}/${encodeURIComponent(file)}`,
@@ -30,7 +31,7 @@ async function main(): Promise<void> {
         sha256: await sha256File(abs),
         installerType: 'nsis',
       };
-    } else if (file.endsWith('.dmg') && /mac|arm64/i.test(file)) {
+    } else if (file.endsWith('.dmg') && /(?:(?:mac|darwin).*arm64|arm64.*(?:mac|darwin))/i.test(file)) {
       if (platforms['darwin-arm64']) throw new Error('Multiple darwin-arm64 installers found');
       platforms['darwin-arm64'] = {
         url: `${baseUrl}/${encodeURIComponent(file)}`,
@@ -38,25 +39,25 @@ async function main(): Promise<void> {
         sha256: await sha256File(abs),
         installerType: 'dmg',
       };
+    } else if (file.endsWith('.exe') || file.endsWith('.dmg')) {
+      console.warn(`⚠ Пропущен артефакт с неподдерживаемой платформой/архитектурой: ${file}`);
     }
   }
 
   if (Object.keys(platforms).length === 0) {
-    throw new Error('No installer artifacts found (.exe or .dmg)');
+    throw new Error('No supported installer artifacts found (win-x64 .exe or mac-arm64 .dmg)');
   }
+
+  const cleanVersion = version.replace(/^v/, '');
+  const notes = process.env.RELEASE_NOTES?.trim() || `Обновление лаунчера СРЕДИЗЕМЬЕ v${cleanVersion}`;
 
   const manifest: LauncherReleaseManifest = {
     schema: 1,
-    version: version.replace(/^v/, ''),
+    version: cleanVersion,
     publishedAt: new Date().toISOString(),
-    notes: process.env.RELEASE_NOTES || `Обновление лаунчера СРЕДИЗЕМЬЕ v${version}`,
+    notes,
     platforms,
   };
-
-  fs.mkdirSync(path.join(outDir, 'launcher'), { recursive: true });
-  const jsonPath = path.join(outDir, 'launcher', 'latest.json');
-  const jsonText = JSON.stringify(manifest, null, 2);
-  fs.writeFileSync(jsonPath, jsonText, 'utf8');
 
   const privKey =
     process.env.LAUNCHER_SIGNING_PRIVATE_KEY?.trim() ||
@@ -68,20 +69,27 @@ async function main(): Promise<void> {
     throw new Error('LAUNCHER_SIGNING_PRIVATE_KEY not found!');
   }
 
-  const sig = signEd25519(canonicalJson(manifest), privKey);
+  // Fail closed: require pack/public-keys.json to self-verify signature BEFORE emitting output!
   const pubKeysPath = path.join(process.cwd(), 'pack', 'public-keys.json');
-  if (fs.existsSync(pubKeysPath)) {
-    const pubKeys = JSON.parse(fs.readFileSync(pubKeysPath, 'utf8')) as { launcherPublicKeyPem?: string };
-    if (
-      !pubKeys.launcherPublicKeyPem ||
-      !verifyEd25519(canonicalJson(JSON.parse(jsonText)), sig, pubKeys.launcherPublicKeyPem)
-    ) {
-      throw new Error('Self-verification failed: LAUNCHER_SIGNING_PRIVATE_KEY does not match pack/public-keys.json!');
-    }
+  if (!fs.existsSync(pubKeysPath)) {
+    throw new Error(`Fail-closed: ${pubKeysPath} not found — cannot self-verify launcher release signature!`);
+  }
+  const pubKeys = JSON.parse(fs.readFileSync(pubKeysPath, 'utf8')) as { launcherPublicKeyPem?: string };
+  if (!pubKeys.launcherPublicKeyPem) {
+    throw new Error('Fail-closed: launcherPublicKeyPem missing from pack/public-keys.json!');
   }
 
+  const jsonText = JSON.stringify(manifest, null, 2);
+  const sig = signEd25519(canonicalJson(manifest), privKey);
+  if (!verifyEd25519(canonicalJson(JSON.parse(jsonText)), sig, pubKeys.launcherPublicKeyPem)) {
+    throw new Error('Self-verification failed: LAUNCHER_SIGNING_PRIVATE_KEY does not match pack/public-keys.json!');
+  }
+
+  fs.mkdirSync(path.join(outDir, 'launcher'), { recursive: true });
+  const jsonPath = path.join(outDir, 'launcher', 'latest.json');
+  fs.writeFileSync(jsonPath, jsonText, 'utf8');
   fs.writeFileSync(`${jsonPath}.sig`, sig + '\n', 'utf8');
-  console.log(`✓ Signed & verified launcher/latest.json for: ${Object.keys(platforms).join(', ')}`);
+  console.log(`✓ Signed & verified launcher/latest.json v${cleanVersion} for: ${Object.keys(platforms).join(', ')}`);
 }
 
 main().catch((err) => {

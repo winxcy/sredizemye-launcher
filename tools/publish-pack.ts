@@ -15,6 +15,8 @@ import type {
 import { AUTHLIB_INJECTOR_DEFAULT, BUILTIN_USER_PRESERVED, MIRRORS } from '../src/shared/constants';
 import { canonicalJson, sha1Buffer, sha256Buffer, signEd25519, verifyEd25519 } from '../src/shared/crypto';
 import { resolveAdoptiumRuntimeSpec } from '../src/main/runtime/java-manager';
+import { validatePackManifest } from '../src/main/sync/manifest';
+import semver from 'semver';
 
 interface PackYamlProfile {
   profileId: string;
@@ -54,13 +56,52 @@ interface ModsLockFile {
   profiles: Record<string, PackFileEntry[]>;
 }
 
-async function resolveModsFromDirectory(modsDir: string): Promise<PackFileEntry[]> {
+const TEMPLATABLE_EXTS = new Set(['.txt', '.toml', '.json', '.cfg', '.properties']);
+
+function parseCliOption(flag: string): string | undefined {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === flag && args[i + 1]) {
+      return args[i + 1];
+    }
+    if (args[i].startsWith(`${flag}=`)) {
+      return args[i].slice(flag.length + 1);
+    }
+  }
+  return undefined;
+}
+
+function renderProfileTemplate(relPosix: string, rawData: Buffer, prof: PackYamlProfile): Buffer {
+  const ext = path.extname(relPosix).toLowerCase();
+  if (!TEMPLATABLE_EXTS.has(ext)) return rawData;
+  const text = rawData.toString('utf8');
+  if (!text.includes('{{SERVER_')) return rawData;
+  const serverAddress = `${prof.server.host}:${prof.server.port}`;
+  const replaced = text
+    .replace(/\{\{SERVER_ADDRESS\}\}/g, serverAddress)
+    .replace(/\{\{SERVER_HOST\}\}/g, prof.server.host)
+    .replace(/\{\{SERVER_PORT\}\}/g, String(prof.server.port))
+    .replace(/\{\{SERVER_NAME\}\}/g, prof.server.name);
+  return Buffer.from(replaced, 'utf8');
+}
+
+async function resolveModsFromDirectory(
+  modsDir: string,
+  existingEntries: PackFileEntry[] = [],
+): Promise<PackFileEntry[]> {
   const jars = fs
     .readdirSync(modsDir)
     .filter((f) => f.toLowerCase().endsWith('.jar'))
     .sort();
   if (jars.length === 0) {
     throw new Error(`В папке ${modsDir} нет .jar файлов`);
+  }
+
+  const existingBySha256 = new Map<string, PackFileEntry>();
+  for (const ent of existingEntries) {
+    if (ent.sha256 && Array.isArray(ent.urls) && ent.urls.length > 0) {
+      existingBySha256.set(ent.sha256.toLowerCase(), ent);
+    }
   }
 
   const localMeta: Array<{ file: string; size: number; sha1: string; sha256: string }> = [];
@@ -106,23 +147,39 @@ async function resolveModsFromDirectory(modsDir: string): Promise<PackFileEntry[
   for (const m of localMeta) {
     const versionObj = modrinthMap[m.sha1];
     const matchedFile = versionObj?.files?.find((f) => f.hashes?.sha1 === m.sha1);
-    if (!matchedFile?.url) {
-      unresolved.push(`${m.file} (sha1=${m.sha1})`);
+    if (matchedFile?.url) {
+      entries.push({
+        path: `mods/${m.file}`,
+        policy: 'managed',
+        size: m.size,
+        sha256: m.sha256,
+        sha1: m.sha1,
+        urls: [matchedFile.url],
+      });
       continue;
     }
-    entries.push({
-      path: `mods/${m.file}`,
-      policy: 'managed',
-      size: m.size,
-      sha256: m.sha256,
-      sha1: m.sha1,
-      urls: [matchedFile.url],
-    });
+
+    // Preserve verified non-Modrinth custom URLs (e.g. GitHub Release pack-assets) already pinned in mods-lock.json
+    const prevCustom = existingBySha256.get(m.sha256.toLowerCase());
+    if (prevCustom && prevCustom.urls.every((u) => /^https:\/\//i.test(u))) {
+      console.log(`  ↳ Сохранён кастомный URL из mods-lock.json для ${m.file}`);
+      entries.push({
+        path: `mods/${m.file}`,
+        policy: 'managed',
+        size: m.size,
+        sha256: m.sha256,
+        sha1: m.sha1,
+        urls: [...prevCustom.urls],
+      });
+      continue;
+    }
+
+    unresolved.push(`${m.file} (sha1=${m.sha1})`);
   }
 
   if (unresolved.length > 0) {
     throw new Error(
-      `Следующие моды не найдены на Modrinth по SHA-1:\n  - ${unresolved.join('\n  - ')}`,
+      `Следующие моды не найдены на Modrinth по SHA-1 (и отсутствуют в pack/mods-lock.json):\n  - ${unresolved.join('\n  - ')}`,
     );
   }
 
@@ -145,13 +202,30 @@ function walkFiles(rootDir: string): string[] {
   return out.sort();
 }
 
+function normalizePermissionsRecursive(dir: string): void {
+  if (!fs.existsSync(dir)) return;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      normalizePermissionsRecursive(full);
+    } else if (ent.isFile()) {
+      try {
+        fs.chmodSync(full, 0o644);
+      } catch {
+        // non-POSIX / Windows ignore
+      }
+    }
+  }
+}
+
 /**
  * Resolve & pin exact Mojang version JSON SHA-1 and NeoForge/Forge installer SHA-1
- * so compromised mirrors can NEVER inject tampered executable loader inputs!
+ * so compromised mirrors can NEVER inject tampered executable loader inputs.
+ * Fails CLOSED if required digests cannot be obtained!
  */
 async function resolveExecutableDigests(profile: PackYamlProfile): Promise<{
-  minecraftVersionJsonUrl?: string;
-  minecraftVersionJsonSha1?: string;
+  minecraftVersionJsonUrl: string;
+  minecraftVersionJsonSha1: string;
   loaderInstallerUrl?: string;
   loaderInstallerSha1?: string;
 }> {
@@ -167,7 +241,7 @@ async function resolveExecutableDigests(profile: PackYamlProfile): Promise<{
       if (!r.ok) continue;
       const list = (await r.json()) as { versions: Array<{ id: string; url: string; sha1?: string }> };
       const hit = list.versions.find((v) => v.id === profile.minecraft);
-      if (hit?.url && hit?.sha1) {
+      if (hit?.url && hit?.sha1 && /^[a-f0-9]{40}$/i.test(hit.sha1)) {
         minecraftVersionJsonUrl = hit.url;
         minecraftVersionJsonSha1 = hit.sha1.toLowerCase();
         break;
@@ -175,6 +249,12 @@ async function resolveExecutableDigests(profile: PackYamlProfile): Promise<{
     } catch {
       // try next mirror
     }
+  }
+
+  if (!minecraftVersionJsonUrl || !minecraftVersionJsonSha1) {
+    throw new Error(
+      `Fail-closed: не удалось получить SHA-1 для Mojang version JSON (${profile.minecraft}) ни с одного зеркала!`,
+    );
   }
 
   let loaderInstallerUrl: string | undefined;
@@ -200,6 +280,11 @@ async function resolveExecutableDigests(profile: PackYamlProfile): Promise<{
         // try next mirror
       }
     }
+    if (!loaderInstallerSha1) {
+      throw new Error(
+        `Fail-closed: не удалось получить SHA-1 установщика NeoForge ${profile.loader.version}!`,
+      );
+    }
   } else if (profile.loader.type === 'forge') {
     const fullVer = `${profile.minecraft}-${profile.loader.version}`;
     const relPath = `net/minecraftforge/forge/${fullVer}/forge-${fullVer}-installer.jar`;
@@ -221,6 +306,11 @@ async function resolveExecutableDigests(profile: PackYamlProfile): Promise<{
         // try next mirror
       }
     }
+    if (!loaderInstallerSha1) {
+      throw new Error(
+        `Fail-closed: не удалось получить SHA-1 установщика Forge ${fullVer}!`,
+      );
+    }
   }
 
   return {
@@ -231,9 +321,15 @@ async function resolveExecutableDigests(profile: PackYamlProfile): Promise<{
   };
 }
 
+function stripEngineLockTimestamp(lock: EngineLock): Omit<EngineLock, 'generatedAt'> {
+  const { generatedAt: _ignored, ...rest } = lock;
+  return rest;
+}
+
 async function resolveEngineLock(
   profile: PackYamlProfile,
   existingLockCachePath: string,
+  dryRunLock: boolean,
 ): Promise<EngineLock> {
   let prev: EngineLock | null = null;
   if (fs.existsSync(existingLockCachePath)) {
@@ -250,7 +346,8 @@ async function resolveEngineLock(
     prev &&
     prev.javaMajor === profile.javaMajor &&
     prev.javaRuntimes?.['win32-x64'] &&
-    prev.javaRuntimes?.['darwin-arm64']
+    prev.javaRuntimes?.['darwin-arm64'] &&
+    prev.javaRuntimes?.['linux-x64']
   ) {
     javaRuntimes = prev.javaRuntimes;
   } else {
@@ -278,8 +375,11 @@ async function resolveEngineLock(
     prev.minecraft === profile.minecraft &&
     prev.loader.type === profile.loader.type &&
     prev.loader.version === profile.loader.version &&
+    prev.minecraftVersionJsonUrl &&
     prev.minecraftVersionJsonSha1 &&
-    (profile.loader.type === 'vanilla' || profile.loader.type === 'fabric' || prev.loaderInstallerSha1)
+    (profile.loader.type === 'vanilla' ||
+      profile.loader.type === 'fabric' ||
+      (prev.loaderInstallerUrl && prev.loaderInstallerSha1))
   ) {
     digests = {
       minecraftVersionJsonUrl: prev.minecraftVersionJsonUrl,
@@ -292,9 +392,8 @@ async function resolveEngineLock(
     digests = await resolveExecutableDigests(profile);
   }
 
-  const lock: EngineLock = {
+  const candidateBody: Omit<EngineLock, 'generatedAt'> = {
     schema: 1,
-    generatedAt: new Date().toISOString(),
     minecraft: profile.minecraft,
     ...digests,
     loader: profile.loader,
@@ -302,7 +401,34 @@ async function resolveEngineLock(
     javaRuntimes,
     authlibInjector: { ...AUTHLIB_INJECTOR_DEFAULT },
   };
-  fs.writeFileSync(existingLockCachePath, JSON.stringify(lock, null, 2), 'utf8');
+
+  // Preserve previous generatedAt if lock contents are identical so engineLockSha256 doesn't churn
+  const unchanged =
+    prev !== null &&
+    Boolean(prev.generatedAt) &&
+    canonicalJson(stripEngineLockTimestamp(prev)) === canonicalJson(candidateBody);
+
+  const lock: EngineLock = {
+    schema: 1,
+    generatedAt: unchanged && prev ? prev.generatedAt : new Date().toISOString(),
+    minecraft: candidateBody.minecraft,
+    ...(candidateBody.minecraftVersionJsonUrl
+      ? { minecraftVersionJsonUrl: candidateBody.minecraftVersionJsonUrl }
+      : {}),
+    ...(candidateBody.minecraftVersionJsonSha1
+      ? { minecraftVersionJsonSha1: candidateBody.minecraftVersionJsonSha1 }
+      : {}),
+    ...(candidateBody.loaderInstallerUrl ? { loaderInstallerUrl: candidateBody.loaderInstallerUrl } : {}),
+    ...(candidateBody.loaderInstallerSha1 ? { loaderInstallerSha1: candidateBody.loaderInstallerSha1 } : {}),
+    loader: candidateBody.loader,
+    javaMajor: candidateBody.javaMajor,
+    javaRuntimes: candidateBody.javaRuntimes,
+    authlibInjector: candidateBody.authlibInjector,
+  };
+
+  if (!dryRunLock && (!unchanged || !fs.existsSync(existingLockCachePath))) {
+    fs.writeFileSync(existingLockCachePath, JSON.stringify(lock, null, 2), 'utf8');
+  }
   return lock;
 }
 
@@ -314,7 +440,12 @@ async function main(): Promise<void> {
   const pubKeysPath = path.join(root, 'pack', 'public-keys.json');
   const feedConfigPath = path.join(root, 'pack', 'feed-config.json');
   const lockCacheDir = path.join(root, 'pack', 'engine-locks');
-  const outDir = path.join(root, 'dist-pack');
+
+  const outDirArg = parseCliOption('--out-dir');
+  const outDir = outDirArg ? path.resolve(root, outDirArg) : path.join(root, 'dist-pack');
+  const dryRunLock = process.argv.includes('--dry-run-lock');
+  const noBump = process.argv.includes('--no-bump');
+  const minSeqArg = Number(parseCliOption('--min-sequence') || process.env.MIN_SEQUENCE || '0');
 
   // Require Ed25519 private key & shipped public key (fail closed — never deploy unsigned channel!)
   const privKeyPem =
@@ -336,19 +467,46 @@ async function main(): Promise<void> {
   }
 
   const cfg = yaml.load(fs.readFileSync(yamlPath, 'utf8')) as PackYamlConfig;
-  const feedOverride = process.env.FEED_BASE_URL?.trim();
-  const feedBases = (feedOverride ? [feedOverride] : cfg.feedBaseUrls).map((u) => u.replace(/\/+$/, ''));
+  if (!cfg.minLauncher || !semver.valid(cfg.minLauncher)) {
+    throw new Error(`Некорректная SemVer версия minLauncher в pack.yaml: ${String(cfg.minLauncher)}`);
+  }
+  if (!Array.isArray(cfg.profiles) || cfg.profiles.length === 0) {
+    throw new Error('В pack/pack.yaml не задан ни один профиль');
+  }
+  if (!cfg.profiles.some((p) => p.profileId === cfg.activeProfileId)) {
+    throw new Error(`activeProfileId "${cfg.activeProfileId}" не найден среди профилей pack.yaml`);
+  }
 
-  // Determine strictly monotonic sequence (CI can pass FORCE_SEQUENCE=$GITHUB_RUN_NUMBER)
+  const feedOverride = process.env.FEED_BASE_URL?.trim();
+  const primaryFeedBase = process.env.PRIMARY_FEED_BASE_URL?.trim();
+  let rawFeedBases: string[];
+  if (feedOverride) {
+    // Exclusive override (used by local E2E server)
+    rawFeedBases = [feedOverride];
+  } else if (primaryFeedBase) {
+    // Merge primary CI Pages URL while preserving secondary mirrors configured in pack.yaml
+    rawFeedBases = Array.from(
+      new Set([primaryFeedBase, ...(cfg.feedBaseUrls ?? [])].map((u) => u.trim().replace(/\/+$/, '')).filter(Boolean)),
+    );
+  } else {
+    rawFeedBases = cfg.feedBaseUrls;
+  }
+  const feedBases = rawFeedBases.map((u) => u.replace(/\/+$/, ''));
+  if (feedBases.length === 0) {
+    throw new Error('Список feedBaseUrls в pack.yaml пуст!');
+  }
+
+  // Determine strictly monotonic sequence (CI passes FORCE_SEQUENCE or MIN_SEQUENCE above live+local)
   const localSeq = fs.existsSync(seqPath)
     ? ((JSON.parse(fs.readFileSync(seqPath, 'utf8')) as { sequence?: number }).sequence ?? 0)
     : 0;
   const forcedSeq = Number(process.env.FORCE_SEQUENCE || '0');
   let sequence: number;
   if (forcedSeq > 0) {
-    sequence = Math.max(localSeq, forcedSeq);
+    sequence = Math.max(localSeq, forcedSeq, minSeqArg);
   } else {
-    sequence = process.argv.includes('--no-bump') ? Math.max(1, localSeq) : localSeq + 1;
+    const baseSeq = noBump ? Math.max(1, localSeq) : localSeq + 1;
+    sequence = Math.max(baseSeq, minSeqArg);
   }
 
   let modsLock: ModsLockFile = { generatedAt: new Date().toISOString(), profiles: {} };
@@ -356,13 +514,30 @@ async function main(): Promise<void> {
     modsLock = JSON.parse(fs.readFileSync(modsLockPath, 'utf8')) as ModsLockFile;
   }
 
-  fs.mkdirSync(lockCacheDir, { recursive: true });
+  if (!dryRunLock) {
+    fs.mkdirSync(lockCacheDir, { recursive: true });
+  }
+
+  // Clean output directory per build so stale manifests/locks/files never accumulate
+  fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(path.join(outDir, 'channels'), { recursive: true });
   fs.mkdirSync(path.join(outDir, 'manifests'), { recursive: true });
   fs.mkdirSync(path.join(outDir, 'locks'), { recursive: true });
   fs.mkdirSync(path.join(outDir, 'files'), { recursive: true });
 
-  fs.cpSync(path.join(root, 'pack', 'branding'), path.join(outDir, 'branding'), { recursive: true });
+  const brandingSrcDir = path.join(root, 'pack', 'branding');
+  if (fs.existsSync(brandingSrcDir)) {
+    const brandingDstDir = path.join(outDir, 'branding');
+    fs.cpSync(brandingSrcDir, brandingDstDir, { recursive: true });
+    normalizePermissionsRecursive(brandingDstDir);
+    const todDir = path.join(brandingDstDir, 'time-of-day');
+    const todFiles = fs.existsSync(todDir)
+      ? fs.readdirSync(todDir).filter((f) => f.endsWith('.webm')).sort()
+      : [];
+    if (todFiles.length > 0) {
+      console.log(`→ Скопированы фоны по времени суток: ${todFiles.join(', ')}`);
+    }
+  }
 
   const profileRefs: ChannelProfileRef[] = [];
 
@@ -373,9 +548,14 @@ async function main(): Promise<void> {
 
     if (fs.existsSync(resolvedModsSource) && fs.statSync(resolvedModsSource).isDirectory()) {
       console.log(`→ Сканирование модов из ${resolvedModsSource} и сверка с Modrinth API…`);
-      modEntries = await resolveModsFromDirectory(resolvedModsSource);
-      modsLock.profiles[prof.profileId] = modEntries;
-      modsLock.generatedAt = new Date().toISOString();
+      modEntries = await resolveModsFromDirectory(
+        resolvedModsSource,
+        modsLock.profiles[prof.profileId] ?? [],
+      );
+      if (!dryRunLock) {
+        modsLock.profiles[prof.profileId] = modEntries;
+        modsLock.generatedAt = new Date().toISOString();
+      }
     } else if (modsLock.profiles[prof.profileId]?.length) {
       console.log(`→ Используется зафиксированный pack/mods-lock.json (${modsLock.profiles[prof.profileId].length} модов)`);
       modEntries = modsLock.profiles[prof.profileId];
@@ -392,7 +572,8 @@ async function main(): Promise<void> {
       const absRoot = path.resolve(root, dirRel);
       for (const fileAbs of walkFiles(absRoot)) {
         const relPosix = path.relative(absRoot, fileAbs).split(path.sep).join('/');
-        const data = fs.readFileSync(fileAbs);
+        const rawData = fs.readFileSync(fileAbs);
+        const data = renderProfileTemplate(relPosix, rawData, prof);
         const digest = sha256Buffer(data);
         const ext = path.extname(relPosix).toLowerCase();
         const objectName = /^\.[a-z0-9]{1,8}$/.test(ext) ? `${digest}${ext}` : digest;
@@ -408,7 +589,7 @@ async function main(): Promise<void> {
     }
 
     const lockCacheFile = path.join(lockCacheDir, `${prof.profileId}-java${prof.javaMajor}.json`);
-    const engineLock = await resolveEngineLock(prof, lockCacheFile);
+    const engineLock = await resolveEngineLock(prof, lockCacheFile, dryRunLock);
     const engineLockJson = JSON.stringify(engineLock, null, 2);
     const engineLockSha = sha256Buffer(engineLockJson);
     fs.writeFileSync(path.join(outDir, 'locks', `${engineLockSha}.json`), engineLockJson, 'utf8');
@@ -442,6 +623,9 @@ async function main(): Promise<void> {
       files: allFiles,
     };
 
+    // Pre-sign validation gate: reject collisions, path traversal, or userPreserved overwrites BEFORE signing!
+    validatePackManifest(manifest, cfg.minLauncher);
+
     const manifestJson = JSON.stringify(manifest, null, 2);
     const manifestSha = sha256Buffer(manifestJson);
     fs.writeFileSync(path.join(outDir, 'manifests', `${manifestSha}.json`), manifestJson, 'utf8');
@@ -466,27 +650,29 @@ async function main(): Promise<void> {
     });
 
     console.log(
-      `  ✓ Файлов: ${allFiles.length} | MC SHA-1: ${engineLock.minecraftVersionJsonSha1?.slice(0, 10) ?? 'n/a'} | Loader SHA-1: ${engineLock.loaderInstallerSha1?.slice(0, 10) ?? 'n/a'}`,
+      `  ✓ Файлов: ${allFiles.length} | MC SHA-1: ${engineLock.minecraftVersionJsonSha1?.slice(0, 10) ?? 'n/a'} | Loader SHA-1: ${engineLock.loaderInstallerSha1?.slice(0, 10) ?? 'n/a'} | EngineLock: ${engineLockSha.slice(0, 10)}`,
     );
   }
 
-  fs.writeFileSync(modsLockPath, JSON.stringify(modsLock, null, 2), 'utf8');
-  fs.writeFileSync(seqPath, JSON.stringify({ sequence }, null, 2), 'utf8');
+  if (!dryRunLock) {
+    fs.writeFileSync(modsLockPath, JSON.stringify(modsLock, null, 2), 'utf8');
+    fs.writeFileSync(seqPath, JSON.stringify({ sequence }, null, 2), 'utf8');
 
-  // Keep embedded feed-config.json in sync with pack.yaml (unless running a local localhost test override)
-  if (!feedOverride) {
-    fs.writeFileSync(
-      feedConfigPath,
-      JSON.stringify(
-        {
-          feedBaseUrls: cfg.feedBaseUrls,
-          launcherManifestUrls: cfg.launcherManifestUrls ?? [],
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
+    // Keep embedded feed-config.json in sync with pack.yaml (unless running a local localhost test override)
+    if (!feedOverride) {
+      fs.writeFileSync(
+        feedConfigPath,
+        JSON.stringify(
+          {
+            feedBaseUrls: feedBases,
+            launcherManifestUrls: cfg.launcherManifestUrls ?? [],
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+    }
   }
 
   const channelPointer: ChannelPointer = {
@@ -516,7 +702,7 @@ async function main(): Promise<void> {
   }
   fs.writeFileSync(`${channelOutPath}.sig`, sig + '\n', 'utf8');
 
-  console.log(`\n✓ Канал channels/${cfg.channel}.json подписан и проверен по pack/public-keys.json (sequence=${sequence})`);
+  console.log(`\n✓ Канал channels/${cfg.channel}.json подписан и проверен по pack/public-keys.json (sequence=${sequence}${dryRunLock ? ', dry-run-lock' : ''})`);
   console.log(`✓ Готовая статика записана в: ${outDir}`);
 }
 

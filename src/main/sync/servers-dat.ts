@@ -345,6 +345,7 @@ export function ensureServerEntryName(
   hostPort: string,
   desiredName: string,
   legacyNames: string[] = [],
+  legacyHostPorts: string[] = [],
 ): boolean {
   if (!fs.existsSync(serversDatPath)) return false;
 
@@ -357,10 +358,26 @@ export function ensureServerEntryName(
   if (list.elemType !== 10) return false;
 
   const targetAddr = hostPort.trim().toLowerCase();
+  const desiredNameLower = desiredName.trim().toLowerCase();
   const legacySet = new Set([
     ...DEFAULT_LEGACY_NAMES,
     ...legacyNames.map((n) => n.trim().toLowerCase()),
   ]);
+  const legacyAddrSet = new Set(
+    legacyHostPorts
+      .map((a) => a.trim().toLowerCase())
+      .filter((a) => a && a !== targetAddr),
+  );
+
+  let hasTargetAddr = false;
+  for (const rawItem of list.items) {
+    const compound = rawItem as NbtCompoundEntry[];
+    const ipEntry = compound.find((e) => e.name.text === 'ip' && e.tag.type === 8);
+    if (ipEntry && getStringText(ipEntry.tag.value).trim().toLowerCase() === targetAddr) {
+      hasTargetAddr = true;
+      break;
+    }
+  }
 
   let changed = false;
   for (const rawItem of list.items) {
@@ -368,21 +385,43 @@ export function ensureServerEntryName(
     const ipEntry = compound.find((e) => e.name.text === 'ip' && e.tag.type === 8);
     if (!ipEntry) continue;
     const addr = getStringText(ipEntry.tag.value).trim().toLowerCase();
-    if (addr !== targetAddr) continue;
-
     const nameEntry = compound.find((e) => e.name.text === 'name' && e.tag.type === 8);
-    if (!nameEntry) {
-      compound.push({
-        name: { text: 'name' },
-        tag: { type: 8, value: { text: desiredName } satisfies NbtStringValue },
-      });
-      changed = true;
+    const currentName = nameEntry ? getStringText(nameEntry.tag.value) : '';
+    const currentNameLower = currentName.trim().toLowerCase();
+
+    if (addr === targetAddr) {
+      if (!nameEntry) {
+        compound.push({
+          name: { text: 'name' },
+          tag: { type: 8, value: { text: desiredName } satisfies NbtStringValue },
+        });
+        changed = true;
+        continue;
+      }
+
+      if (currentName !== desiredName && legacySet.has(currentNameLower)) {
+        nameEntry.tag.value = { text: desiredName } satisfies NbtStringValue;
+        changed = true;
+      }
       continue;
     }
 
-    const currentName = getStringText(nameEntry.tag.value);
-    if (currentName !== desiredName && legacySet.has(currentName.trim().toLowerCase())) {
-      nameEntry.tag.value = { text: desiredName } satisfies NbtStringValue;
+    // If the server IP/port moved (e.g. changed in pack.yaml) and no entry uses the new address yet,
+    // migrate an existing entry matching either a known previous host:port or the server's own name.
+    if (
+      !hasTargetAddr &&
+      (legacyAddrSet.has(addr) || currentNameLower === desiredNameLower || legacySet.has(currentNameLower))
+    ) {
+      ipEntry.tag.value = { text: hostPort.trim() } satisfies NbtStringValue;
+      if (!nameEntry) {
+        compound.push({
+          name: { text: 'name' },
+          tag: { type: 8, value: { text: desiredName } satisfies NbtStringValue },
+        });
+      } else if (currentName !== desiredName && legacySet.has(currentNameLower)) {
+        nameEntry.tag.value = { text: desiredName } satisfies NbtStringValue;
+      }
+      hasTargetAddr = true;
       changed = true;
     }
   }

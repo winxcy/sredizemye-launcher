@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -11,8 +11,8 @@ const FOCUSABLE_SELECTOR = [
 
 /**
  * Provides desktop-grade modal accessibility:
- * - Closes on Escape
- * - Moves focus into the dialog on open (to initialFocusRef or first focusable element)
+ * - Closes on Escape (via stable ref so parent re-renders never steal focus)
+ * - Moves focus into the dialog on open (to initialFocusRef or first visible focusable element)
  * - Traps Tab / Shift+Tab strictly inside the dialog
  * - Restores focus to the triggering element on close
  */
@@ -22,19 +22,31 @@ export function useDialogA11y(
   containerRef: RefObject<HTMLElement | null>,
   initialFocusRef?: RefObject<HTMLElement | null>,
 ): void {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const initialFocusRefHolder = useRef(initialFocusRef);
+  initialFocusRefHolder.current = initialFocusRef;
+
   useEffect(() => {
     if (!open) return;
 
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const container = containerRef.current;
 
+    const getVisibleFocusables = (root: HTMLElement): HTMLElement[] =>
+      Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+        (el) => el.offsetParent !== null,
+      );
+
     const focusInitial = () => {
-      if (initialFocusRef?.current) {
-        initialFocusRef.current.focus();
+      const preferred = initialFocusRefHolder.current?.current;
+      if (preferred && preferred.offsetParent !== null) {
+        preferred.focus();
         return;
       }
       if (!container) return;
-      const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      const focusables = getVisibleFocusables(container);
       if (focusables.length > 0) {
         focusables[0].focus();
       } else {
@@ -48,14 +60,12 @@ export function useDialogA11y(
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
 
       if (e.key === 'Tab' && container) {
-        const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-          (el) => el.offsetParent !== null,
-        );
+        const focusables = getVisibleFocusables(container);
         if (focusables.length === 0) {
           e.preventDefault();
           container.focus();
@@ -87,5 +97,5 @@ export function useDialogA11y(
         previouslyFocused.focus();
       }
     };
-  }, [open, onClose, containerRef, initialFocusRef]);
+  }, [open, containerRef]);
 }

@@ -6,7 +6,7 @@ B:fade_out_loading_screen = 'true';
 
 ##[early_loading]
 
-S:early_loading_window_title = 'СРЕДИЗЕМЬЕ';
+S:early_loading_window_title = 'Средиземье';
 S:early_loading_background_texture_path = '/config/fancymenu/assets/sredizemye_loading_bg.png';
 B:early_loading_background_preserve_aspect_ratio = 'false';
 S:early_loading_logo_texture_path = '/config/fancymenu/assets/sredizemye_logo.png';

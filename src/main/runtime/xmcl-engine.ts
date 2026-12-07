@@ -42,6 +42,7 @@ import {
   renameSyncWithRetry,
   type MirrorNetworkClient,
 } from '../sync/mirror-net';
+import { validateSafeRelativePath } from '../sync/manifest';
 import type { LauncherLogger } from '../logger';
 
 interface LoaderInstallMarker {
@@ -51,10 +52,73 @@ interface LoaderInstallMarker {
   installedAt: string;
 }
 
-function splitJvmArgs(raw: string): string[] {
-  if (!raw.trim()) return [];
-  const matches = raw.match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
-  return matches.map((s) => s.replace(/^"|"$/g, '')).filter(Boolean);
+const DISALLOWED_JVM_ARG_PATTERNS: RegExp[] = [
+  /^-javaagent(?::|=|$)/i,
+  /^-agentlib(?::|=|$)/i,
+  /^-agentpath(?::|=|$)/i,
+  /^-xrunjdwp(?::|=|$)/i,
+  /^-xbootclasspath(?::|\/|=|$)/i,
+  /^-xx:onoutofmemoryerror(?:=|$)/i,
+  /^-xx:onerror(?:=|$)/i,
+  /^-xx:heapdumppath(?:=|$)/i,
+  /^@/,
+];
+
+/**
+ * Tokenize JVM arguments honoring quoted substrings (e.g. `-Dfoo="bar baz"` -> `-Dfoo=bar baz`).
+ */
+export function splitJvmArgs(raw: string): string[] {
+  const input = raw.trim();
+  if (!input) return [];
+  const args: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  let hasToken = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      hasToken = true;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+    } else if (/\s/.test(ch)) {
+      if (hasToken) {
+        args.push(current);
+        current = '';
+        hasToken = false;
+      }
+    } else {
+      current += ch;
+      hasToken = true;
+    }
+  }
+  if (hasToken) {
+    args.push(current);
+  }
+  return args.filter(Boolean);
+}
+
+export function isDisallowedCustomJvmArg(arg: string): boolean {
+  return DISALLOWED_JVM_ARG_PATTERNS.some((re) => re.test(arg.trim()));
+}
+
+export function validateCustomJvmArgs(raw: string): string[] {
+  const parsed = splitJvmArgs(raw);
+  for (const arg of parsed) {
+    if (/[\r\n\0]/.test(arg)) {
+      throw new Error('JVM-аргументы содержат недопустимые управляющие символы');
+    }
+    if (isDisallowedCustomJvmArg(arg)) {
+      throw new Error(`Запрещённый JVM-аргумент из соображений безопасности: ${arg.split(/[=:]/)[0]}`);
+    }
+  }
+  return parsed;
 }
 
 /**
@@ -225,6 +289,10 @@ export class XmclGameEngine {
     signal?: AbortSignal,
   ): Promise<string> {
     const spec = engineLock?.authlibInjector ?? AUTHLIB_INJECTOR_DEFAULT;
+    validateSafeRelativePath(spec.filename);
+    if (spec.filename.includes('/')) {
+      throw new Error(`Недопустимое имя файла authlib-injector: ${spec.filename}`);
+    }
     const dest = path.join(this.authlibDir, spec.filename);
     if (fs.existsSync(dest) && fs.statSync(dest).size === spec.size) {
       const actual = await sha256File(dest);
@@ -597,6 +665,7 @@ export class XmclGameEngine {
     authlibJarPath?: string;
     prefetchedElyMetaBase64?: string | null;
     customJvmArgs?: string;
+    quickPlayMultiplayer?: string;
     onWindowReady?: () => void;
     onExit?: (info: { code: number | null; signal: string | null; crashReportLocation?: string }) => void;
   }): Promise<ChildProcess> {
@@ -612,20 +681,28 @@ export class XmclGameEngine {
       );
     }
 
-    const userJvm = splitJvmArgs(params.customJvmArgs ?? '');
-    const userSpecifiedGc = userJvm.some((a) => /^-XX:\+Use.*GC$/i.test(a));
+    const userJvm = splitJvmArgs(params.customJvmArgs ?? '').filter((a) => !isDisallowedCustomJvmArg(a));
+    const userSpecifiedGc = userJvm.some((a) => /^-XX:[+-]Use.*GC$/i.test(a));
     if (!userSpecifiedGc && params.manifest.javaMajor >= 21) {
-      extraJVMArgs.push('-XX:+UseZGC', '-XX:+ZGenerational');
+      extraJVMArgs.push('-XX:+UseZGC');
+      // `-XX:+ZGenerational` is needed on Java 21-22; generational ZGC is default in 23 and flag removed in 24+
+      if (params.manifest.javaMajor === 21 || params.manifest.javaMajor === 22) {
+        extraJVMArgs.push('-XX:+ZGenerational');
+      }
     }
     extraJVMArgs.push(...userJvm);
 
     const minMemory = Math.min(2048, Math.max(1024, Math.floor(params.ramMb / 2)));
     // Only pass the live Ely token when authlib-injector online auth is actually active!
     const effectiveToken = useElyOnline && params.accessToken ? params.accessToken : '0';
+    const quickPlay =
+      params.quickPlayMultiplayer && /^[^\s]+$/.test(params.quickPlayMultiplayer.trim())
+        ? params.quickPlayMultiplayer.trim()
+        : undefined;
 
     this.logger.info(
       'launch',
-      `Запуск ${params.resolvedVersion.id} · RAM ${minMemory}-${params.ramMb} МиБ · игрок ${params.account.username} · authMode=${params.manifest.authMode}`,
+      `Запуск ${params.resolvedVersion.id} · RAM ${minMemory}-${params.ramMb} МиБ · игрок ${params.account.username} · authMode=${params.manifest.authMode}${quickPlay ? ` · quickPlay=${quickPlay}` : ''}`,
     );
 
     const proc = await launch({
@@ -644,6 +721,7 @@ export class XmclGameEngine {
       launcherName: 'СРЕДИЗЕМЬЕ',
       launcherBrand: 'sredizemye',
       extraJVMArgs,
+      quickPlayMultiplayer: quickPlay,
       extraExecOption: {
         shell: false,
       },
@@ -690,34 +768,56 @@ export class XmclGameEngine {
     attachLineStream(proc.stderr, '[STDERR] ', true);
 
     let exitNotified = false;
+    let capturedCrashReportLocation: string | undefined;
+    let exitFallbackTimer: NodeJS.Timeout | null = null;
     const notifyOnce = (info: { code: number | null; signal: string | null; crashReportLocation?: string }) => {
       if (exitNotified) return;
       exitNotified = true;
-      params.onExit?.(info);
+      if (exitFallbackTimer) {
+        clearTimeout(exitFallbackTimer);
+        exitFallbackTimer = null;
+      }
+      params.onExit?.({
+        code: info.code,
+        signal: info.signal,
+        crashReportLocation: info.crashReportLocation ?? capturedCrashReportLocation,
+      });
     };
 
     const watcher = createMinecraftProcessWatcher(proc);
+    // Prevent uncaught EventEmitter 'error' crash when `@xmcl/core` forwards `proc` errors to `watcher`
+    watcher.on('error', (err: Error) => {
+      this.logger.error('launch', `Ошибка watcher процесса Java: ${err?.message ?? String(err)}`);
+    });
     watcher.on('minecraft-window-ready', () => {
       this.logger.info('launch', 'Окно Minecraft открыто.');
       params.onWindowReady?.();
     });
     watcher.on('minecraft-exit', (ev) => {
+      if (ev.crashReportLocation) {
+        capturedCrashReportLocation = ev.crashReportLocation;
+      }
       this.logger.info(
         'launch',
         `Процесс Minecraft завершился (код ${ev.code}${ev.signal ? `, сигнал ${ev.signal}` : ''})`,
       );
-      notifyOnce({
-        code: ev.code,
-        signal: ev.signal || null,
-        crashReportLocation: ev.crashReportLocation || undefined,
-      });
+      // Defer crash diagnosis until `close` so stdout/stderr pipes finish flushing (with 1.5s fallback)
+      if (!exitNotified && !exitFallbackTimer) {
+        exitFallbackTimer = setTimeout(() => {
+          notifyOnce({
+            code: ev.code,
+            signal: ev.signal || null,
+            crashReportLocation: capturedCrashReportLocation,
+          });
+        }, 1_500);
+      }
     });
     proc.once('error', (err) => {
       this.logger.error('launch', `Ошибка процесса Java: ${err.message}`);
       notifyOnce({ code: -1, signal: null });
     });
     proc.once('close', (code, signal) => {
-      notifyOnce({ code, signal });
+      notifyOnce({ code, signal: signal || null, crashReportLocation: capturedCrashReportLocation });
     });
 
     return proc;

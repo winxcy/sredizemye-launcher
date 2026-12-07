@@ -1,88 +1,90 @@
 # Лаунчер «СРЕДИЗЕМЬЕ»
 
-Фирменный кроссплатформенный Minecraft-лаунчер (**Windows x64** + **macOS Apple Silicon ARM64**) для сервера **СРЕДИЗЕМЬЕ** (`89.248.236.145:27100`) без отдельного VPS (0 ₽ на инфраструктуру).
+Фирменный кроссплатформенный Minecraft-лаунчер (**Windows x64** + **macOS Apple Silicon ARM64**) для сервера **СРЕДИЗЕМЬЕ** (`89.248.236.145:27100`) без отдельного VPS (0 ₽ на инфраструктуру, GitHub Pages + Modrinth CDN).
 
 ### Что умеет из коробки
-- **Полная автосинхронизация сборок и версий:** при любом изменении в `pack/pack.yaml` (моды, конфиги, версия Minecraft, лоадер `NeoForge / Fabric / Forge / Vanilla`, версия Java, IP сервера, новости или новый сезон) у всех 20 друзей всё обновляется автоматически при нажатии **«Играть»** (фоновая проверка каждые 3 минуты).
-- **Ely.by авторизация + 3D-скины:** прямой вход Yggdrasil с поддержкой **2FA**, шифрованное хранение токена (`Keychain` / `Windows DPAPI`), 3D-превью скина (`skinview3d`), быстрые кнопки регистрации и смены скина, автоматический `-javaagent:authlib-injector-1.2.8.jar=ely.by` + кэшированные метаданные.
-- **Устойчивость для Китая (Шэньчжэнь) и России (Москва):** автоматический failover на **BMCLAPI** и **Tsinghua TUNA** для Minecraft/NeoForge/Java, прямая загрузка всех 25 модов с `cdn.modrinth.com`, защита от HTML-заглушек провайдеров и честный **offline-first** запуск из кэша.
-- **Безопасность и надёжность:** подпись каналов и релизов лаунчера **Ed25519** (fail-closed в релизных сборках), защита от отката `sequence`, закреплённые SHA-1 для Mojang `version.json` и установщика NeoForge, транзакционный журнал обновлений `journal.json` (защита от обрыва сети и блокировок Windows Defender), сохранность `options.txt`, микрофона Voice Chat и миров, карантин сторонних модов в `mods-disabled/`.
+- **Полная автосинхронизация сборок и версий:** при любом изменении в `pack/pack.yaml` (моды, конфиги, версия Minecraft, лоадер `NeoForge / Fabric / Forge / Vanilla`, версия Java, IP сервера, новости или новый сезон) у всех игроков всё обновляется автоматически при нажатии **«Играть»** (фоновая проверка каждые 3 минуты).
+- **Ely.by авторизация (`online-mode=true`) + 3D-скины:** прямой вход Yggdrasil с поддержкой **2FA**, шифрованное хранение токена (`Keychain` / `Windows DPAPI`), 3D-превью скина (`skinview3d`, с автопаузой при запущенной игре и встроенной мини-игрой «Блок-Экспресс» по двойному клику), автоматический `-javaagent:authlib-injector-1.2.8.jar=ely.by` + кэшированные метаданные.
+- **Удобства игрока:** встроенная 3D-карта **BlueMap**, браузер шейдеров и ресурспаков с **Modrinth** (проверка SHA-512), динамические фоны по времени суток (`dawn`/`day`/`sunset`/`night`), 1-клик пресеты графики («Слабый ПК» / «Баланс» / «Шейдеры»), быстрый вход сразу на сервер (`--quickPlayMultiplayer`), сворачивание в системный трей во время игры, галерея скриншотов и умное 1-клик исправление при вылете игры.
+- **Панель администратора (`winxcy`):** защищённый Ed25519 + ECDH P-256 + AES-256-GCM мост (`/_admin`), управление сервером и игроками, сверка модов с Modrinth и публикация изменений прямо в GitHub.
+- **Устойчивость для Китая (Шэньчжэнь) и России (Москва):** автоматический failover на **BMCLAPI** и **Tsinghua TUNA** для Minecraft/NeoForge/Java, докачка крупных файлов (`Range`), прямая загрузка всех **35 модов** с `cdn.modrinth.com`, защита от HTML-заглушек провайдеров и честный **offline-first** запуск из кэша.
+- **Безопасность и надёжность:** строгий `app://` протокол и CSP в продакшене, подпись каналов и релизов лаунчера **Ed25519** (fail-closed), защита от отката `sequence`, закреплённые SHA-1 для Mojang `version.json` и установщика NeoForge, транзакционный журнал обновлений `journal.json`, сохранность `options.txt`, Xaero's Map, Voice Chat и миров, карантин сторонних модов в `mods-disabled/`.
 
 ---
 
-## 1. Быстрый локальный запуск (на твоём Mac)
+## 1. Быстрый локальный запуск (на Mac)
 
 ```bash
 cd /Users/winxcy/Downloads/Server/launcher
 npm run dev
 ```
 
-В режиме разработки лаунчер автоматически подхватывает локально собранный `dist-pack/` (из `npm run publish-pack`) — можно сразу открыть окно, войти через Ely.by (или оффлайн), увидеть живой статус `89.248.236.145:27100`, 3D-скин и запустить игру.
+В режиме разработки лаунчер автоматически подхватывает локально собранный `dist-pack/` (из `npm run publish-pack`) — можно сразу открыть окно, войти через Ely.by, увидеть живой статус `89.248.236.145:27100`, 3D-скин и запустить игру.
 
-Готовый образ для macOS ARM64 собирается командой:
+Основные команды:
 ```bash
-npm run dist:mac
-# Результат: release/Sredizemye-Launcher-1.0.0-mac-arm64.dmg
+npm test                 # юнит-тесты (Vitest)
+npm run build            # typecheck + main + preload + renderer
+npm run dist:mac         # сборка release/Sredizemye-Launcher-<ver>-mac-arm64.dmg
+npm run dist:win         # сборка release/Sredizemye-Launcher-<ver>-win-x64.exe
+npm run publish-pack     # сборка, валидация и Ed25519-подпись dist-pack/
+```
+
+Для сухой проверки публикации без изменения `pack/` и `dist-pack/`:
+```bash
+npm run publish-pack -- --dry-run-lock --no-bump --out-dir /tmp/srz-pack-check
 ```
 
 ---
 
 ## 2. Как менять моды, версии Minecraft / лоадера / Java всем сразу
 
-Всё управление для админа сведено к **одному файлу** `pack/pack.yaml` и папке `../client-mods/`:
+Всё управление для админа сведено к **одному файлу** `pack/pack.yaml`, каталогам `pack/managed/`, `pack/seed-once/` и папке `../client-mods/`:
 
 1. **Добавить / обновить / удалить моды:**
-   - Просто обнови `.jar` файлы в `/Users/winxcy/Downloads/Server/client-mods/`.
+   - Обнови `.jar` файлы в `/Users/winxcy/Downloads/Server/client-mods/` (или опубликуй через вкладку «Админ» в лаунчере).
 2. **Поменять версию Minecraft, NeoForge / Fabric / Forge, Java, IP, новость или добавить новый сезон:**
    - Отредактируй [pack/pack.yaml](pack/pack.yaml):
-     - В рамках **текущего мира** (например, обновили моды или NeoForge `21.1.268 → 21.1.275`): оставь тот же `instanceId`, увеличь `version` (`1.0.1`).
-     - При **переезде на новый сезон** (например, MC `1.21.4` + `fabric`): задай новый `instanceId` (например, `sredizemye-s2-1.21.4`) и пропиши `copyUserPrefsFrom: sredizemye-s1-1.21.1` — лаунчер сам создаст чистую папку под новый сезон и бережно перенесёт игрокам `options.txt` и настройки микрофона Voice Chat!
-     - Чтобы держать **несколько сборок одновременно** (например, «Основной сервер» + «Тест»), просто добавь второй элемент в `profiles:` — переключатель появится в левой панели у всех друзей автоматически.
-3. **Выпустить обновление (1 команда):**
+     - При смене `server.host` / `server.port` скрипт `publish-pack.ts` автоматически подставит новый адрес вместо `{{SERVER_ADDRESS}}` в кнопку входа в `pack/managed/config/fancymenu/customization/title_screen_layout.txt`.
+     - В рамках **текущего мира** (например, обновили моды или NeoForge `21.1.268 → 21.1.275`): оставь тот же `instanceId`, увеличь `version` (`1.0.12`).
+     - При **переезде на новый сезон** (например, MC `1.21.4` + `fabric`): задай новый `instanceId` (например, `sredizemye-s2-1.21.4`) и пропиши `copyUserPrefsFrom: sredizemye-s1-1.21.1` — лаунчер создаст чистую папку под новый сезон и перенесёт игрокам `options.txt`, Xaero's Map и настройки микрофона Voice Chat.
+     - Чтобы держать **несколько сборок одновременно**, добавь второй элемент в `profiles:` — переключатель появится в левой панели автоматически.
+3. **Выпустить обновление:**
    ```bash
    npm run publish-pack
-   git add pack/ && git commit -m "Update modpack" && git push
+   git add pack/ && git commit -m "chore(pack): release v1.0.12" && git push
    ```
-   - `npm run publish-pack` сам найдёт официальные ссылки Modrinth CDN по SHA-1, обновит `pack/mods-lock.json`, закрепит SHA-1 Mojang / NeoForge / Java (Adoptium + TUNA), подпишет `channels/stable.json` ключом Ed25519 и проверит подпись.
-   - После `git push` workflow `.github/workflows/pack-release.yml` за ~30 секунд выкатит обновление на GitHub Pages — у всех 20 друзей оно появится в лаунчере сразу.
+   - `npm run publish-pack` проверит моды по Modrinth API (сохраняя кастомные GitHub Release URL из `mods-lock.json`), закрепит SHA-1 Mojang / NeoForge / Java (fail-closed), проверит манифест через `validatePackManifest`, подпишет `channels/stable.json` ключом Ed25519 и проверит подпись.
+   - После `git push` workflow `.github/workflows/pack-release.yml` вычислит строго монотонный `sequence` (выше локального и живого на Pages), сохранит предыдущие `manifests/`/`locks/`/`files/` для бесшовного обновления CDN и выкатит статику на `https://winxcy.github.io/sredizemye-launcher/`.
 
 ---
 
-## 3. Первичная публикация на GitHub (бесплатно, 0 ₽)
+## 3. Релиз новой версии лаунчера (GitHub Actions)
 
-1. Создай публичный репозиторий на GitHub (например, `sredizemye-launcher`) и замени `OWNER/sredizemye-launcher` в `pack/pack.yaml` и `src/shared/constants.ts` на свой GitHub-логин.
-2. В настройках репозитория **Settings → Pages → Build and deployment** выбери **Source: GitHub Actions**.
-3. В **Settings → Secrets and variables → Actions** добавь 2 секрета (сгенерированы командой `npm run gen-keys`, лежат локально в `keys/`, в Git не попадают):
-   - `PACK_SIGNING_PRIVATE_KEY` ← всё содержимое `keys/pack.private.pem`
-   - `LAUNCHER_SIGNING_PRIVATE_KEY` ← всё содержимое `keys/launcher.private.pem`
-   *(Обязательно сохрани резервную копию `keys/*.private.pem` в надёжном месте!)*
-4. Сделай первый push и выпусти релиз v1.0.0:
+Репозиторий настроен на `winxcy/sredizemye-launcher` (GitHub Pages: `https://winxcy.github.io/sredizemye-launcher`, секреты `PACK_SIGNING_PRIVATE_KEY` и `LAUNCHER_SIGNING_PRIVATE_KEY` в Actions Secrets; локальные приватные ключи в `keys/*.private.pem` исключены из Git через `.gitignore`).
+
+Выпуск нового релиза:
+1. Обнови `version` в `package.json` (например, `1.1.1`) и закоммить изменения в `main`.
+2. Создай тег с описанием изменений и отправь его:
    ```bash
-   git remote add origin https://github.com/<OWNER>/sredizemye-launcher.git
-   git push -u origin main
-   git tag v1.0.0 && git push origin v1.0.0
+   git tag -a v1.1.1 -m "Описание обновления лаунчера"
+   git push origin main --follow-tags
    ```
-   - `.github/workflows/pack-release.yml` опубликует статику модпака на `https://<OWNER>.github.io/sredizemye-launcher/`.
-   - `.github/workflows/launcher-release.yml` автоматически соберёт готовый установщик **Windows x64 (`.exe`)** и **macOS ARM64 (`.dmg`)** + подпишет `launcher-latest.json` для автообновлений!
+3. `.github/workflows/launcher-release.yml` соберёт **Windows x64 (`.exe`)** и **macOS ARM64 (`.dmg`)**, подпишет `launcher-latest.json` ключом Ed25519 (с проверкой по `pack/public-keys.json`) и опубликует GitHub Release, после чего `pack-release.yml` отзеркалирует подписанный `launcher/latest.json` на GitHub Pages.
 
 ---
 
-## 4. Перевод живого сервера InCloudGame на План A (без `/register`)
+## 4. Текущий режим авторизации (План A активен)
 
-`authlib-injector-1.2.8.jar` уже загружен и проверен на вашем сервере (`panel.incloudgame.ru/server/25717f29`). Когда все друзья скачают лаунчер и заведут аккаунт на [ely.by](https://account.ely.by/register):
-
-1. Остановите сервер на InCloudGame и создайте свежий бэкап во вкладке **«Резервные копии»**.
-2. Узнайте новые Ely.by UUID трёх уже игравших друзей (видны в их профиле Ely.by или при первом входе) и переименуйте файлы в `world/playerdata/`, `world/advancements/`, `world/stats/`:
-   - `t0nuki`: старый offline UUID `d8cbe6e7-6440-365c-a833-a4fd02409919` → новый Ely UUID
-   - `poshiw`: старый offline UUID `35a4c4cc-a325-3449-93a8-910f2004ef76` → новый Ely UUID
-   - `winxcy`: старый offline UUID `d4a19199-4bd1-3ff9-a40f-c50add86da08` → новый Ely UUID
-3. В `server.properties` поменяйте `online-mode=true` (оставив `enforce-secure-profile=false`), уберите из серверных `mods/` моды `SimpleLogin` и `SkinRestorer`.
-4. В `pack/pack.yaml` переключите `authMode: "ely-online"` и сделайте `npm run publish-pack && git push` — лаунчер у всех 20 друзей сам переключится на вход без `/register`!
+Живой сервер InCloudGame (`panel.incloudgame.ru/server/25717f29`) уже работает в режиме **План A**:
+- `online-mode=true`, `enforce-secure-profile=false`, `-javaagent:authlib-injector-1.2.8.jar=ely.by` в `unix_args.txt`.
+- Устаревшие моды `SimpleLogin` и `SkinRestorer` отключены в `/home/container/mods-disabled/`.
+- В `pack/pack.yaml` включён `authMode: "ely-online"` — игроки заходят напрямую через Ely.by без `/register` и `/login`.
 
 ---
 
 ## 5. Памятка для друзей при первом запуске (unsigned-сборка)
 
-Так как лаунчер собирается для своей компании без платных сертификатов (\$300+/год):
+Так как лаунчер собирается для своей компании без платных сертификатов ($300+/год):
 - **Windows:** при первом запуске SmartScreen покажет «Windows защитила ваш компьютер» → нажмите **«Подробнее» → «Выполнить в любом случае»**.
 - **macOS (Apple Silicon):** перетащите **СРЕДИЗЕМЬЕ** в `Программы`, при первом запуске откройте **Системные настройки → Конфиденциальность и безопасность → Всё равно открыть**.

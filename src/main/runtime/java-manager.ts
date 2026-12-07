@@ -7,7 +7,7 @@ import AdmZip from 'adm-zip';
 import * as tar from 'tar';
 import type { EngineLock, JavaArtifactSpec, LaunchProgress } from '../../shared/types';
 import { MIRRORS } from '../../shared/constants';
-import type { MirrorNetworkClient } from '../sync/mirror-net';
+import { renameSyncWithRetry, unlinkSyncWithRetry, type MirrorNetworkClient } from '../sync/mirror-net';
 import type { LauncherLogger } from '../logger';
 
 const execFileAsync = promisify(execFile);
@@ -108,14 +108,17 @@ export async function resolveAdoptiumRuntimeSpec(
   major: number,
   platform: 'win32' | 'darwin' | 'linux',
   arch: 'x64' | 'arm64',
+  signal?: AbortSignal,
 ): Promise<JavaArtifactSpec> {
   const adoptOs = platform === 'win32' ? 'windows' : platform === 'darwin' ? 'mac' : 'linux';
   const adoptArch = arch === 'arm64' ? 'aarch64' : 'x64';
   const apiUrl = `https://api.adoptium.net/v3/assets/latest/${major}/hotspot?architecture=${adoptArch}&image_type=jdk&os=${adoptOs}&vendor=eclipse`;
 
+  const timeoutSignal = AbortSignal.timeout(12_000);
+  const fetchSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
   const resp = await fetch(apiUrl, {
     headers: { 'User-Agent': 'SredizemyeLauncher/1.0' },
-    signal: AbortSignal.timeout(12_000),
+    signal: fetchSignal,
   });
   if (!resp.ok) {
     throw new Error(`Adoptium API HTTP ${resp.status}`);
@@ -137,6 +140,12 @@ export async function resolveAdoptiumRuntimeSpec(
   }
 
   const pkg = item.binary.package;
+  if (!/^https:\/\//i.test(pkg.link)) {
+    throw new Error(`Adoptium вернул недопустимую ссылку: ${pkg.link}`);
+  }
+  if (typeof pkg.checksum !== 'string' || !/^[a-f0-9]{64}$/i.test(pkg.checksum)) {
+    throw new Error('Adoptium не вернул корректную контрольную сумму SHA-256');
+  }
   const archiveType = pkg.name.endsWith('.zip') ? 'zip' : 'tar.gz';
   const tunaUrl = `${MIRRORS.tunaAdoptium}/${major}/jdk/${adoptArch}/${adoptOs}/${pkg.name}`;
 
@@ -203,10 +212,18 @@ export class JavaRuntimeManager {
         }
       }
     } else if (process.platform === 'win32') {
+      const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+      const appData = process.env.APPDATA || '';
       const scanRoots = [
-        'C:\\Program Files\\Eclipse Adoptium',
-        'C:\\Program Files\\Java',
-        'C:\\Program Files\\Zulu',
+        path.join(programFiles, 'Eclipse Adoptium'),
+        path.join(programFiles, 'Java'),
+        path.join(programFiles, 'Zulu'),
+        ...(appData
+          ? [
+              path.join(appData, 'FreesmLauncher', 'java'),
+              path.join(appData, 'PrismLauncher', 'java'),
+            ]
+          : []),
       ];
       for (const root of scanRoots) {
         if (!fs.existsSync(root)) continue;
@@ -270,6 +287,7 @@ export class JavaRuntimeManager {
         major,
         process.platform as 'win32' | 'darwin' | 'linux',
         expectedJavaArch(),
+        opts.signal,
       );
     }
 
@@ -282,6 +300,7 @@ export class JavaRuntimeManager {
       destPath: archivePath,
       expectedSize: spec.size,
       expectedSha256: spec.sha256,
+      resumable: true,
       signal: opts.signal,
       onProgress: (dl, tot, src) => {
         const elapsed = Math.max((Date.now() - startTs) / 1000, 0.2);
@@ -315,7 +334,12 @@ export class JavaRuntimeManager {
     try {
       if (spec.archiveType === 'zip') {
         const zip = new AdmZip(archivePath);
-        zip.extractAllTo(stagingDir, true);
+        await new Promise<void>((resolve, reject) => {
+          zip.extractAllToAsync(stagingDir, true, false, (err) => {
+            if (err) reject(err);
+            else resolve();
+          });
+        });
       } else {
         await tar.x({ file: archivePath, cwd: stagingDir });
       }
@@ -328,25 +352,36 @@ export class JavaRuntimeManager {
         fs.chmodSync(exeInStaging, 0o755);
       }
 
+      // Probe BEFORE replacing targetDir so a broken/wrong-arch archive never clobbers a working JDK
+      const stagedProbed = await probeJavaBinary(exeInStaging);
+      if (!stagedProbed || stagedProbed.major !== major || stagedProbed.arch !== expectedJavaArch()) {
+        throw new Error(
+          `Проверка распакованной Java не прошла (ожидалось Java ${major}/${expectedJavaArch()}, получено ${stagedProbed?.major}/${stagedProbed?.arch})`,
+        );
+      }
+
       fs.rmSync(targetDir, { recursive: true, force: true });
-      fs.renameSync(stagingDir, targetDir);
-      fs.unlinkSync(archivePath);
+      renameSyncWithRetry(stagingDir, targetDir);
 
       const finalExe = findJavaExecutableInDir(targetDir);
       if (!finalExe) {
         throw new Error('Не удалось найти bin/java после распаковки');
       }
-      const probed = await probeJavaBinary(finalExe);
-      if (!probed || probed.major !== major || probed.arch !== expectedJavaArch()) {
-        throw new Error(
-          `Проверка распакованной Java не прошла (ожидалось Java ${major}/${expectedJavaArch()}, получено ${probed?.major}/${probed?.arch})`,
-        );
-      }
+      const probed: ProbedJava = {
+        ...stagedProbed,
+        executable: finalExe,
+      };
       this.logger.info('java', `Установлена Java ${probed.rawVersion} (${probed.arch}): ${probed.executable}`);
       return probed;
     } catch (err) {
       fs.rmSync(stagingDir, { recursive: true, force: true });
       throw err;
+    } finally {
+      try {
+        unlinkSyncWithRetry(archivePath);
+      } catch {
+        // non-fatal cleanup error
+      }
     }
   }
 }

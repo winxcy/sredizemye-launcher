@@ -16,13 +16,20 @@ const testCipher: SecretCipher = {
 async function main(): Promise<void> {
   const root = process.cwd();
   const workDir = path.join(root, '.test-workdir');
-  const distPack = path.join(root, 'dist-pack');
+  const distPack = path.join(workDir, 'dist-pack');
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { version: string };
   const pubKeys = JSON.parse(fs.readFileSync(path.join(root, 'pack', 'public-keys.json'), 'utf8')) as {
     packPublicKeyPem: string;
     launcherPublicKeyPem: string;
   };
 
-  // Start local static HTTP server for dist-pack/
+  // Clean isolated test workdir BEFORE generating ephemeral dist-pack inside it
+  if (!process.argv.includes('--keep')) {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+  fs.mkdirSync(workDir, { recursive: true });
+
+  // Start local static HTTP server for ephemeral .test-workdir/dist-pack/
   const srv = http.createServer((req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
     const safeRel = path.normalize(urlPath).replace(/^(\.\.[/\\])+/, '').replace(/^[/\\]+/, '');
@@ -40,21 +47,15 @@ async function main(): Promise<void> {
   const feedUrl = `http://127.0.0.1:${port}`;
   console.log(`[E2E] Local static feed started at ${feedUrl}`);
 
-  // Re-publish dist-pack pointing internal manifest/lock/config URLs to our local test feed
-  execSync(`FEED_BASE_URL="${feedUrl}" npm run publish-pack -- --no-bump`, {
+  // Publish into isolated .test-workdir/dist-pack with --dry-run-lock so repo working tree stays 100% clean
+  execSync(`FEED_BASE_URL="${feedUrl}" npm run publish-pack -- --no-bump --dry-run-lock --out-dir "${distPack}"`, {
     cwd: root,
     stdio: 'inherit',
   });
 
-  // Clean isolated test workdir (preserve minecraft/ and runtime/ across reruns if --keep passed)
-  if (!process.argv.includes('--keep')) {
-    fs.rmSync(workDir, { recursive: true, force: true });
-  }
-  fs.mkdirSync(workDir, { recursive: true });
-
   const orch = new LauncherOrchestrator({
     dataDir: workDir,
-    appVersion: '1.0.0',
+    appVersion: pkg.version,
     cipher: testCipher,
     packPublicKeyPem: pubKeys.packPublicKeyPem,
     launcherPublicKeyPem: pubKeys.launcherPublicKeyPem,
@@ -108,7 +109,8 @@ async function main(): Promise<void> {
   );
   console.log(`[E2E] Installed & resolved version ID: ${resolved.id}`);
 
-  // 5. Sync all 25 real client mods from Modrinth CDN + servers.dat
+  // 5. Sync all manifest client mods from Modrinth CDN + managed/seed-once configs
+  const expectedModCount = bundle.manifest.files.filter((f) => f.path.startsWith('mods/')).length;
   const gameDir = orch.getInstanceGameDir(bundle.manifest.instanceId);
   const syncRes = await orch.syncer.sync(bundle.manifest, bundle.profileRef.manifestSha256, gameDir, {
     forceVerify: true,
@@ -121,9 +123,9 @@ async function main(): Promise<void> {
   console.log('[E2E] Sync result:', JSON.stringify(syncRes));
 
   const modJars = fs.readdirSync(path.join(gameDir, 'mods')).filter((f) => f.endsWith('.jar'));
-  console.log(`[E2E] Verified ${modJars.length} JARs in ${path.join(gameDir, 'mods')}`);
-  if (modJars.length !== 25) {
-    throw new Error(`Expected 25 mod jars, got ${modJars.length}`);
+  console.log(`[E2E] Verified ${modJars.length}/${expectedModCount} JARs in ${path.join(gameDir, 'mods')}`);
+  if (modJars.length !== expectedModCount) {
+    throw new Error(`Expected ${expectedModCount} mod jars, got ${modJars.length}`);
   }
   if (!fs.existsSync(path.join(gameDir, 'servers.dat'))) {
     throw new Error('Expected seed-once servers.dat to exist!');
@@ -231,7 +233,7 @@ async function main(): Promise<void> {
     throw new Error(`Expected 0 downloaded files in offline cache mode, got ${offlineSync.downloadedFiles}`);
   }
 
-  console.log('\n✅ ALL LIVE E2E CHECKS PASSED 100% (Java ARM64 + NeoForge 21.1.268 + 25 Modrinth JARs + authlib-injector + Offline-First Cache)!');
+  console.log(`\n✅ ALL LIVE E2E CHECKS PASSED 100% (Java ARM64 + NeoForge ${bundle.manifest.loader.version} + ${expectedModCount} Modrinth JARs + authlib-injector + Offline-First Cache)!`);
 }
 
 main().catch((err) => {

@@ -8,7 +8,19 @@ interface Props {
   model?: 'classic' | 'slim';
   width?: number;
   height?: number;
+  paused?: boolean;
   onDoubleClick?: () => void;
+}
+
+const BASE_YAW = 0.36; // ~21° three-quarter angle
+const SWAY_AMPLITUDE = 0.38; // ±22° gentle breathing sway around 3/4 pose
+
+let cachedFallbackSkin: string | null = null;
+function getFallbackSkin(): string {
+  if (!cachedFallbackSkin && typeof document !== 'undefined') {
+    cachedFallbackSkin = createDefaultRangerSkinDataUrl();
+  }
+  return cachedFallbackSkin ?? '';
 }
 
 const Fallback2DHead: React.FC<{
@@ -16,22 +28,19 @@ const Fallback2DHead: React.FC<{
   width: number;
   height: number;
   onDoubleClick?: () => void;
-}> = ({
-  skinSrc,
-  width,
-  height,
-  onDoubleClick,
-}) => {
+}> = ({ skinSrc, width, height, onDoubleClick }) => {
   const headCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     const canvas = headCanvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !skinSrc) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    let cancelled = false;
     const img = new Image();
     img.onload = () => {
+      if (cancelled) return;
       ctx.imageSmoothingEnabled = false;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 8, 8, 8, 8, 4, 4, 88, 88);
@@ -40,6 +49,10 @@ const Fallback2DHead: React.FC<{
       }
     };
     img.src = skinSrc;
+    return () => {
+      cancelled = true;
+      img.onload = null;
+    };
   }, [skinSrc]);
 
   return (
@@ -67,34 +80,53 @@ export const SkinViewer3D: React.FC<Props> = ({
   model = 'classic',
   width = 180,
   height = 200,
+  paused = false,
   onDoubleClick,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewerRef = useRef<SkinViewer | null>(null);
-  const fallbackSkinRef = useRef<string | null>(null);
-  const loadGenRef = useRef(0);
+  const skinLoadGenRef = useRef(0);
+  const capeLoadGenRef = useRef(0);
+  const lastAppliedSkinRef = useRef<string | null>(null);
   const userInteractedRef = useRef(false);
+  const swayPhaseSecRef = useRef(0);
   const [webglFailed, setWebglFailed] = useState(false);
+  const [userInteracted, setUserInteracted] = useState(false);
+  const [docHidden, setDocHidden] = useState<boolean>(
+    typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
+  );
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  });
 
-  if (!fallbackSkinRef.current && typeof document !== 'undefined') {
-    fallbackSkinRef.current = createDefaultRangerSkinDataUrl();
-  }
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVis = () => setDocHidden(document.visibilityState === 'hidden');
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const effectivePaused = paused || docHidden;
+
+  // Create WebGL SkinViewer only on mount or canvas dimension changes
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    if (!fallbackSkinRef.current) {
-      fallbackSkinRef.current = createDefaultRangerSkinDataUrl();
-    }
-
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-
-    let swayRaf = 0;
     const onPointerDown = () => {
-      userInteractedRef.current = true;
+      if (!userInteractedRef.current) {
+        userInteractedRef.current = true;
+        setUserInteracted(true);
+      }
     };
     canvas.addEventListener('pointerdown', onPointerDown);
 
@@ -103,37 +135,23 @@ export const SkinViewer3D: React.FC<Props> = ({
         canvas,
         width,
         height,
-        skin: skinDataUrl || fallbackSkinRef.current,
       });
       viewer.zoom = 0.88;
       viewer.fov = 46;
-      // Keep character in a flattering front 3/4 pose — never auto-spin 360° edge-on!
-      const baseYaw = 0.36; // ~21° three-quarter angle
-      const swayAmplitude = 0.38; // ±22° gentle breathing sway around 3/4 pose
-      viewer.playerObject.rotation.y = baseYaw;
+      // Keep character in a flattering front 3/4 pose — never auto-spin 360° edge-on
+      viewer.playerObject.rotation.y = BASE_YAW;
       viewer.autoRotate = false;
-      viewer.animation = reducedMotion ? null : new IdleAnimation();
       viewer.controls.enableZoom = false;
       viewer.controls.enablePan = false;
       viewerRef.current = viewer;
+      lastAppliedSkinRef.current = null;
       setWebglFailed(false);
 
-      if (!reducedMotion) {
-        const started = performance.now();
-        const tick = (now: number) => {
-          if (!userInteractedRef.current && viewerRef.current) {
-            const elapsedSec = (now - started) / 1000;
-            viewerRef.current.playerObject.rotation.y = baseYaw + Math.sin(elapsedSec * 0.55) * swayAmplitude;
-          }
-          swayRaf = requestAnimationFrame(tick);
-        };
-        swayRaf = requestAnimationFrame(tick);
-      }
-
       return () => {
-        cancelAnimationFrame(swayRaf);
         canvas.removeEventListener('pointerdown', onPointerDown);
-        loadGenRef.current++;
+        skinLoadGenRef.current++;
+        capeLoadGenRef.current++;
+        lastAppliedSkinRef.current = null;
         viewer.dispose();
         viewerRef.current = null;
       };
@@ -144,42 +162,99 @@ export const SkinViewer3D: React.FC<Props> = ({
     }
   }, [width, height]);
 
+  // Toggle idle animation when reduced-motion changes
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || webglFailed) return;
-    if (!fallbackSkinRef.current) {
-      fallbackSkinRef.current = createDefaultRangerSkinDataUrl();
-    }
-    const gen = ++loadGenRef.current;
-    const src = skinDataUrl || fallbackSkinRef.current;
+    viewer.animation = reducedMotion ? null : new IdleAnimation();
+  }, [reducedMotion, webglFailed, width, height]);
+
+  // Pause / resume WebGL render loop cleanly when game is running, modal is open, or window is hidden
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || webglFailed) return;
+    viewer.renderPaused = effectivePaused;
+  }, [effectivePaused, webglFailed, width, height]);
+
+  // Gentle 3/4 breathing sway — stops completely when paused, hidden, reducedMotion, or after user drags
+  useEffect(() => {
+    if (webglFailed || effectivePaused || reducedMotion || userInteracted) return;
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+
+    let swayRaf = 0;
+    let lastNow = performance.now();
+    const tick = (now: number) => {
+      if (userInteractedRef.current || !viewerRef.current) return;
+      const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
+      lastNow = now;
+      swayPhaseSecRef.current += dt;
+      viewerRef.current.playerObject.rotation.y =
+        BASE_YAW + Math.sin(swayPhaseSecRef.current * 0.55) * SWAY_AMPLITUDE;
+      swayRaf = requestAnimationFrame(tick);
+    };
+    swayRaf = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(swayRaf);
+    };
+  }, [webglFailed, effectivePaused, reducedMotion, userInteracted, width, height]);
+
+  // Load skin once per unique (src, model) without double-loading on mount
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || webglFailed) return;
+    const src = skinDataUrl || getFallbackSkin();
+    if (!src) return;
+    const skinKey = `${model}:${src}`;
+    if (lastAppliedSkinRef.current === skinKey) return;
+
+    const gen = ++skinLoadGenRef.current;
     viewer
       .loadSkin(src, { model: model === 'slim' ? 'slim' : 'default' })
       .then(() => {
-        if (gen !== loadGenRef.current) return;
+        if (gen !== skinLoadGenRef.current || viewerRef.current !== viewer) return;
+        lastAppliedSkinRef.current = skinKey;
+        if (viewer.renderPaused) {
+          viewer.render();
+        }
       })
-      .catch(() => {});
-  }, [skinDataUrl, model, webglFailed]);
+      .catch(() => {
+        if (gen !== skinLoadGenRef.current || viewerRef.current !== viewer) return;
+        const fallback = getFallbackSkin();
+        if (src !== fallback && fallback) {
+          viewer.loadSkin(fallback, { model: 'default' }).catch(() => {});
+        }
+      });
+  }, [skinDataUrl, model, webglFailed, width, height]);
 
+  // Load or clear cape independently with its own generation guard
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || webglFailed) return;
-    const gen = loadGenRef.current;
+    const gen = ++capeLoadGenRef.current;
     if (capeDataUrl) {
       viewer
         .loadCape(capeDataUrl)
         .then(() => {
-          if (gen !== loadGenRef.current) return;
+          if (gen !== capeLoadGenRef.current || viewerRef.current !== viewer) return;
+          if (viewer.renderPaused) {
+            viewer.render();
+          }
         })
         .catch(() => {});
     } else {
       viewer.loadCape(null);
+      if (viewer.renderPaused) {
+        viewer.render();
+      }
     }
-  }, [capeDataUrl, webglFailed]);
+  }, [capeDataUrl, webglFailed, width, height]);
 
   if (webglFailed) {
     return (
       <Fallback2DHead
-        skinSrc={skinDataUrl || fallbackSkinRef.current || ''}
+        skinSrc={skinDataUrl || getFallbackSkin()}
         width={width}
         height={height}
         onDoubleClick={onDoubleClick}
@@ -188,7 +263,10 @@ export const SkinViewer3D: React.FC<Props> = ({
   }
 
   return (
-    <div className="relative flex items-center justify-center select-none" onDoubleClick={onDoubleClick}>
+    <div
+      className="relative flex items-center justify-center select-none"
+      onDoubleClick={onDoubleClick}
+    >
       <canvas
         ref={canvasRef}
         className="cursor-grab active:cursor-grabbing"

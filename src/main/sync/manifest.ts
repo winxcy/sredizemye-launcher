@@ -15,6 +15,24 @@ import type { LauncherLogger } from '../logger';
 
 const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
+export class ManifestSecurityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ManifestSecurityError';
+  }
+}
+
+export class LauncherUpdateRequiredError extends ManifestSecurityError {
+  constructor(
+    message: string,
+    readonly requiredVersion: string,
+    readonly currentVersion: string,
+  ) {
+    super(message);
+    this.name = 'LauncherUpdateRequiredError';
+  }
+}
+
 /**
  * Case-insensitive POSIX glob matcher supporting `*` and `**` (safe for Windows & macOS filesystems).
  */
@@ -41,51 +59,81 @@ export function isUserPreservedPath(relPosixPath: string, manifestPreserved: str
 
 export function validateSafeRelativePath(relPath: string): void {
   if (!relPath || typeof relPath !== 'string') {
-    throw new Error('Пустой путь файла в манифесте');
+    throw new ManifestSecurityError('Пустой путь файла в манифесте');
   }
   if (relPath.includes('\\') || relPath.startsWith('/') || /^[a-zA-Z]:/.test(relPath)) {
-    throw new Error(`Недопустимый абсолютный/Windows-путь в манифесте: ${relPath}`);
+    throw new ManifestSecurityError(`Недопустимый абсолютный/Windows-путь в манифесте: ${relPath}`);
   }
   if (relPath.includes('\0')) {
-    throw new Error(`Недопустимый NUL-байт в пути: ${relPath}`);
+    throw new ManifestSecurityError(`Недопустимый NUL-байт в пути: ${relPath}`);
   }
   const segments = relPath.split('/');
   for (const seg of segments) {
     if (!seg || seg === '.' || seg === '..') {
-      throw new Error(`Обнаружен path traversal в манифесте: ${relPath}`);
+      throw new ManifestSecurityError(`Обнаружен path traversal в манифесте: ${relPath}`);
     }
     if (WINDOWS_RESERVED_NAMES.test(seg)) {
-      throw new Error(`Зарезервированное имя файла Windows в манифесте: ${relPath}`);
+      throw new ManifestSecurityError(`Зарезервированное имя файла Windows в манифесте: ${relPath}`);
+    }
+  }
+}
+
+export function validateEngineLock(lock: EngineLock): void {
+  if (!lock || lock.schema !== 1 || !lock.minecraft || !lock.loader?.type) {
+    throw new ManifestSecurityError('Некорректный формат engine-lock.json');
+  }
+  if (!lock.authlibInjector || typeof lock.authlibInjector.filename !== 'string') {
+    throw new ManifestSecurityError('engine-lock.json не содержит authlibInjector');
+  }
+  validateSafeRelativePath(lock.authlibInjector.filename);
+  if (lock.authlibInjector.filename.includes('/')) {
+    throw new ManifestSecurityError(`Недопустимое имя файла authlibInjector: ${lock.authlibInjector.filename}`);
+  }
+  if (!/^[a-f0-9]{64}$/i.test(lock.authlibInjector.sha256 ?? '')) {
+    throw new ManifestSecurityError('Некорректный SHA-256 authlibInjector в engine-lock.json');
+  }
+  if (lock.javaRuntimes && typeof lock.javaRuntimes === 'object') {
+    for (const [key, spec] of Object.entries(lock.javaRuntimes)) {
+      if (!spec || !/^[a-f0-9]{64}$/i.test(spec.sha256 ?? '') || !Array.isArray(spec.urls) || spec.urls.length === 0) {
+        throw new ManifestSecurityError(`Некорректная запись javaRuntimes[${key}] в engine-lock.json`);
+      }
+      for (const u of spec.urls) {
+        if (typeof u !== 'string' || !/^https?:\/\//i.test(u)) {
+          throw new ManifestSecurityError(`Некорректный URL в javaRuntimes[${key}]: ${String(u)}`);
+        }
+      }
     }
   }
 }
 
 export function validatePackManifest(manifest: PackManifest, currentLauncherVersion: string): void {
   if (manifest.schema !== 1) {
-    throw new Error(`Неподдерживаемая версия схемы манифеста: ${manifest.schema}`);
+    throw new ManifestSecurityError(`Неподдерживаемая версия схемы манифеста: ${manifest.schema}`);
   }
   if (!manifest.packId || !manifest.profileId || !manifest.instanceId) {
-    throw new Error('Манифест не содержит packId/profileId/instanceId');
+    throw new ManifestSecurityError('Манифест не содержит packId/profileId/instanceId');
   }
   validateSafeRelativePath(manifest.instanceId);
   if (manifest.instanceId.includes('/')) {
-    throw new Error(`instanceId не может содержать подкаталоги: ${manifest.instanceId}`);
+    throw new ManifestSecurityError(`instanceId не может содержать подкаталоги: ${manifest.instanceId}`);
   }
   if (manifest.copyUserPrefsFrom) {
     validateSafeRelativePath(manifest.copyUserPrefsFrom);
     if (manifest.copyUserPrefsFrom.includes('/')) {
-      throw new Error(`copyUserPrefsFrom не может содержать подкаталоги: ${manifest.copyUserPrefsFrom}`);
+      throw new ManifestSecurityError(`copyUserPrefsFrom не может содержать подкаталоги: ${manifest.copyUserPrefsFrom}`);
     }
   }
   if (manifest.minLauncher && semver.valid(manifest.minLauncher) && semver.valid(currentLauncherVersion)) {
     if (semver.lt(currentLauncherVersion, manifest.minLauncher)) {
-      throw new Error(
+      throw new LauncherUpdateRequiredError(
         `Для сборки v${manifest.version} требуется лаунчер версии ${manifest.minLauncher}+ (у вас ${currentLauncherVersion}). Обновите лаунчер.`,
+        manifest.minLauncher,
+        currentLauncherVersion,
       );
     }
   }
   if (!Array.isArray(manifest.files) || manifest.files.length === 0) {
-    throw new Error('Манифест сборки не содержит файлов');
+    throw new ManifestSecurityError('Манифест сборки не содержит файлов');
   }
 
   const seenCasefold = new Set<string>();
@@ -93,29 +141,29 @@ export function validatePackManifest(manifest: PackManifest, currentLauncherVers
     validateSafeRelativePath(f.path);
     const key = f.path.toLowerCase();
     if (seenCasefold.has(key)) {
-      throw new Error(`Дублирующийся путь в манифесте (без учёта регистра): ${f.path}`);
+      throw new ManifestSecurityError(`Дублирующийся путь в манифесте (без учёта регистра): ${f.path}`);
     }
     seenCasefold.add(key);
 
     if (f.policy !== 'managed' && f.policy !== 'seed-once') {
-      throw new Error(`Неизвестная политика файла ${f.path}: ${String(f.policy)}`);
+      throw new ManifestSecurityError(`Неизвестная политика файла ${f.path}: ${String(f.policy)}`);
     }
     if (!/^[a-f0-9]{64}$/i.test(f.sha256)) {
-      throw new Error(`Некорректный SHA-256 для ${f.path}`);
+      throw new ManifestSecurityError(`Некорректный SHA-256 для ${f.path}`);
     }
     if (!Number.isInteger(f.size) || f.size < 0) {
-      throw new Error(`Некорректный размер файла для ${f.path}`);
+      throw new ManifestSecurityError(`Некорректный размер файла для ${f.path}`);
     }
     if (!Array.isArray(f.urls) || f.urls.length === 0) {
-      throw new Error(`Нет URL для файла ${f.path}`);
+      throw new ManifestSecurityError(`Нет URL для файла ${f.path}`);
     }
     for (const u of f.urls) {
       if (!/^https?:\/\//i.test(u)) {
-        throw new Error(`Некорректный URL для ${f.path}: ${u}`);
+        throw new ManifestSecurityError(`Некорректный URL для ${f.path}: ${u}`);
       }
     }
     if (isUserPreservedPath(f.path, manifest.userPreserved)) {
-      throw new Error(`Манифест пытается перезаписать защищённый пользовательский путь: ${f.path}`);
+      throw new ManifestSecurityError(`Манифест пытается перезаписать защищённый пользовательский путь: ${f.path}`);
     }
   }
 }
@@ -238,7 +286,9 @@ export class ManifestService {
 
   private assertSigningReady(): void {
     if (this.requireSignature && !this.packPublicKeyPem) {
-      throw new Error('Отсутствует встроенный публичный ключ Ed25519 для проверки сборок (fail-closed).');
+      throw new ManifestSecurityError(
+        'Отсутствует встроенный публичный ключ Ed25519 для проверки сборок (fail-closed).',
+      );
     }
   }
 
@@ -246,14 +296,14 @@ export class ManifestService {
     this.assertSigningReady();
     if (!this.packPublicKeyPem) return;
     if (!sigText) {
-      throw new Error('Отсутствует Ed25519-подпись channels/stable.json! Обновление отклонено.');
+      throw new ManifestSecurityError('Отсутствует Ed25519-подпись channels/stable.json! Обновление отклонено.');
     }
     const canonical = canonicalJson(parsed);
     const sigOk =
       verifyEd25519(canonical, sigText, this.packPublicKeyPem) ||
       verifyEd25519(rawText, sigText, this.packPublicKeyPem);
     if (!sigOk) {
-      throw new Error('Недействительная Ed25519-подпись channels/stable.json! Обновление отклонено.');
+      throw new ManifestSecurityError('Недействительная Ed25519-подпись channels/stable.json! Обновление отклонено.');
     }
   }
 
@@ -376,6 +426,8 @@ export class ManifestService {
         let candidateRaw: string | null = null;
         let candidateSig: string | null = null;
         let candidateDigest: string | null = null;
+        let effectiveEtag = res.etag;
+        let effectiveSourceLabel = res.sourceLabel;
 
         if (res.notModified) {
           candidateChannel = this.getCachedChannel();
@@ -395,7 +447,8 @@ export class ManifestService {
               });
               candidateSig = sigRes.text;
             }
-            this.lastChannelEtag = freshRes.etag;
+            effectiveEtag = freshRes.etag;
+            effectiveSourceLabel = freshRes.sourceLabel;
           }
         } else {
           candidateRaw = res.text;
@@ -419,7 +472,7 @@ export class ManifestService {
 
           const maxRec = this.readMaxSequence();
           if (candidateChannel.sequence < maxRec.sequence) {
-            throw new Error(
+            throw new ManifestSecurityError(
               `Откат канала отклонён (получен sequence ${candidateChannel.sequence} < известного ${maxRec.sequence})`,
             );
           }
@@ -428,10 +481,23 @@ export class ManifestService {
             maxRec.channelDigest &&
             candidateDigest !== maxRec.channelDigest
           ) {
-            throw new Error(
+            throw new ManifestSecurityError(
               `Подмена канала при совпадающем sequence=${candidateChannel.sequence} отклонена (разные хеши).`,
             );
           }
+        }
+
+        if (
+          candidateChannel.minLauncher &&
+          semver.valid(candidateChannel.minLauncher) &&
+          semver.valid(this.appVersion) &&
+          semver.lt(this.appVersion, candidateChannel.minLauncher)
+        ) {
+          throw new LauncherUpdateRequiredError(
+            `Для канала обновлений требуется лаунчер версии ${candidateChannel.minLauncher}+ (у вас ${this.appVersion}). Обновите лаунчер.`,
+            candidateChannel.minLauncher,
+            this.appVersion,
+          );
         }
 
         const profileRef =
@@ -452,7 +518,7 @@ export class ManifestService {
           fs.writeFileSync(chTmp, candidateRaw, 'utf8');
           renameSyncWithRetry(chTmp, this.channelCachePath);
           this.writeMaxSequence(candidateChannel.sequence, candidateDigest);
-          this.lastChannelEtag = res.etag;
+          this.lastChannelEtag = effectiveEtag;
         }
 
         return {
@@ -461,22 +527,17 @@ export class ManifestService {
           manifest,
           engineLock,
           fromCache: false,
-          sourceLabel: res.sourceLabel,
+          sourceLabel: effectiveSourceLabel,
         };
       } catch (err) {
         if (opts?.signal?.aborted) {
           throw err;
         }
-        const msg = err instanceof Error ? err.message : String(err);
-        // Never swallow signature forgery, rollback, or equal-sequence equivocation errors!
-        if (
-          msg.includes('Ed25519') ||
-          msg.includes('Откат канала') ||
-          msg.includes('Подмена канала') ||
-          msg.includes('fail-closed')
-        ) {
+        // Never swallow signature forgery, rollback, equivocation, minLauncher, or integrity/validation errors!
+        if (err instanceof ManifestSecurityError) {
           throw err;
         }
+        const msg = err instanceof Error ? err.message : String(err);
         remoteError = msg;
         this.logger.warn('manifest', `Удалённый канал недоступен (${msg}) — пробуем проверенный локальный кэш.`);
       }
@@ -508,6 +569,7 @@ export class ManifestService {
     if (!engineLock) {
       throw new Error('Локальный кэш engine-lock.json отсутствует для выбранного профиля.');
     }
+    validateEngineLock(engineLock);
 
     return {
       channel: cachedChannel,
@@ -531,7 +593,7 @@ export class ManifestService {
       });
       const actualHash = sha256Buffer(mRes.text);
       if (actualHash !== profileRef.manifestSha256.toLowerCase()) {
-        throw new Error(
+        throw new ManifestSecurityError(
           `Хеш manifest.json не совпадает (${actualHash.slice(0, 12)} != ${profileRef.manifestSha256.slice(0, 12)})`,
         );
       }
@@ -553,13 +615,16 @@ export class ManifestService {
       });
       const actualHash = sha256Buffer(lRes.text);
       if (actualHash !== manifest.engineLockSha256.toLowerCase()) {
-        throw new Error('Хеш engine-lock.json не совпадает');
+        throw new ManifestSecurityError('Хеш engine-lock.json не совпадает');
       }
       engineLock = JSON.parse(lRes.text) as EngineLock;
+      validateEngineLock(engineLock);
       const dest = path.join(this.locksCacheDir, `${manifest.engineLockSha256.toLowerCase()}.json`);
       const tmp = `${dest}.tmp-${process.pid}`;
       fs.writeFileSync(tmp, lRes.text, 'utf8');
       renameSyncWithRetry(tmp, dest);
+    } else {
+      validateEngineLock(engineLock);
     }
 
     return { manifest, engineLock };

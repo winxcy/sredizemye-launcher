@@ -8,6 +8,17 @@ import type { LauncherLogger } from '../logger';
 
 const MAX_UNKNOWN_DOWNLOAD_BYTES = 512 * 1024 * 1024; // 512 MiB hard safety cap
 const MAX_TEXT_RESPONSE_BYTES = 16 * 1024 * 1024; // 16 MiB cap for JSON/sig text responses
+const AUTO_RESUME_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4 MiB threshold for Range/If-Range resume
+
+interface ResumeMeta {
+  url: string;
+  etag?: string;
+  lastModified?: string;
+  expectedSize?: number;
+  expectedSha256?: string;
+  expectedSha1?: string;
+  expectedSha512?: string;
+}
 
 export interface FetchTextResult {
   status: number;
@@ -26,6 +37,7 @@ export interface DownloadOptions {
   expectedSha1?: string;
   expectedSha512?: string;
   allowedRedirectOrigin?: string;
+  resumable?: boolean;
   signal?: AbortSignal;
   onProgress?: (downloaded: number, total: number, sourceLabel: string) => void;
 }
@@ -54,6 +66,101 @@ export function renameSyncWithRetry(src: string, dest: string, maxAttempts = 6):
     }
   }
   throw lastErr;
+}
+
+export function unlinkSyncWithRetry(targetPath: string, maxAttempts = 6): void {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const retryable = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+      if (!retryable || attempt === maxAttempts) throw err;
+      const delayMs = Math.min(400, 30 * Math.pow(2, attempt - 1));
+      const sab = new SharedArrayBuffer(4);
+      Atomics.wait(new Int32Array(sab), 0, 0, delayMs);
+    }
+  }
+}
+
+async function readBoundedTextBuffer(resp: Response, maxBytes: number): Promise<Buffer> {
+  if (!resp.body) {
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length > maxBytes) {
+      throw new Error(`Слишком большой текстовый ответ (${buf.length} байт)`);
+    }
+    return buf;
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Слишком большой текстовый ответ (${total} байт)`);
+      }
+      chunks.push(value);
+    }
+  }
+  return Buffer.concat(chunks, total);
+}
+
+async function hashFileMulti(
+  filePath: string,
+  includeSha512: boolean,
+): Promise<{ sha256: string; sha1: string; sha512?: string; size: number }> {
+  return new Promise((resolve, reject) => {
+    const h256 = crypto.createHash('sha256');
+    const h1 = crypto.createHash('sha1');
+    const h512 = includeSha512 ? crypto.createHash('sha512') : null;
+    let size = 0;
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      size += buf.length;
+      h256.update(buf);
+      h1.update(buf);
+      h512?.update(buf);
+    });
+    stream.on('end', () =>
+      resolve({
+        sha256: h256.digest('hex'),
+        sha1: h1.digest('hex'),
+        sha512: h512?.digest('hex'),
+        size,
+      }),
+    );
+    stream.on('error', reject);
+  });
+}
+
+function waitStreamClosed(stream: fs.WriteStream): Promise<void> {
+  if (stream.closed || stream.destroyed) {
+    return new Promise((resolve) => {
+      if (stream.closed) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(resolve, 250);
+      stream.once('close', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 250);
+    stream.once('close', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    stream.destroy();
+  });
 }
 
 export function labelForUrl(url: string): string {
@@ -228,15 +335,16 @@ export class MirrorNetworkClient {
         }
 
         const contentLen = Number(resp.headers.get('content-length') || '0');
-        if (contentLen > MAX_TEXT_RESPONSE_BYTES) {
+        const hasEncoding = Boolean(
+          resp.headers.get('content-encoding') &&
+            resp.headers.get('content-encoding')!.toLowerCase() !== 'identity',
+        );
+        if (!hasEncoding && contentLen > MAX_TEXT_RESPONSE_BYTES) {
           throw new Error(`Слишком большой текстовый ответ (${contentLen} байт)`);
         }
 
         const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-        const buf = Buffer.from(await resp.arrayBuffer());
-        if (buf.length > MAX_TEXT_RESPONSE_BYTES) {
-          throw new Error(`Слишком большой текстовый ответ (${buf.length} байт)`);
-        }
+        const buf = await readBoundedTextBuffer(resp, MAX_TEXT_RESPONSE_BYTES);
         const text = buf.toString('utf8');
 
         const trimmed = text.trimStart().toLowerCase();
@@ -278,9 +386,10 @@ export class MirrorNetworkClient {
   }
 
   /**
-   * Stream-download a binary artifact to a unique per-attempt temp file, enforcing byte limits
-   * DURING transfer (preventing disk exhaustion), checking MIME + size + SHA-256/SHA-1, and
-   * atomically renaming with Windows Defender retry backoff.
+   * Stream-download a binary artifact to a temp file, enforcing byte limits DURING transfer
+   * (preventing disk exhaustion), checking MIME + size + SHA-256/SHA-1/SHA-512, supporting
+   * HTTP Range + If-Range/ETag resume for large checksummed artifacts, and atomically renaming
+   * with Windows Defender retry backoff.
    */
   async downloadFile(opts: DownloadOptions): Promise<{ sourceLabel: string; sha256: string; size: number }> {
     const ordered = orderUrlsForMode(opts.urls, this.mode, this.hostCooldowns);
@@ -292,9 +401,65 @@ export class MirrorNetworkClient {
     const expectedSize =
       typeof opts.expectedSize === 'number' && opts.expectedSize > 0 ? opts.expectedSize : undefined;
     const maxAllowedBytes = expectedSize ?? MAX_UNKNOWN_DOWNLOAD_BYTES;
+    const hasIntegrityHash = Boolean(opts.expectedSha256 || opts.expectedSha1 || opts.expectedSha512);
+    const useResume =
+      hasIntegrityHash &&
+      (opts.resumable === true ||
+        (opts.resumable !== false &&
+          expectedSize !== undefined &&
+          expectedSize >= AUTO_RESUME_THRESHOLD_BYTES));
 
     fs.mkdirSync(path.dirname(opts.destPath), { recursive: true });
     const errors: string[] = [];
+
+    const resumePath = `${opts.destPath}.resume`;
+    const resumeMetaPath = `${opts.destPath}.resume.meta.json`;
+    const readResumeMeta = (): ResumeMeta | null => {
+      try {
+        if (!fs.existsSync(resumeMetaPath)) return null;
+        return JSON.parse(fs.readFileSync(resumeMetaPath, 'utf8')) as ResumeMeta;
+      } catch {
+        return null;
+      }
+    };
+    const writeResumeMeta = (meta: ResumeMeta): void => {
+      try {
+        const tmp = `${resumeMetaPath}.tmp-${process.pid}`;
+        fs.writeFileSync(tmp, JSON.stringify(meta), 'utf8');
+        renameSyncWithRetry(tmp, resumeMetaPath);
+      } catch {
+        // non-fatal
+      }
+    };
+    const cleanupResumeArtifacts = () => {
+      try {
+        unlinkSyncWithRetry(resumePath);
+      } catch {
+        // ignore
+      }
+      try {
+        unlinkSyncWithRetry(resumeMetaPath);
+      } catch {
+        // ignore
+      }
+    };
+
+    const verifyChecksums = (digests: { sha256: string; sha1: string; sha512?: string; size: number }) => {
+      if (expectedSize !== undefined && digests.size !== expectedSize) {
+        throw new Error(`Несовпадение размера: получено ${digests.size}, ожидалось ${expectedSize}`);
+      }
+      if (opts.expectedSha256 && digests.sha256 !== opts.expectedSha256.toLowerCase()) {
+        throw new Error(
+          `Несовпадение SHA-256 (${digests.sha256.slice(0, 12)} != ${opts.expectedSha256.slice(0, 12)})`,
+        );
+      }
+      if (opts.expectedSha1 && digests.sha1 !== opts.expectedSha1.toLowerCase()) {
+        throw new Error('Несовпадение SHA-1');
+      }
+      if (opts.expectedSha512 && digests.sha512 !== opts.expectedSha512.toLowerCase()) {
+        throw new Error('Несовпадение SHA-512');
+      }
+    };
 
     for (const url of ordered) {
       if (opts.signal?.aborted) {
@@ -302,8 +467,10 @@ export class MirrorNetworkClient {
       }
 
       const sourceLabel = labelForUrl(url);
-      // Exclusive per-attempt temp file so concurrent workers/retries can never clobber each other
-      const partPath = `${opts.destPath}.part-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+      // Exclusive per-attempt temp file when non-resumable; deterministic `.resume` when resumable
+      const partPath = useResume
+        ? resumePath
+        : `${opts.destPath}.part-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
       const controller = new AbortController();
       const onOuterAbort = () => controller.abort();
       opts.signal?.addEventListener('abort', onOuterAbort, { once: true });
@@ -314,7 +481,57 @@ export class MirrorNetworkClient {
         stallTimer = setTimeout(() => controller.abort(), ms);
       };
 
+      let outStream: fs.WriteStream | null = null;
+      let shouldDiscardResumeOnError = false;
+      let downloaded = 0;
+
       try {
+        let resumeOffset = 0;
+        let ifRangeHeader: string | undefined;
+        if (useResume && fs.existsSync(resumePath)) {
+          const meta = readResumeMeta();
+          const st = fs.statSync(resumePath);
+          const metaMatches =
+            meta &&
+            meta.expectedSize === expectedSize &&
+            meta.expectedSha256 === opts.expectedSha256?.toLowerCase() &&
+            meta.expectedSha1 === opts.expectedSha1?.toLowerCase() &&
+            meta.expectedSha512 === opts.expectedSha512?.toLowerCase();
+          if (metaMatches && st.size > 0 && (expectedSize === undefined || st.size <= expectedSize)) {
+            if (expectedSize !== undefined && st.size === expectedSize) {
+              // Already downloaded in full on a previous run — verify directly!
+              const existingDigests = await hashFileMulti(resumePath, Boolean(opts.expectedSha512));
+              try {
+                verifyChecksums(existingDigests);
+                renameSyncWithRetry(resumePath, opts.destPath);
+                try {
+                  unlinkSyncWithRetry(resumeMetaPath);
+                } catch {
+                  // ignore
+                }
+                return { sourceLabel: 'Кэш (докачка)', sha256: existingDigests.sha256, size: existingDigests.size };
+              } catch {
+                cleanupResumeArtifacts();
+              }
+            } else {
+              resumeOffset = st.size;
+              if (meta.url === url) {
+                ifRangeHeader = meta.etag || meta.lastModified;
+              }
+            }
+          } else {
+            cleanupResumeArtifacts();
+          }
+        }
+
+        const reqHeaders: Record<string, string> = { 'User-Agent': 'SredizemyeLauncher/1.0' };
+        if (resumeOffset > 0) {
+          reqHeaders.Range = `bytes=${resumeOffset}-`;
+          if (ifRangeHeader) {
+            reqHeaders['If-Range'] = ifRangeHeader;
+          }
+        }
+
         resetStall(NETWORK_TIMEOUTS.ttfbMs);
         let currentUrl = url;
         let resp: Response;
@@ -322,7 +539,7 @@ export class MirrorNetworkClient {
           let hops = 0;
           while (true) {
             resp = await fetch(currentUrl, {
-              headers: { 'User-Agent': 'SredizemyeLauncher/1.0' },
+              headers: reqHeaders,
               redirect: 'manual',
               signal: controller.signal,
             });
@@ -342,8 +559,22 @@ export class MirrorNetworkClient {
           }
         } else {
           resp = await fetch(url, {
-            headers: { 'User-Agent': 'SredizemyeLauncher/1.0' },
+            headers: reqHeaders,
             redirect: 'follow',
+            signal: controller.signal,
+          });
+        }
+
+        // If server returns 416 on a Range request, clear stale partial and retry full GET on same URL
+        if (resp.status === 416 && resumeOffset > 0) {
+          cleanupResumeArtifacts();
+          resumeOffset = 0;
+          delete reqHeaders.Range;
+          delete reqHeaders['If-Range'];
+          resetStall(NETWORK_TIMEOUTS.ttfbMs);
+          resp = await fetch(currentUrl, {
+            headers: reqHeaders,
+            redirect: opts.allowedRedirectOrigin ? 'manual' : 'follow',
             signal: controller.signal,
           });
         }
@@ -367,18 +598,58 @@ export class MirrorNetworkClient {
           throw new Error('Пустое тело ответа');
         }
 
-        const headerTotal = Number(resp.headers.get('content-length') || '0');
-        if (headerTotal > maxAllowedBytes) {
-          throw new Error(`Размер ответа (${headerTotal}) превышает допустимый лимит (${maxAllowedBytes})`);
+        let appendingResume = false;
+        if (resumeOffset > 0 && resp.status === 206) {
+          const contentRange = resp.headers.get('content-range') || '';
+          const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange.trim());
+          if (match && Number(match[1]) === resumeOffset) {
+            appendingResume = true;
+          } else {
+            // Unexpected range response — restart cleanly
+            cleanupResumeArtifacts();
+            resumeOffset = 0;
+            throw new Error(`Некорректный заголовок Content-Range: ${contentRange}`);
+          }
+        } else if (resumeOffset > 0 && resp.status === 200) {
+          // Server ignored Range or If-Range did not match -> restart from 0
+          resumeOffset = 0;
         }
-        const total = expectedSize ?? (headerTotal > 0 ? headerTotal : 0);
 
-        const hash256 = crypto.createHash('sha256');
-        const hash1 = crypto.createHash('sha1');
-        const hash512 = opts.expectedSha512 ? crypto.createHash('sha512') : null;
-        let downloaded = 0;
+        const hasContentEncoding = Boolean(
+          resp.headers.get('content-encoding') &&
+            resp.headers.get('content-encoding')!.toLowerCase() !== 'identity',
+        );
+        const headerTotal = Number(resp.headers.get('content-length') || '0');
+        const effectiveHeaderTotal = appendingResume ? resumeOffset + headerTotal : headerTotal;
+        if (!hasContentEncoding && effectiveHeaderTotal > maxAllowedBytes) {
+          shouldDiscardResumeOnError = true;
+          throw new Error(
+            `Размер ответа (${effectiveHeaderTotal}) превышает допустимый лимит (${maxAllowedBytes})`,
+          );
+        }
+        const total = expectedSize ?? (effectiveHeaderTotal > 0 ? effectiveHeaderTotal : 0);
 
-        const outStream = fs.createWriteStream(partPath, { flags: 'wx' });
+        if (useResume) {
+          writeResumeMeta({
+            url,
+            etag: resp.headers.get('etag') ?? undefined,
+            lastModified: resp.headers.get('last-modified') ?? undefined,
+            expectedSize,
+            expectedSha256: opts.expectedSha256?.toLowerCase(),
+            expectedSha1: opts.expectedSha1?.toLowerCase(),
+            expectedSha512: opts.expectedSha512?.toLowerCase(),
+          });
+        }
+
+        const hash256 = appendingResume ? null : crypto.createHash('sha256');
+        const hash1 = appendingResume ? null : crypto.createHash('sha1');
+        const hash512 = !appendingResume && opts.expectedSha512 ? crypto.createHash('sha512') : null;
+        downloaded = appendingResume ? resumeOffset : 0;
+
+        outStream = fs.createWriteStream(partPath, {
+          flags: useResume ? (appendingResume ? 'a' : 'w') : 'wx',
+        });
+        const activeOutStream = outStream;
         const nodeStream = Readable.fromWeb(resp.body as import('stream/web').ReadableStream);
 
         await new Promise<void>((resolve, reject) => {
@@ -388,62 +659,93 @@ export class MirrorNetworkClient {
             settled = true;
             controller.abort();
             nodeStream.destroy();
-            outStream.destroy();
-            reject(err);
+            waitStreamClosed(activeOutStream).finally(() => reject(err));
           };
 
           nodeStream.on('data', (chunk: Buffer) => {
             resetStall(NETWORK_TIMEOUTS.stallMs);
             downloaded += chunk.length;
             if (downloaded > maxAllowedBytes) {
+              shouldDiscardResumeOnError = true;
               fail(new Error(`Превышен ожидаемый размер файла (${downloaded} > ${maxAllowedBytes})`));
               return;
             }
-            hash256.update(chunk);
-            hash1.update(chunk);
+            hash256?.update(chunk);
+            hash1?.update(chunk);
             hash512?.update(chunk);
             opts.onProgress?.(downloaded, total, sourceLabel);
-            if (!outStream.write(chunk)) {
+            if (!activeOutStream.write(chunk)) {
               nodeStream.pause();
-              outStream.once('drain', () => nodeStream.resume());
+              activeOutStream.once('drain', () => nodeStream.resume());
             }
           });
           nodeStream.on('error', (err) => fail(err));
-          outStream.on('error', (err) => fail(err));
+          activeOutStream.on('error', (err) => fail(err));
           nodeStream.on('end', () => {
-            outStream.end(() => {
+            activeOutStream.end(() => {
               if (!settled) {
                 settled = true;
                 resolve();
               }
             });
           });
+          nodeStream.on('close', () => {
+            if (!settled && !nodeStream.readableEnded) {
+              fail(new Error('Соединение прервано до завершения загрузки'));
+            }
+          });
         });
 
-        const actualSha256 = hash256.digest('hex');
-        const actualSha1 = hash1.digest('hex');
-        const actualSha512 = hash512?.digest('hex');
+        // Ensure FD is fully closed before hashing/renaming on Windows
+        await waitStreamClosed(outStream);
+        outStream = null;
 
-        if (expectedSize !== undefined && downloaded !== expectedSize) {
-          throw new Error(`Несовпадение размера: получено ${downloaded}, ожидалось ${expectedSize}`);
+        let finalDigests: { sha256: string; sha1: string; sha512?: string; size: number };
+        if (appendingResume) {
+          finalDigests = await hashFileMulti(partPath, Boolean(opts.expectedSha512));
+        } else {
+          finalDigests = {
+            sha256: hash256!.digest('hex'),
+            sha1: hash1!.digest('hex'),
+            sha512: hash512?.digest('hex'),
+            size: downloaded,
+          };
         }
-        if (opts.expectedSha256 && actualSha256 !== opts.expectedSha256.toLowerCase()) {
-          throw new Error(`Несовпадение SHA-256 (${actualSha256.slice(0, 12)} != ${opts.expectedSha256.slice(0, 12)})`);
-        }
-        if (opts.expectedSha1 && actualSha1 !== opts.expectedSha1.toLowerCase()) {
-          throw new Error('Несовпадение SHA-1');
-        }
-        if (opts.expectedSha512 && actualSha512 !== opts.expectedSha512.toLowerCase()) {
-          throw new Error('Несовпадение SHA-512');
+
+        try {
+          verifyChecksums(finalDigests);
+        } catch (verifyErr) {
+          shouldDiscardResumeOnError = true;
+          throw verifyErr;
         }
 
         renameSyncWithRetry(partPath, opts.destPath);
-        return { sourceLabel, sha256: actualSha256, size: downloaded };
+        if (useResume) {
+          try {
+            unlinkSyncWithRetry(resumeMetaPath);
+          } catch {
+            // ignore
+          }
+        }
+        return { sourceLabel, sha256: finalDigests.sha256, size: finalDigests.size };
       } catch (err) {
-        try {
-          if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
-        } catch {
-          // ignore cleanup error
+        if (outStream) {
+          await waitStreamClosed(outStream);
+          outStream = null;
+        }
+        if (!useResume || shouldDiscardResumeOnError || downloaded === 0) {
+          try {
+            unlinkSyncWithRetry(partPath);
+          } catch {
+            // ignore cleanup error
+          }
+          if (useResume) {
+            try {
+              unlinkSyncWithRetry(resumeMetaPath);
+            } catch {
+              // ignore
+            }
+          }
         }
         if (opts.signal?.aborted) {
           throw new Error('Загрузка отменена пользователем');

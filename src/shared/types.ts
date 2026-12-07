@@ -137,10 +137,14 @@ export interface AccountProfile {
   type: 'ely' | 'offline';
   lastValidatedAt?: string;
   skinHash?: string;
+  capeHash?: string;
   skinModel: 'classic' | 'slim';
   skinDataUrl?: string;
   capeDataUrl?: string;
 }
+
+export type GraphicsPreset = 'low' | 'balanced' | 'shaders';
+export type GraphicsPresetSetting = GraphicsPreset | 'custom';
 
 export interface LauncherSettings {
   ramMb: number;
@@ -150,6 +154,10 @@ export interface LauncherSettings {
   customJvmArgs: string;
   feedBaseUrls: string[];
   verifyBeforeLaunch: boolean;
+  hideToTrayOnLaunch?: boolean;
+  quickPlayOnLaunch?: boolean;
+  graphicsPreset?: GraphicsPresetSetting;
+  timeOfDayBackground?: boolean;
 }
 
 export type LaunchStage =
@@ -196,6 +204,14 @@ export interface ServerPingResult {
   error?: string;
 }
 
+export type CrashQuickFixId = 'raise-ram' | 'verify-files';
+
+export interface CrashQuickFix {
+  id: CrashQuickFixId;
+  label: string;
+  targetRamMb?: number;
+}
+
 export interface CrashDiagnosis {
   exitCode: number;
   title: string;
@@ -203,6 +219,23 @@ export interface CrashDiagnosis {
   suggestion: string;
   crashFile?: string;
   occurredAt: string;
+  quickFix?: CrashQuickFix;
+}
+
+export interface GraphicsPresetResult {
+  ok: boolean;
+  ramMb: number;
+  ssrdDistance: number;
+  shadersChanged?: string;
+  error?: string;
+}
+
+export interface ScreenshotItem {
+  filename: string;
+  path: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  thumbnailDataUrl: string;
 }
 
 export interface PackUpdateDiff {
@@ -266,6 +299,7 @@ export interface AppBootstrapState {
   progress: LaunchProgress;
   isGameRunning: boolean;
   isGameWindowReady: boolean;
+  isWindowMaximized?: boolean;
   serverPing: ServerPingResult | null;
   offlineModeBanner: string | null;
   displacedMods: string[];
@@ -629,6 +663,20 @@ export interface SredizemyeApi {
   cancelLaunch: () => Promise<void>;
   killGame: () => Promise<void>;
   clearCrash: () => Promise<void>;
+  applyCrashQuickFix: (
+    fixId: CrashQuickFixId,
+    targetRamMb?: number,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  applyGraphicsPreset: (preset: GraphicsPreset) => Promise<GraphicsPresetResult>;
+  listScreenshots: (profileId?: string) => Promise<ScreenshotItem[]>;
+  copyScreenshotToClipboard: (
+    filename: string,
+    profileId?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  openScreenshot: (
+    filename: string,
+    profileId?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
   repairPack: () => Promise<PlayResult>;
   applyLauncherUpdate: () => Promise<{ ok: boolean; message?: string; error?: string }>;
   exportDiagnostics: () => Promise<{ ok: boolean; path?: string; error?: string }>;
@@ -683,7 +731,7 @@ export interface SredizemyeApi {
   adminBroadcast: (message: string, expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; output?: string[] }>;
   adminRunCommand: (command: string, expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; output?: string[] }>;
   adminLogsTail: (lines?: number, expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; lines?: string[] }>;
-  adminStopServer: (expectedProfileId?: string) => Promise<{ ok: boolean; error?: string }>;
+  adminStopServer: (expectedProfileId?: string, force?: boolean) => Promise<{ ok: boolean; error?: string }>;
   adminListServerMods: (expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; mods?: AdminServerModEntry[] }>;
   adminDeleteServerMod: (filename: string, expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; mods?: AdminServerModEntry[] }>;
   adminUploadServerMod: (expectedProfileId?: string) => Promise<{ ok: boolean; error?: string; warning?: string; canceled?: boolean; filename?: string; sha1?: string; sha256?: string; size?: number; mods?: AdminServerModEntry[]; downloadUrl?: string }>;
@@ -701,7 +749,9 @@ export interface SredizemyeApi {
   getRecentLogs: () => Promise<LogEntry[]>;
   windowMinimize: () => Promise<void>;
   windowToggleMaximize: () => Promise<boolean>;
+  getWindowMaximized: () => Promise<boolean>;
   windowClose: () => Promise<void>;
+  onWindowStateChanged: (cb: (state: { maximized: boolean }) => void) => () => void;
   onProgress: (cb: (progress: LaunchProgress) => void) => () => void;
   onLog: (cb: (entry: LogEntry) => void) => () => void;
   onStateChanged: (cb: (state: AppBootstrapState) => void) => () => void;

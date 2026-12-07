@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import http from 'http';
 import net from 'net';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import {
   canonicalJson,
   generateEd25519KeyPair,
@@ -79,9 +79,22 @@ import { AdminGitHubPublisher, classifyServerMods } from '../src/main/admin/admi
 import { PterodactylClient } from '../src/main/admin/pterodactyl-client';
 import { applyModSyncSelections } from '../src/shared/admin-mod-plan';
 
+const createdTempDirs: string[] = [];
 function mkTempDir(prefix: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  createdTempDirs.push(dir);
+  return dir;
 }
+
+afterAll(() => {
+  for (const dir of createdTempDirs) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup error
+    }
+  }
+});
 
 const mockCipher: SecretCipher = {
   isAvailable: () => true,
@@ -214,6 +227,10 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const addr = server.address() as net.AddressInfo;
     baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  beforeEach(() => {
+    routes.clear();
   });
 
   afterAll(async () => {

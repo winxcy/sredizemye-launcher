@@ -82,6 +82,8 @@ export const BUILTIN_USER_PRESERVED: string[] = [
   'config/entityculling.json',
   'config/jade/**',
   'config/jei/**',
+  'config/xaero*.txt',
+  'xaero/**',
   'resourcepacks/**',
   'shaderpacks/**',
   'screenshots/**',
@@ -112,5 +114,9 @@ export function createDefaultSettings(totalRamMb: number): LauncherSettings {
     customJvmArgs: '',
     feedBaseUrls: [...DEFAULT_FEED_BASE_URLS],
     verifyBeforeLaunch: true,
+    hideToTrayOnLaunch: false,
+    quickPlayOnLaunch: false,
+    graphicsPreset: 'balanced',
+    timeOfDayBackground: true,
   };
 }

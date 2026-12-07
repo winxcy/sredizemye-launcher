@@ -12,9 +12,12 @@ fs.mkdirSync(path.dirname(pubKeysPath), { recursive: true });
 const packPrivPath = path.join(keysDir, 'pack.private.pem');
 const launcherPrivPath = path.join(keysDir, 'launcher.private.pem');
 
-if (fs.existsSync(packPrivPath) && fs.existsSync(launcherPrivPath) && !process.argv.includes('--force')) {
-  console.log('Ключи Ed25519 уже существуют в keys/. Используйте --force для перегенерации.');
-  process.exit(0);
+const existingFiles = [packPrivPath, launcherPrivPath, pubKeysPath].filter((p) => fs.existsSync(p));
+if (existingFiles.length > 0 && !process.argv.includes('--force')) {
+  console.error(
+    `Ключи Ed25519 уже частично или полностью существуют:\n  - ${existingFiles.join('\n  - ')}\nПерегенерация без --force отменена, чтобы не перезаписать боевые ключи.`,
+  );
+  process.exit(1);
 }
 
 const packKeys = generateEd25519KeyPair();

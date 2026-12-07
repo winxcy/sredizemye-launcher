@@ -1,11 +1,22 @@
+import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { spawn } from 'child_process';
 import semver from 'semver';
-import type { LauncherReleaseManifest, LauncherUpdateInfo } from '../../shared/types';
+import type { LauncherPlatformArtifact, LauncherReleaseManifest, LauncherUpdateInfo } from '../../shared/types';
 import { canonicalJson, verifyEd25519 } from '../../shared/crypto';
 import type { MirrorNetworkClient } from '../sync/mirror-net';
 import type { LauncherLogger } from '../logger';
+
+const SHA256_RE = /^[a-f0-9]{64}$/i;
+
+function validateArtifact(artifact: LauncherPlatformArtifact | undefined): LauncherPlatformArtifact | null {
+  if (!artifact || typeof artifact !== 'object') return null;
+  if (typeof artifact.url !== 'string' || !/^https?:\/\//i.test(artifact.url)) return null;
+  if (typeof artifact.sha256 !== 'string' || !SHA256_RE.test(artifact.sha256)) return null;
+  if (!Number.isInteger(artifact.size) || artifact.size <= 0) return null;
+  return artifact;
+}
 
 export function currentPlatformKey(): string {
   return `${process.platform}-${process.arch}`;
@@ -13,6 +24,7 @@ export function currentPlatformKey(): string {
 
 export class Ed25519LauncherUpdater {
   private lastVerifiedManifest: LauncherReleaseManifest | null = null;
+  private readonly updatesDir: string;
 
   constructor(
     private currentVersion: string,
@@ -20,9 +32,13 @@ export class Ed25519LauncherUpdater {
     private net: MirrorNetworkClient,
     private logger: LauncherLogger,
     private requireSignature = false,
-  ) {}
+    updatesDir?: string,
+  ) {
+    this.updatesDir = updatesDir ?? path.join(os.tmpdir(), `sredizemye-updates-${process.pid}`);
+  }
 
   async checkForUpdate(feedBaseUrls: string[], extraManifestUrls: string[] = []): Promise<LauncherUpdateInfo> {
+    this.lastVerifiedManifest = null;
     if (this.requireSignature && !this.launcherPublicKeyPem) {
       return {
         available: false,
@@ -74,15 +90,20 @@ export class Ed25519LauncherUpdater {
       }
 
       const platKey = currentPlatformKey();
-      const artifact = manifest.platforms[platKey];
+      const rawArtifact = manifest.platforms?.[platKey];
       const isNewer = semver.gt(manifest.version, this.currentVersion);
 
-      if (!isNewer || !artifact) {
+      if (!isNewer || !rawArtifact) {
         return {
           available: false,
           currentVersion: this.currentVersion,
           latestVersion: manifest.version,
         };
+      }
+
+      const artifact = validateArtifact(rawArtifact);
+      if (!artifact) {
+        throw new Error(`Некорректные метаданные установщика (отсутствует SHA-256 или размер) для ${platKey}`);
       }
 
       this.lastVerifiedManifest = manifest;
@@ -121,9 +142,9 @@ export class Ed25519LauncherUpdater {
       return { ok: false, error: 'Сначала проверьте наличие обновления.' };
     }
     const platKey = currentPlatformKey();
-    const artifact = manifest.platforms[platKey];
+    const artifact = validateArtifact(manifest.platforms?.[platKey]);
     if (!artifact) {
-      return { ok: false, error: `Нет установщика для платформы ${platKey}.` };
+      return { ok: false, error: `Нет проверенного установщика с SHA-256 для платформы ${platKey}.` };
     }
 
     const ext =
@@ -132,7 +153,8 @@ export class Ed25519LauncherUpdater {
         : artifact.installerType === 'dmg'
           ? 'dmg'
           : 'AppImage';
-    const dest = path.join(os.tmpdir(), `Sredizemye-Launcher-${manifest.version}-${platKey}.${ext}`);
+    fs.mkdirSync(this.updatesDir, { recursive: true, mode: 0o700 });
+    const dest = path.join(this.updatesDir, `Sredizemye-Launcher-${manifest.version}-${platKey}.${ext}`);
 
     try {
       const urls = [artifact.url, ...(artifact.mirrorUrls ?? [])];
@@ -141,10 +163,19 @@ export class Ed25519LauncherUpdater {
         destPath: dest,
         expectedSize: artifact.size,
         expectedSha256: artifact.sha256,
+        resumable: true,
         onProgress,
       });
 
       this.logger.info('updater', `Установщик v${manifest.version} скачан и проверен по SHA-256: ${dest}`);
+
+      if (artifact.installerType === 'appimage' && process.platform !== 'win32') {
+        try {
+          fs.chmodSync(dest, 0o755);
+        } catch {
+          // ignore
+        }
+      }
 
       if (process.platform === 'win32' && artifact.installerType === 'nsis') {
         await new Promise<void>((resolve, reject) => {

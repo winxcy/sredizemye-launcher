@@ -25,7 +25,7 @@ export const LoginModal: React.FC<Props> = ({
   onSuccess,
   initialUsername = '',
   initialNotice = null,
-  authMode = 'ely-offline-server',
+  authMode = 'ely-online',
 }) => {
   const allowOfflineTab = authMode !== 'ely-online';
   const [tab, setTab] = useState<'ely' | 'offline'>('ely');
@@ -41,26 +41,66 @@ export const LoginModal: React.FC<Props> = ({
   const userInputRef = useRef<HTMLInputElement | null>(null);
   const passInputRef = useRef<HTMLInputElement | null>(null);
   const totpInputRef = useRef<HTMLInputElement | null>(null);
+  const elyTabRef = useRef<HTMLButtonElement | null>(null);
+  const offlineTabRef = useRef<HTMLButtonElement | null>(null);
+  const mountedRef = useRef(true);
+  const requestGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestGenRef.current++;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      setUsername(initialUsername);
+      setPassword('');
+      setTotp('');
+      setNeeds2FA(false);
+      setError(null);
+      setLoading(false);
+      requestGenRef.current++;
+    }
+  }, [open, initialUsername]);
+
+  const safeClose = () => {
+    if (loading) return;
+    requestGenRef.current++;
+    onClose();
+  };
 
   useDialogA11y(
     open,
-    onClose,
+    safeClose,
     dialogRef,
     initialUsername ? passInputRef : userInputRef,
   );
 
   useEffect(() => {
-    if (needs2FA) {
-      requestAnimationFrame(() => totpInputRef.current?.focus());
-    }
+    if (!needs2FA) return;
+    const rafId = requestAnimationFrame(() => totpInputRef.current?.focus());
+    return () => cancelAnimationFrame(rafId);
   }, [needs2FA]);
 
   if (!open) return null;
 
   const activeTab = allowOfflineTab ? tab : 'ely';
 
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const next = activeTab === 'ely' ? 'offline' : 'ely';
+    setTab(next);
+    setError(null);
+    (next === 'ely' ? elyTabRef : offlineTabRef).current?.focus();
+  };
+
   const handleElySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     if (needs2FA) {
       const cleaned = totp.replace(/\s+/g, '');
       if (!/^\d{6}$/.test(cleaned)) {
@@ -70,45 +110,66 @@ export const LoginModal: React.FC<Props> = ({
       }
     }
 
+    const gen = ++requestGenRef.current;
     setLoading(true);
     setError(null);
-    const cleanedTotp = needs2FA ? totp.replace(/\s+/g, '') : undefined;
-    const res = await onLoginEly(username.trim(), password, cleanedTotp);
-    setLoading(false);
+    try {
+      const cleanedTotp = needs2FA ? totp.replace(/\s+/g, '') : undefined;
+      const res = await onLoginEly(username.trim(), password, cleanedTotp);
+      if (!mountedRef.current || gen !== requestGenRef.current) return;
 
-    if (res.ok) {
-      setPassword('');
-      setTotp('');
-      setNeeds2FA(false);
-      onClose();
-      onSuccess?.();
-      return;
-    }
-
-    if (res.requires2FA) {
-      if (!needs2FA) {
-        setNeeds2FA(true);
-        setError(null);
-      } else {
-        setError(res.error || 'Неверный код 2FA — проверьте 6 цифр и попробуйте снова.');
+      if (res.ok) {
+        setPassword('');
+        setTotp('');
+        setNeeds2FA(false);
+        onSuccess?.();
+        onClose();
+        return;
       }
-      return;
-    }
 
-    setError(res.error || 'Не удалось выполнить вход.');
+      if (res.requires2FA) {
+        if (!needs2FA) {
+          setNeeds2FA(true);
+          setError(null);
+        } else {
+          setError(res.error || 'Неверный код 2FA — проверьте 6 цифр и попробуйте снова.');
+        }
+        return;
+      }
+
+      setError(res.error || 'Не удалось выполнить вход.');
+    } catch (err) {
+      if (!mountedRef.current || gen !== requestGenRef.current) return;
+      setError(err instanceof Error ? err.message : 'Ошибка связи с лаунчером при входе.');
+    } finally {
+      if (mountedRef.current && gen === requestGenRef.current) {
+        setLoading(false);
+      }
+    }
   };
 
   const handleOfflineSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
+    const gen = ++requestGenRef.current;
     setLoading(true);
     setError(null);
-    const res = await onLoginOffline(offlineNick.trim());
-    setLoading(false);
-    if (res.ok) {
-      onClose();
-      onSuccess?.();
-    } else {
-      setError(res.error || 'Некорректный ник.');
+    try {
+      const res = await onLoginOffline(offlineNick.trim());
+      if (!mountedRef.current || gen !== requestGenRef.current) return;
+      if (res.ok) {
+        onSuccess?.();
+        onClose();
+      } else {
+        setError(res.error || 'Некорректный ник.');
+      }
+    } catch (err) {
+      if (!mountedRef.current || gen !== requestGenRef.current) return;
+      setError(err instanceof Error ? err.message : 'Не удалось создать оффлайн-профиль.');
+    } finally {
+      if (mountedRef.current && gen === requestGenRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -116,7 +177,7 @@ export const LoginModal: React.FC<Props> = ({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-xs p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) safeClose();
       }}
     >
       <div
@@ -129,8 +190,9 @@ export const LoginModal: React.FC<Props> = ({
       >
         <button
           type="button"
-          onClick={onClose}
-          className="absolute right-4 top-4 text-zinc-400 hover:text-white transition p-1"
+          disabled={loading}
+          onClick={safeClose}
+          className="absolute right-4 top-4 text-zinc-400 hover:text-white disabled:opacity-40 transition p-1"
           aria-label="Закрыть"
         >
           <X className="w-5 h-5" />
@@ -157,11 +219,17 @@ export const LoginModal: React.FC<Props> = ({
 
         {/* Mode switch tabs (hidden automatically once server switches to ely-online) */}
         {allowOfflineTab && (
-          <div role="tablist" className="grid grid-cols-2 gap-1.5 mb-5 p-1 bg-black/35">
+          <div
+            role="tablist"
+            onKeyDown={handleTabKeyDown}
+            className="grid grid-cols-2 gap-1.5 mb-5 p-1 bg-black/35"
+          >
             <button
+              ref={elyTabRef}
               type="button"
               role="tab"
               aria-selected={activeTab === 'ely'}
+              tabIndex={activeTab === 'ely' ? 0 : -1}
               onClick={() => {
                 setTab('ely');
                 setError(null);
@@ -175,9 +243,11 @@ export const LoginModal: React.FC<Props> = ({
               Ely.by (рекомендуется)
             </button>
             <button
+              ref={offlineTabRef}
               type="button"
               role="tab"
               aria-selected={activeTab === 'offline'}
+              tabIndex={activeTab === 'offline' ? 0 : -1}
               onClick={() => {
                 setTab('offline');
                 setError(null);
@@ -309,6 +379,8 @@ export const LoginModal: React.FC<Props> = ({
                 required
                 minLength={3}
                 maxLength={16}
+                pattern="[A-Za-z0-9_]{3,16}"
+                title="Латинские буквы, цифры и подчёркивание (3–16 символов)"
                 value={offlineNick}
                 onChange={(e) => setOfflineNick(e.target.value)}
                 placeholder="Steve"
@@ -330,7 +402,7 @@ export const LoginModal: React.FC<Props> = ({
               disabled={loading}
               className="mc-btn-matte w-full py-2.5 text-sm font-semibold text-white"
             >
-              Продолжить оффлайн
+              {loading ? 'Вход…' : 'Продолжить оффлайн'}
             </button>
           </form>
         )}

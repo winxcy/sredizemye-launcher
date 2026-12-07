@@ -155,6 +155,7 @@ export class AdminBridgeClient {
   private ws: WebSocket | null = null;
   private connectedUrl: string | null = null;
   private connectedProfileId: string | null = null;
+  private authenticated = false;
   private cryptoState: SessionCryptoState | null = null;
   private pingTimer: NodeJS.Timeout | null = null;
   private connectTimer: NodeJS.Timeout | null = null;
@@ -231,6 +232,7 @@ export class AdminBridgeClient {
     this.ws = null;
     this.connectedUrl = null;
     this.connectedProfileId = null;
+    this.authenticated = false;
     this.cryptoState = null;
     if (sock) {
       try {
@@ -428,6 +430,13 @@ export class AdminBridgeClient {
           return;
         }
 
+        // Before auth_ok completes, server may reply with plaintext auth_error when Ely.by check fails (S5)
+        if (!this.authenticated && msg.type === 'auth_error') {
+          const err = typeof msg.error === 'string' ? msg.error : 'Доступ к админ-мосту отклонён';
+          this.failConnect(err, targetProfileId);
+          return;
+        }
+
         // After ECDH session keys are installed, accept ONLY verified AES-256-GCM envelopes
         if (msg.type !== 'enc' || typeof msg.seq !== 'number' || typeof msg.data !== 'string') {
           this.failConnect('Получен незашифрованный ответ от сервера', targetProfileId);
@@ -455,6 +464,7 @@ export class AdminBridgeClient {
         }
 
         if (inner.type === 'auth_ok') {
+          this.authenticated = true;
           this.logger.info('admin', 'Админ-мост (Ed25519 + ECDH + AES-256-GCM) подключён.');
           this.setState({ status: 'connected', error: null, targetProfileId });
           this.settlePendingConnect({ ok: true });
@@ -585,7 +595,15 @@ export class AdminBridgeClient {
         reject(new Error('Таймаут ожидания ответа сервера'));
       }, timeoutMs);
       this.pendingRequests.set(reqId, { resolve, reject, timer });
-      sock.send(JSON.stringify({ type: 'enc', seq, data: ctB64 }));
+      try {
+        sock.send(JSON.stringify({ type: 'enc', seq, data: ctB64 }));
+      } catch (sendErr) {
+        clearTimeout(timer);
+        this.pendingRequests.delete(reqId);
+        const msg = sendErr instanceof Error ? sendErr.message : String(sendErr);
+        this.closeSocketResources(`Ошибка отправки кадра админ-моста: ${msg}`);
+        reject(new Error(`Ошибка отправки кадра админ-моста: ${msg}`));
+      }
     });
   }
 
@@ -652,8 +670,8 @@ export class AdminBridgeClient {
     return Array.isArray(resp.lines) ? (resp.lines as string[]) : [];
   }
 
-  async stopServer(expectedProfileId?: string): Promise<void> {
-    await this.request({ type: 'stop_server' }, 12_000, expectedProfileId);
+  async stopServer(expectedProfileId?: string, force = false): Promise<void> {
+    await this.request({ type: 'stop_server', force: Boolean(force) }, 12_000, expectedProfileId);
   }
 
   async listServerMods(expectedProfileId?: string): Promise<AdminServerModEntry[]> {

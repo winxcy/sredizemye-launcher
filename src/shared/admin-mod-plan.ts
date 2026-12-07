@@ -6,8 +6,12 @@ export const SERVER_ONLY_MOD_PREFIXES = [
   'chunky-',
   'clumps-',
   'krypton_fnp-',
+  'lithostitched-',
+  'servercore-',
   'spark-',
   'sredizemye-voice-bridge',
+  'tectonic-',
+  'terralith_',
 ];
 
 export function isKnownServerOnlyModFilename(filename: string): boolean {

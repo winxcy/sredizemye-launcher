@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Copy, FileArchive, Terminal, Check } from 'lucide-react';
 import type { LogEntry } from '../../shared/types';
 import { useDialogA11y } from '../hooks/useDialogA11y';
@@ -8,6 +8,28 @@ interface Props {
   onClose: () => void;
   logs: LogEntry[];
   onExportDiagnostics: () => Promise<void>;
+  onToast?: (msg: string) => void;
+}
+
+const LOG_TABS = [
+  ['all', 'Все'],
+  ['launcher', 'Лаунчер'],
+  ['game', 'Minecraft'],
+  ['error', 'Ошибки'],
+] as const;
+
+type LogFilter = (typeof LOG_TABS)[number][0];
+
+// Assign stable identity keys to LogEntry object references so ring-buffer shifts don't churn DOM nodes
+const logEntryIds = new WeakMap<LogEntry, number>();
+let nextLogEntryId = 1;
+function getLogKey(entry: LogEntry): number {
+  let id = logEntryIds.get(entry);
+  if (id === undefined) {
+    id = nextLogEntryId++;
+    logEntryIds.set(entry, id);
+  }
+  return id;
 }
 
 function formatLocalTime(iso: string): string {
@@ -16,23 +38,41 @@ function formatLocalTime(iso: string): string {
   return d.toLocaleTimeString('ru-RU', { hour12: false });
 }
 
-export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagnostics }) => {
-  const [filter, setFilter] = useState<'all' | 'launcher' | 'game' | 'error'>('all');
+export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagnostics, onToast }) => {
+  const [filter, setFilter] = useState<LogFilter>('all');
   const [copied, setCopied] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const pinnedToBottomRef = useRef(true);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
   useDialogA11y(open, onClose, drawerRef);
 
-  const filtered = logs.filter((l) => {
-    if (filter === 'all') return true;
-    if (filter === 'game') return l.source === 'minecraft' || l.level === 'game';
-    if (filter === 'error') return l.level === 'error' || l.level === 'warn';
-    return l.source !== 'minecraft' && l.level !== 'game';
-  });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const filtered = useMemo(
+    () =>
+      logs.filter((l) => {
+        if (filter === 'all') return true;
+        if (filter === 'game') return l.source === 'minecraft' || l.level === 'game';
+        if (filter === 'error') return l.level === 'error' || l.level === 'warn';
+        return l.source !== 'minecraft' && l.level !== 'game';
+      }),
+    [logs, filter],
+  );
 
   useEffect(() => {
     if (open && pinnedToBottomRef.current) {
@@ -41,10 +81,10 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
   }, [open, filtered.length]);
 
   useEffect(() => {
-    if (open) {
-      pinnedToBottomRef.current = true;
-      requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: 'auto' }));
-    }
+    if (!open) return;
+    pinnedToBottomRef.current = true;
+    const rafId = requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: 'auto' }));
+    return () => cancelAnimationFrame(rafId);
   }, [open, filter]);
 
   if (!open) return null;
@@ -57,9 +97,37 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
 
   const handleCopy = async () => {
     const text = filtered.map((l) => `[${l.ts}] [${l.level.toUpperCase()}] [${l.source}] ${l.text}`).join('\n');
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(text);
+      if (!mountedRef.current) return;
+      setCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopied(false);
+      }, 1800);
+    } catch {
+      onToast?.('Не удалось скопировать лог в буфер обмена');
+    }
+  };
+
+  const handleExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      await onExportDiagnostics();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : 'Не удалось сохранить архив диагностики');
+    } finally {
+      if (mountedRef.current) setExporting(false);
+    }
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const idx = LOG_TABS.findIndex(([id]) => id === filter);
+    const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : -1) + LOG_TABS.length) % LOG_TABS.length;
+    setFilter(LOG_TABS[nextIdx][0]);
   };
 
   const emptyMessage =
@@ -105,12 +173,13 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
             </button>
             <button
               type="button"
-              onClick={onExportDiagnostics}
+              disabled={exporting}
+              onClick={handleExport}
               title="Сохранить полный архив логов лаунчера и краш-репортов Minecraft"
               className="mc-btn-matte px-2.5 py-1 text-xs text-zinc-200 inline-flex items-center gap-1.5"
             >
               <FileArchive className="w-3.5 h-3.5 text-zinc-300" />
-              Диагностика ZIP
+              {exporting ? 'Сохранение…' : 'Диагностика ZIP'}
             </button>
             <button
               type="button"
@@ -123,15 +192,12 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
           </div>
         </div>
 
-        <div role="tablist" className="px-4 py-2 border-b border-white/[0.07] flex gap-1.5 bg-[#0f1312]">
-          {(
-            [
-              ['all', 'Все'],
-              ['launcher', 'Лаунчер'],
-              ['game', 'Minecraft'],
-              ['error', 'Ошибки'],
-            ] as const
-          ).map(([id, label]) => (
+        <div
+          role="tablist"
+          onKeyDown={handleTabKeyDown}
+          className="px-4 py-2 border-b border-white/[0.07] flex gap-1.5 bg-[#0f1312]"
+        >
+          {LOG_TABS.map(([id, label]) => (
             <button
               key={id}
               type="button"
@@ -157,9 +223,9 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
           {filtered.length === 0 ? (
             <div className="text-zinc-400 text-center py-10">{emptyMessage}</div>
           ) : (
-            filtered.map((entry, idx) => (
+            filtered.map((entry) => (
               <div
-                key={`${entry.ts}-${idx}`}
+                key={getLogKey(entry)}
                 className={`whitespace-pre-wrap break-words py-0.5 ${
                   entry.level === 'error'
                     ? 'text-red-300'

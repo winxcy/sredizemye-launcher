@@ -58,15 +58,24 @@ jobs:
           node-version: "22"
           cache: "npm"
       - run: npm ci
-      - name: Embed repository feed URLs into pack/feed-config.json
+      - name: Merge repository feed URLs into pack/feed-config.json
         run: |
           node -e '
             const fs = require("fs");
             const owner = process.env.GITHUB_REPOSITORY_OWNER;
             const repo = process.env.GITHUB_REPOSITORY.split("/")[1];
+            const primaryFeed = `https://${owner}.github.io/${repo}`;
+            const primaryLauncher = `https://github.com/${owner}/${repo}/releases/latest/download/launcher-latest.json`;
+            let existing = { feedBaseUrls: [], launcherManifestUrls: [] };
+            if (fs.existsSync("pack/feed-config.json")) {
+              try {
+                existing = JSON.parse(fs.readFileSync("pack/feed-config.json", "utf8"));
+              } catch {}
+            }
+            const dedup = (arr) => Array.from(new Set(arr.map((u) => String(u).trim().replace(/\/+$/, "")).filter(Boolean)));
             const cfg = {
-              feedBaseUrls: [`https://${owner}.github.io/${repo}`],
-              launcherManifestUrls: [`https://github.com/${owner}/${repo}/releases/latest/download/launcher-latest.json`],
+              feedBaseUrls: dedup([primaryFeed, ...(existing.feedBaseUrls || [])]),
+              launcherManifestUrls: dedup([primaryLauncher, ...(existing.launcherManifestUrls || [])]),
             };
             fs.writeFileSync("pack/feed-config.json", JSON.stringify(cfg, null, 2));
           '
@@ -82,6 +91,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -97,6 +108,11 @@ jobs:
           RELEASE_BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          TAG_NOTES=$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME" | sed '/^[[:space:]]*$/d' || true)
+          if [ -z "$TAG_NOTES" ]; then
+            TAG_NOTES=$(git log -1 --pretty=%B "$GITHUB_REF_NAME" | sed '/^[[:space:]]*$/d' || true)
+          fi
+          export RELEASE_NOTES="$TAG_NOTES"
           npx tsx tools/sign-launcher-release.ts "$VERSION" collected-artifacts signed-meta
           cp signed-meta/launcher/latest.json signed-meta/launcher-latest.json
           cp signed-meta/launcher/latest.json.sig signed-meta/launcher-latest.json.sig

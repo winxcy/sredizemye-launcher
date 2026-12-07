@@ -83,8 +83,8 @@ export class AdminSecretsStore {
   }
 
   private registerWithLogger(): void {
-    this.logger?.registerSecret(this.memorySecrets.githubToken);
-    this.logger?.registerSecret(this.memorySecrets.pterodactylApiKey);
+    this.logger?.setSecret('admin:githubToken', this.memorySecrets.githubToken);
+    this.logger?.setSecret('admin:pterodactylApiKey', this.memorySecrets.pterodactylApiKey);
   }
 
   getResolved(): ResolvedAdminSecrets {

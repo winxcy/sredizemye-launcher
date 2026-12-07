@@ -2,21 +2,65 @@ import fs from 'fs';
 import path from 'path';
 import http from 'http';
 import crypto from 'crypto';
-import { app, BrowserWindow, WebContentsView, dialog, ipcMain, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
+import { pathToFileURL } from 'url';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  net,
+  protocol,
+  session,
+  shell,
+  systemPreferences,
+  Tray,
+  WebContentsView,
+  type IpcMainInvokeEvent,
+} from 'electron';
 import { APP_NAME, DEFAULT_SERVER, isAdminAccount, isVoiceBridgeAllowedAccount } from '../shared/constants';
 import type {
   AdminPublishRequest,
   AdminSecretsPatch,
   AdminServerModEntry,
   ContentKind,
+  CrashQuickFixId,
+  GraphicsPreset,
   MapViewBounds,
   MapViewState,
   ModrinthSearchRequest,
 } from '../shared/types';
 import { createElectronSafeStorageCipher } from './auth/token-store';
 import { LauncherOrchestrator } from './orchestrator';
+import { listScreenshotsInGameDir, resolveSafeScreenshotPath } from './screenshots';
+import {
+  APP_PROTOCOL_ORIGIN,
+  APP_PROTOCOL_SCHEME,
+  buildAppCspHeader,
+  isExactAllowedOrigin,
+  parseSafeExternalHttpUrl,
+  resolveAppProtocolFilePath,
+} from './security-guards';
+
+// Register custom privileged `app://sredizemye/` scheme BEFORE `app.whenReady()` so
+// packaged renderer receives true HTTP `Content-Security-Policy` headers & secure-context APIs (H1 + H2).
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: APP_PROTOCOL_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 let mainWindow: BrowserWindow | null = null;
+let appTray: Tray | null = null;
 let mapView: WebContentsView | null = null;
 let mapViewUrl: string | null = null;
 let mapViewOrigin: string | null = null;
@@ -24,7 +68,7 @@ let mapViewLoaded = false;
 let mapViewDesiredVisible = true;
 let orchestrator: LauncherOrchestrator | null = null;
 let localDevFeedServer: http.Server | null = null;
-let allowedAppOrigin = 'file://';
+let allowedAppOrigin = APP_PROTOCOL_ORIGIN;
 
 interface ApprovedPickerFile {
   filePath: string;
@@ -44,7 +88,7 @@ function registerApprovedPickerFile(entry: ApprovedPickerFile): string {
   return handle;
 }
 
-function consumeApprovedPickerHandle(
+function resolveApprovedPickerHandle(
   handle: string | null | undefined,
   expectedKind: ApprovedPickerFile['kind'],
 ): string | undefined {
@@ -54,6 +98,111 @@ function consumeApprovedPickerHandle(
     throw new Error('Выбранный файл не найден в списке подтверждённых диалогом выбора');
   }
   return entry.filePath;
+}
+
+function releaseApprovedPickerHandles(handles: Array<string | null | undefined>): void {
+  for (const h of handles) {
+    if (h) approvedPickerFiles.delete(h);
+  }
+}
+
+function loadTrayIcon(): Electron.NativeImage {
+  const candidates: string[] = [
+    path.join(app.getAppPath(), 'build', 'icon.png'),
+    path.join(app.getAppPath(), 'dist', 'renderer', 'assets', 'logo.png'),
+    path.join(process.cwd(), 'build', 'icon.png'),
+  ];
+  // Vite hashes bundled logo.png to dist/renderer/assets/logo-<hash>.png in packaged ASAR builds
+  try {
+    const assetsDir = path.join(app.getAppPath(), 'dist', 'renderer', 'assets');
+    if (fs.existsSync(assetsDir)) {
+      const hashedLogo = fs.readdirSync(assetsDir).find((f) => /^logo-.*\.png$/i.test(f));
+      if (hashedLogo) {
+        candidates.unshift(path.join(assetsDir, hashedLogo));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const img = nativeImage.createFromPath(p);
+        if (!img.isEmpty()) {
+          return process.platform === 'darwin'
+            ? img.resize({ width: 18, height: 18 })
+            : img.resize({ width: 24, height: 24 });
+        }
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return nativeImage.createEmpty();
+}
+
+function restoreMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+}
+
+function destroyTray(): void {
+  if (!appTray) return;
+  try {
+    appTray.destroy();
+  } catch {
+    // ignore
+  }
+  appTray = null;
+}
+
+function ensureTray(): void {
+  if (appTray) return;
+  try {
+    const tray = new Tray(loadTrayIcon());
+    tray.setToolTip(`${APP_NAME} — Minecraft запущен`);
+    const menu = Menu.buildFromTemplate([
+      {
+        label: 'Показать лаунчер',
+        click: () => {
+          restoreMainWindow();
+          destroyTray();
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Выход',
+        click: () => {
+          destroyTray();
+          app.quit();
+        },
+      },
+    ]);
+    tray.setContextMenu(menu);
+    tray.on('click', () => {
+      restoreMainWindow();
+      destroyTray();
+    });
+    tray.on('double-click', () => {
+      restoreMainWindow();
+      destroyTray();
+    });
+    appTray = tray;
+  } catch {
+    // Fallback cleanly if OS tray unavailable
+    mainWindow?.minimize();
+  }
+}
+
+function buildScreenshotThumbnail(absPath: string): string {
+  const img = nativeImage.createFromPath(absPath);
+  if (img.isEmpty()) return '';
+  const size = img.getSize();
+  const targetWidth = size.width > 320 ? 320 : size.width;
+  const thumb = targetWidth > 0 && size.width > 320 ? img.resize({ width: targetWidth, quality: 'good' }) : img;
+  return `data:image/jpeg;base64,${thumb.toJPEG(78).toString('base64')}`;
 }
 
 function clampMapBounds(raw: unknown): MapViewBounds {
@@ -244,10 +393,7 @@ function isTrustedIpcSender(event: IpcMainInvokeEvent): boolean {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (event.senderFrame !== mainWindow.webContents.mainFrame) return false;
   const url = event.senderFrame.url || '';
-  if (allowedAppOrigin === 'file://') {
-    return url.startsWith('file://');
-  }
-  return url.startsWith(allowedAppOrigin);
+  return isExactAllowedOrigin(url, allowedAppOrigin);
 }
 
 function handleTrusted<TArgs extends unknown[], TReturn>(
@@ -286,26 +432,45 @@ function createWindow(): BrowserWindow {
     win.show();
   });
 
-  // Never allow the renderer window to navigate to untrusted origins (prevents preload bridge exposure!)
+  // Never allow the renderer window to navigate or redirect to untrusted origins (including drag-dropped file:// HTML!)
   win.webContents.on('will-navigate', (event, targetUrl) => {
-    const allowed =
-      allowedAppOrigin === 'file://'
-        ? targetUrl.startsWith('file://')
-        : targetUrl.startsWith(allowedAppOrigin);
-    if (!allowed) {
+    if (!isExactAllowedOrigin(targetUrl, allowedAppOrigin)) {
       event.preventDefault();
-      if (/^https?:\/\//i.test(targetUrl)) {
-        shell.openExternal(targetUrl);
+      const safeExternal = parseSafeExternalHttpUrl(targetUrl);
+      if (safeExternal) {
+        shell.openExternal(safeExternal);
       }
     }
   });
 
+  win.webContents.on('will-redirect', (event, redirectUrl) => {
+    if (!isExactAllowedOrigin(redirectUrl, allowedAppOrigin)) {
+      event.preventDefault();
+    }
+  });
+
+  win.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
-      shell.openExternal(url);
+    const safeExternal = parseSafeExternalHttpUrl(url);
+    if (safeExternal) {
+      shell.openExternal(safeExternal);
     }
     return { action: 'deny' };
   });
+
+  // Sync OS maximize/unmaximize events back to renderer titlebar controls
+  const emitWindowState = () => {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('window:stateChanged', { maximized: win.isMaximized() });
+    }
+  };
+  win.on('maximize', emitWindowState);
+  win.on('unmaximize', emitWindowState);
+  win.on('enter-full-screen', emitWindowState);
+  win.on('leave-full-screen', emitWindowState);
 
   // Gate VITE_DEV_SERVER_URL strictly on !app.isPackaged!
   const devUrl = !app.isPackaged ? process.env.VITE_DEV_SERVER_URL : undefined;
@@ -313,8 +478,8 @@ function createWindow(): BrowserWindow {
     allowedAppOrigin = new URL(devUrl).origin;
     win.loadURL(devUrl);
   } else {
-    allowedAppOrigin = 'file://';
-    win.loadFile(path.join(__dirname, '../renderer/index.html'));
+    allowedAppOrigin = APP_PROTOCOL_ORIGIN;
+    win.loadURL(`${APP_PROTOCOL_ORIGIN}/index.html`);
   }
 
   return win;
@@ -325,30 +490,40 @@ if (!gotSingleLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    restoreMainWindow();
+    destroyTray();
   });
 
   app.whenReady().then(async () => {
-    // Apply strict Content-Security-Policy to the local app UI in packaged builds (not external map partition)
-    if (app.isPackaged) {
-      session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-        if (!details.url.startsWith('file://')) {
-          callback({ responseHeaders: details.responseHeaders });
-          return;
+    // Serve built renderer strictly over `app://sredizemye/` with real HTTP Content-Security-Policy (H1 + H2)
+    const rendererRoot = path.resolve(__dirname, '../renderer');
+    const cspHeader = buildAppCspHeader(app.isPackaged);
+    protocol.handle(APP_PROTOCOL_SCHEME, async (request) => {
+      const resolved = resolveAppProtocolFilePath(request.url, rendererRoot);
+      if (!resolved) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      try {
+        const st = await fs.promises.stat(resolved);
+        if (!st.isFile()) {
+          return new Response('Not Found', { status: 404 });
         }
-        callback({
-          responseHeaders: {
-            ...details.responseHeaders,
-            'Content-Security-Policy': [
-              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' data: blob:; font-src 'self' data:;",
-            ],
-          },
-        });
+      } catch {
+        return new Response('Not Found', { status: 404 });
+      }
+      const upstream = await net.fetch(pathToFileURL(resolved).toString(), {
+        method: request.method,
+        headers: request.headers,
       });
-    }
+      const headers = new Headers(upstream.headers);
+      headers.set('Content-Security-Policy', cspHeader);
+      headers.set('X-Content-Type-Options', 'nosniff');
+      return new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers,
+      });
+    });
 
     // Harden isolated BlueMap partition: deny all browser permission requests by default
     const bluemapSession = session.fromPartition('persist:bluemap');
@@ -362,10 +537,10 @@ if (!gotSingleLock) {
       if (!webContents || !mainWindow || mainWindow.isDestroyed() || webContents !== mainWindow.webContents) {
         return false;
       }
-      if (!requestingUrl) return true;
-      return allowedAppOrigin === 'file://'
-        ? requestingUrl.startsWith('file://')
-        : requestingUrl.startsWith(allowedAppOrigin);
+      if (!requestingUrl) {
+        return isExactAllowedOrigin(webContents.getURL(), allowedAppOrigin);
+      }
+      return isExactAllowedOrigin(requestingUrl, allowedAppOrigin);
     };
 
     session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
@@ -424,10 +599,26 @@ if (!gotSingleLock) {
       packPublicKeyPem: keys.packPublicKeyPem,
       launcherPublicKeyPem: keys.launcherPublicKeyPem,
       requireSignature: app.isPackaged,
+      isPackaged: app.isPackaged,
       defaultFeedOverride: feedOverride,
       launcherManifestUrls: feedConfig.launcherManifestUrls,
+      getWindowMaximized: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()),
       onCloseForLaunch: () => {
         mainWindow?.minimize();
+      },
+      onGameStarted: (settings) => {
+        if (settings.hideToTrayOnLaunch) {
+          ensureTray();
+          mainWindow?.hide();
+        } else if (settings.closeOnLaunch) {
+          mainWindow?.minimize();
+        }
+      },
+      onGameExited: () => {
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+          restoreMainWindow();
+        }
+        destroyTray();
       },
     });
 
@@ -451,6 +642,7 @@ if (!gotSingleLock) {
     mainWindow = createWindow();
     mainWindow.on('closed', () => {
       mainWindow = null;
+      destroyTray();
       orchestrator?.voiceBridge.disconnect(false);
       orchestrator?.adminBridge.disconnect(false);
       approvedPickerFiles.clear();
@@ -500,6 +692,49 @@ if (!gotSingleLock) {
     handleTrusted('launcher:cancelLaunch', () => orchestrator!.cancelLaunch());
     handleTrusted('launcher:killGame', () => orchestrator!.killGame());
     handleTrusted('launcher:clearCrash', () => orchestrator!.clearCrash());
+    handleTrusted('launcher:applyCrashQuickFix', (fixId, targetRamMb) =>
+      orchestrator!.applyCrashQuickFix(
+        fixId as CrashQuickFixId,
+        typeof targetRamMb === 'number' ? targetRamMb : undefined,
+      ),
+    );
+    handleTrusted('launcher:applyGraphicsPreset', (preset) =>
+      orchestrator!.applyGraphicsPreset(preset as GraphicsPreset),
+    );
+    handleTrusted('launcher:listScreenshots', (profileId) => {
+      const gameDir = orchestrator!.resolveGameDirForProfile(
+        typeof profileId === 'string' && profileId.trim() ? profileId.trim() : undefined,
+      );
+      return listScreenshotsInGameDir(gameDir, buildScreenshotThumbnail);
+    });
+    handleTrusted('launcher:copyScreenshotToClipboard', (filename, profileId) => {
+      try {
+        const gameDir = orchestrator!.resolveGameDirForProfile(
+          typeof profileId === 'string' && profileId.trim() ? profileId.trim() : undefined,
+        );
+        const absPath = resolveSafeScreenshotPath(gameDir, filename);
+        const img = nativeImage.createFromPath(absPath);
+        if (img.isEmpty()) {
+          return { ok: false, error: 'Не удалось прочитать изображение скриншота' };
+        }
+        clipboard.writeImage(img);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:openScreenshot', async (filename, profileId) => {
+      try {
+        const gameDir = orchestrator!.resolveGameDirForProfile(
+          typeof profileId === 'string' && profileId.trim() ? profileId.trim() : undefined,
+        );
+        const absPath = resolveSafeScreenshotPath(gameDir, filename);
+        const openErr = await shell.openPath(absPath);
+        return openErr ? { ok: false, error: openErr } : { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
     handleTrusted('launcher:repairPack', () => orchestrator!.repairPack());
     handleTrusted('launcher:getRecentLogs', () => orchestrator!.logger.getRecent());
 
@@ -542,8 +777,9 @@ if (!gotSingleLock) {
     });
 
     handleTrusted('launcher:openExternal', async (url) => {
-      if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
-        await shell.openExternal(url);
+      const safeExternal = parseSafeExternalHttpUrl(url);
+      if (safeExternal) {
+        await shell.openExternal(safeExternal);
       }
     });
 
@@ -645,10 +881,8 @@ if (!gotSingleLock) {
 
         view.webContents.on('will-navigate', (event, navUrl) => {
           if (!isSameOrigin(navUrl)) {
+            // Never auto-invoke shell.openExternal on unprompted script navigation over plaintext HTTP (M3)
             event.preventDefault();
-            if (/^https?:\/\//i.test(navUrl)) {
-              shell.openExternal(navUrl);
-            }
           }
         });
 
@@ -657,35 +891,40 @@ if (!gotSingleLock) {
             event.preventDefault();
             sendMapState({
               loading: false,
-              url: targetUrl,
+              url: mapViewUrl ?? targetUrl,
               error: 'Перенаправление 3D-карты на сторонний адрес заблокировано',
             });
           }
         });
 
+        view.webContents.on('will-attach-webview', (event) => {
+          event.preventDefault();
+        });
+
         view.webContents.setWindowOpenHandler(({ url: popupUrl }) => {
-          if (/^https?:\/\//i.test(popupUrl)) {
-            shell.openExternal(popupUrl);
+          const safeExternal = parseSafeExternalHttpUrl(popupUrl);
+          if (safeExternal) {
+            shell.openExternal(safeExternal);
           }
           return { action: 'deny' };
         });
 
         view.webContents.on('did-start-loading', () => {
           mapViewLoaded = false;
-          sendMapState({ loading: true, url: targetUrl, error: null });
+          sendMapState({ loading: true, url: mapViewUrl ?? targetUrl, error: null });
         });
 
         view.webContents.on('did-finish-load', () => {
           mapViewLoaded = true;
           view.setVisible(mapViewDesiredVisible);
-          sendMapState({ loading: false, url: targetUrl, error: null });
+          sendMapState({ loading: false, url: mapViewUrl ?? targetUrl, error: null });
         });
 
         view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
           if (!isMainFrame || errorCode === -3) return;
           mapViewLoaded = false;
           view.setVisible(false);
-          const errUrl = validatedUrl || targetUrl;
+          const errUrl = validatedUrl || mapViewUrl || targetUrl;
           orchestrator?.logger.warn(
             'map',
             `Ошибка загрузки 3D-карты (${errorCode}): ${errorDescription || 'unknown'} [${errUrl}]`,
@@ -742,11 +981,16 @@ if (!gotSingleLock) {
       const targetUrl = resolveTrustedBluemapUrl();
       mapViewLoaded = false;
       mapView.setVisible(false);
-      sendMapState({ loading: true, url: targetUrl ?? undefined, error: null });
       if (targetUrl) {
+        mapViewUrl = targetUrl;
+        mapViewOrigin = new URL(targetUrl).origin;
+        sendMapState({ loading: true, url: targetUrl, error: null });
         mapView.webContents.loadURL(targetUrl).catch(() => {});
-      } else if (mapView.webContents.getURL()) {
-        mapView.webContents.reload();
+      } else {
+        sendMapState({ loading: true, url: mapViewUrl ?? undefined, error: null });
+        if (mapView.webContents.getURL()) {
+          mapView.webContents.reload();
+        }
       }
     });
 
@@ -815,8 +1059,9 @@ if (!gotSingleLock) {
       return orchestrator!.adminSecrets.getStatus();
     });
     handleTrusted('launcher:adminSaveSecrets', async (patch) => {
+      // Enforce authorization BEFORE try/catch so unauthorized callers NEVER receive adminSecrets.getStatus() (M2)
+      await assertAdmin();
       try {
-        await assertAdmin();
         const status = orchestrator!.adminSecrets.update((patch ?? {}) as AdminSecretsPatch);
         return { ok: true, status };
       } catch (err) {
@@ -964,10 +1209,10 @@ if (!gotSingleLock) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     });
-    handleTrusted('launcher:adminStopServer', async (expectedProfileId) => {
+    handleTrusted('launcher:adminStopServer', async (expectedProfileId, force) => {
       try {
         await assertAdmin();
-        await orchestrator!.adminBridge.stopServer(optProfile(expectedProfileId));
+        await orchestrator!.adminBridge.stopServer(optProfile(expectedProfileId), Boolean(force));
         return { ok: true };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -1005,12 +1250,12 @@ if (!gotSingleLock) {
         });
         if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true };
         const absPath = res.filePaths[0];
-        const stat = fs.statSync(absPath);
+        const stat = await fs.promises.stat(absPath);
         if (!stat.isFile() || stat.size <= 0 || stat.size > 80 * 1024 * 1024) {
           throw new Error('Размер .jar должен быть от 1 Б до 80 МБ');
         }
         const filename = path.basename(absPath);
-        const jarBuf = fs.readFileSync(absPath);
+        const jarBuf = await fs.promises.readFile(absPath);
 
         const up = await orchestrator!.adminBridge.uploadServerModBuffer(
           jarBuf,
@@ -1121,15 +1366,23 @@ if (!gotSingleLock) {
       try {
         await assertAdmin();
         const r = (req ?? {}) as AdminPublishRequest;
-        const resolvedBackgroundFilePath = consumeApprovedPickerHandle(r.backgroundFileHandle, 'image');
-        const resolvedBackgroundVideoFilePath = consumeApprovedPickerHandle(r.backgroundVideoFileHandle, 'video');
-        const resolvedWordmarkFilePath = consumeApprovedPickerHandle(r.wordmarkFileHandle, 'wordmark');
-        return await orchestrator!.adminPublisher.publishChanges({
+        const resolvedBackgroundFilePath = resolveApprovedPickerHandle(r.backgroundFileHandle, 'image');
+        const resolvedBackgroundVideoFilePath = resolveApprovedPickerHandle(r.backgroundVideoFileHandle, 'video');
+        const resolvedWordmarkFilePath = resolveApprovedPickerHandle(r.wordmarkFileHandle, 'wordmark');
+        const res = await orchestrator!.adminPublisher.publishChanges({
           ...r,
           resolvedBackgroundFilePath,
           resolvedBackgroundVideoFilePath,
           resolvedWordmarkFilePath,
         });
+        if (res.ok) {
+          releaseApprovedPickerHandles([
+            r.backgroundFileHandle,
+            r.backgroundVideoFileHandle,
+            r.wordmarkFileHandle,
+          ]);
+        }
+        return res;
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
@@ -1225,13 +1478,26 @@ if (!gotSingleLock) {
       return true;
     });
 
+    handleTrusted('window:isMaximized', () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()));
+
     handleTrusted('window:close', () => {
       mainWindow?.close();
     });
   });
 
-  app.on('window-all-closed', () => {
+  app.on('before-quit', () => {
+    orchestrator?.cancelLaunch().catch(() => {});
+    orchestrator?.content.abortAndWaitAllInstalls().catch(() => {});
     orchestrator?.stopBackgroundPolling();
+    destroyTray();
+    localDevFeedServer?.close();
+  });
+
+  app.on('window-all-closed', () => {
+    orchestrator?.cancelLaunch().catch(() => {});
+    orchestrator?.content.abortAndWaitAllInstalls().catch(() => {});
+    orchestrator?.stopBackgroundPolling();
+    destroyTray();
     localDevFeedServer?.close();
     app.quit();
   });

@@ -147,6 +147,29 @@ a:focus-visible,
   background: linear-gradient(90deg, #286d44 0%, #48a770 100%);
 }
 
+@keyframes mc-xp-indeterminate-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.mc-xp-indeterminate {
+  width: 38%;
+  background: linear-gradient(90deg, transparent 0%, #2f7d4e 25%, #64bd86 55%, #2f7d4e 80%, transparent 100%);
+  animation: mc-xp-indeterminate-slide 1.35s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mc-xp-indeterminate {
+    width: 100%;
+    opacity: 0.65;
+    animation: none;
+  }
+}
+
 .drag-region {
   -webkit-app-region: drag;
 }

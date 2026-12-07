@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import type { LaunchProgress, PackFileEntry, PackManifest } from '../../shared/types';
 import { NETWORK_TIMEOUTS } from '../../shared/constants';
 import { sha256File } from '../../shared/crypto';
-import { renameSyncWithRetry, type MirrorNetworkClient } from './mirror-net';
+import { renameSyncWithRetry, unlinkSyncWithRetry, type MirrorNetworkClient } from './mirror-net';
 import { isUserPreservedPath, validateSafeRelativePath } from './manifest';
 import { readActiveShader, setActiveShader } from '../content/game-content-config';
 import type { LauncherLogger } from '../logger';
@@ -71,21 +71,6 @@ function assertNoSymlinkPath(baseDir: string, relPosixPath: string): void {
       if (fs.lstatSync(cur).isSymbolicLink()) {
         throw new Error(`Обнаружена символическая ссылка на пути: ${relPosixPath}`);
       }
-    }
-  }
-}
-
-function unlinkSyncWithRetry(targetPath: string, maxAttempts = 6): void {
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      const retryable = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
-      if (!retryable || attempt === maxAttempts) throw err;
-      const sab = new SharedArrayBuffer(4);
-      Atomics.wait(new Int32Array(sab), 0, 0, Math.min(400, 30 * Math.pow(2, attempt - 1)));
     }
   }
 }
@@ -233,6 +218,7 @@ export class PackSyncer {
 
   migrateUserPrefsIfNewInstance(prevGameDir: string, nextGameDir: string): void {
     if (!fs.existsSync(prevGameDir)) return;
+    let migratedCount = 0;
     const filesToCopy = ['options.txt', 'optionsshaders.txt', 'config/iris.properties', 'config/sodium-options.json'];
     for (const rel of filesToCopy) {
       const src = path.join(prevGameDir, ...rel.split('/'));
@@ -240,6 +226,26 @@ export class PackSyncer {
       if (fs.existsSync(src) && !fs.existsSync(dst)) {
         assertNoSymlinkPath(nextGameDir, rel);
         copyFileAtomicSameVolume(src, dst);
+        migratedCount++;
+      }
+    }
+    // Migrate Xaero's Minimap/WorldMap text configs (`config/xaero*.txt`)
+    const prevCfgDir = path.join(prevGameDir, 'config');
+    if (fs.existsSync(prevCfgDir)) {
+      try {
+        for (const name of fs.readdirSync(prevCfgDir)) {
+          if (!/^xaero[^/\\]*\.txt$/i.test(name)) continue;
+          const rel = `config/${name}`;
+          const src = path.join(prevCfgDir, name);
+          const dst = path.join(nextGameDir, 'config', name);
+          if (fs.existsSync(src) && fs.lstatSync(src).isFile() && !fs.existsSync(dst)) {
+            assertNoSymlinkPath(nextGameDir, rel);
+            copyFileAtomicSameVolume(src, dst);
+            migratedCount++;
+          }
+        }
+      } catch {
+        // non-fatal
       }
     }
     const prevVoice = path.join(prevGameDir, 'config', 'voicechat');
@@ -247,6 +253,14 @@ export class PackSyncer {
     if (fs.existsSync(prevVoice) && !fs.existsSync(nextVoice)) {
       assertNoSymlinkPath(nextGameDir, 'config/voicechat');
       fs.cpSync(prevVoice, nextVoice, { recursive: true });
+      migratedCount++;
+    }
+    const prevXaero = path.join(prevGameDir, 'xaero');
+    const nextXaero = path.join(nextGameDir, 'xaero');
+    if (fs.existsSync(prevXaero) && !fs.existsSync(nextXaero)) {
+      assertNoSymlinkPath(nextGameDir, 'xaero');
+      fs.cpSync(prevXaero, nextXaero, { recursive: true });
+      migratedCount++;
     }
     try {
       const migratedShader = readActiveShader(nextGameDir);
@@ -259,7 +273,9 @@ export class PackSyncer {
     } catch {
       // ignore invalid shader config during migration
     }
-    this.logger.info('sync', 'Пользовательские настройки (клавиши, микрофон) перенесены в новый сезон.');
+    if (migratedCount > 0) {
+      this.logger.info('sync', 'Пользовательские настройки (клавиши, микрофон, карта) перенесены в новый сезон.');
+    }
   }
 
   async sync(
@@ -414,16 +430,14 @@ export class PackSyncer {
       throw new Error('Синхронизация сборки отменена пользователем');
     }
 
-    // 3. Plan managed deletions (respecting userPreserved & symlink safety!)
-    const nextManagedSet = new Set(
-      manifest.files.filter((f) => f.policy === 'managed').map((f) => f.path.toLowerCase()),
-    );
+    // 3. Plan managed deletions (respecting userPreserved, symlink safety, AND managed->seed-once transitions!)
+    const nextManifestPaths = new Set(manifest.files.map((f) => f.path.toLowerCase()));
     const pathsToDelete: string[] = [];
     if (prevInstalled) {
       for (const prev of prevInstalled.files) {
         if (prev.policy !== 'managed') continue;
         if (isUserPreservedPath(prev.path, manifest.userPreserved)) continue;
-        if (!nextManagedSet.has(prev.path.toLowerCase())) {
+        if (!nextManifestPaths.has(prev.path.toLowerCase())) {
           assertNoSymlinkPath(gameDir, prev.path);
           const abs = path.join(gameDir, ...prev.path.split('/'));
           ensureInside(gameDir, abs);
@@ -590,10 +604,21 @@ export class PackSyncer {
           keep.add(f.sha256.toLowerCase());
         }
       }
+      const staleThresholdMs = Date.now() - 24 * 60 * 60 * 1000;
       for (const file of fs.readdirSync(this.objectsDir)) {
-        if (file.includes('.part-')) continue;
+        const abs = path.join(this.objectsDir, file);
+        if (file.includes('.part-') || file.endsWith('.resume') || file.endsWith('.resume.meta.json')) {
+          try {
+            if (fs.statSync(abs).mtimeMs < staleThresholdMs) {
+              unlinkSyncWithRetry(abs);
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
         if (!keep.has(file.toLowerCase())) {
-          fs.unlinkSync(path.join(this.objectsDir, file));
+          unlinkSyncWithRetry(abs);
         }
       }
     } catch {

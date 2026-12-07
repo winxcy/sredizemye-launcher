@@ -6,12 +6,18 @@ import type {
   AppBootstrapState,
   ChannelPointer,
   CrashDiagnosis,
+  CrashQuickFix,
+  CrashQuickFixId,
   EngineLock,
+  GraphicsPreset,
+  GraphicsPresetResult,
+  GraphicsPresetSetting,
   LauncherSettings,
   LauncherUpdateInfo,
   LaunchProgress,
   LoginRequest,
   LoginResult,
+  MirrorMode,
   PackManifest,
   PackUpdateDiff,
   PlayResult,
@@ -27,15 +33,20 @@ import { LauncherLogger } from './logger';
 import { MirrorNetworkClient, renameSyncWithRetry } from './sync/mirror-net';
 import { TokenStore, type SecretCipher } from './auth/token-store';
 import { ElyAuthService } from './auth/ely-yggdrasil';
-import { computePackDiff, ManifestService } from './sync/manifest';
+import { computePackDiff, LauncherUpdateRequiredError, ManifestService } from './sync/manifest';
 import { PackSyncer } from './sync/pack-syncer';
 import { ensureServerEntryName } from './sync/servers-dat';
 import { JavaRuntimeManager } from './runtime/java-manager';
-import { XmclGameEngine } from './runtime/xmcl-engine';
+import { validateCustomJvmArgs, XmclGameEngine } from './runtime/xmcl-engine';
 import { pingMinecraftServer } from './network/server-ping';
 import { Ed25519LauncherUpdater } from './updater/ed25519-updater';
 import { VoiceBridgeClient } from './voice/voice-bridge-client';
 import { ModrinthContentManager } from './content/modrinth-content';
+import {
+  assertNoSymlinkSegments,
+  readActiveShader,
+  setActiveShader,
+} from './content/game-content-config';
 import { AdminSecretsStore } from './admin/admin-secrets';
 import { AdminBridgeClient } from './admin/admin-bridge-client';
 import { AdminGitHubPublisher } from './admin/admin-github-publisher';
@@ -48,21 +59,78 @@ export interface OrchestratorOptions {
   packPublicKeyPem: string | null;
   launcherPublicKeyPem: string | null;
   requireSignature?: boolean;
+  isPackaged?: boolean;
   defaultFeedOverride?: string[];
   launcherManifestUrls?: string[];
   onCloseForLaunch?: () => void;
+  onGameStarted?: (settings: LauncherSettings) => void;
+  onGameExited?: () => void;
+  getWindowMaximized?: () => boolean;
+}
+
+export function presetSsrdDistance(preset: GraphicsPreset): number {
+  return preset === 'low' ? 24 : 48;
+}
+
+export function writeSsrdDistance(gameDir: string, distance: number): void {
+  const safeDist = Math.max(16, Math.min(256, Math.round(distance)));
+  const tomlPath = assertNoSymlinkSegments(gameDir, ['config', 'ssrd-common.toml']);
+  fs.mkdirSync(path.dirname(tomlPath), { recursive: true });
+  let nextContent: string;
+  if (fs.existsSync(tomlPath)) {
+    const raw = fs.readFileSync(tomlPath, 'utf8');
+    if (/^\s*physicsRenderDistance\s*=/m.test(raw)) {
+      nextContent = raw.replace(
+        /^(\s*physicsRenderDistance\s*=\s*).*$/m,
+        `$1${safeDist}`,
+      );
+    } else {
+      nextContent = `${raw.replace(/\s*$/, '')}\nphysicsRenderDistance = ${safeDist}\n`;
+    }
+  } else {
+    nextContent = [
+      '#The render distance for physics objects (SubLevels) in chunks.',
+      '# Default: 128',
+      '# Range: 1 ~ 1000000',
+      `physicsRenderDistance = ${safeDist}`,
+      'minPhysicsRenderDistance = 16',
+      'maxPhysicsRenderDistance = 4096',
+      '',
+    ].join('\n');
+  }
+  const tmp = `${tomlPath}.srz-tmp-${process.pid}`;
+  fs.writeFileSync(tmp, nextContent, 'utf8');
+  renameSyncWithRetry(tmp, tomlPath);
 }
 
 export function diagnoseMinecraftCrash(
   exitCode: number,
   recentLogs: string,
   crashReportLocation?: string,
+  opts?: { signal?: string | null; currentRamMb?: number; totalRamMb?: number },
 ): CrashDiagnosis {
   const crashFile = crashReportLocation ? path.basename(crashReportLocation) : undefined;
   const occurredAt = new Date().toISOString();
+  const signal = opts?.signal ?? null;
+
+  const computeRaiseRamFix = (): CrashQuickFix | undefined => {
+    const totalMb = opts?.totalRamMb ?? Math.floor(os.totalmem() / (1024 * 1024));
+    const maxSafe = Math.max(2048, totalMb - 1024);
+    const current = opts?.currentRamMb ?? 4096;
+    const desired = Math.min(maxSafe, Math.max(current + 2048, 6144));
+    const rounded = Math.floor(desired / 512) * 512;
+    if (rounded <= current) return undefined;
+    const gb = (rounded / 1024).toFixed(rounded % 1024 === 0 ? 0 : 1);
+    return {
+      id: 'raise-ram',
+      label: `Увеличить RAM до ${gb} ГБ`,
+      targetRamMb: rounded,
+    };
+  };
 
   if (
     exitCode === 137 ||
+    signal === 'SIGKILL' ||
     /OutOfMemoryError|GC overhead limit exceeded|Cannot allocate memory/i.test(recentLogs)
   ) {
     return {
@@ -72,6 +140,7 @@ export function diagnoseMinecraftCrash(
       suggestion: 'Выделите 6–8 ГБ в настройках лаунчера и закройте тяжёлые программы (браузер).',
       crashFile,
       occurredAt,
+      quickFix: computeRaiseRamFix(),
     };
   }
 
@@ -83,17 +152,26 @@ export function diagnoseMinecraftCrash(
       suggestion: 'Нажмите «Починить сборку» — лаунчер перепроверит Java и файлы игры.',
       crashFile,
       occurredAt,
+      quickFix: { id: 'verify-files', label: 'Проверить файлы и перезапустить' },
     };
   }
 
-  if (/GLFW|OpenGL|Pixel format not accelerated|nvoglv|atio6axx|ig[0-9]+icd/i.test(recentLogs)) {
+  if (
+    /GLFW|OpenGL|Pixel format not accelerated|nvoglv|atio6axx|ig[0-9]+icd/i.test(recentLogs) ||
+    signal === 'SIGSEGV' ||
+    signal === 'SIGBUS' ||
+    signal === 'SIGABRT'
+  ) {
     return {
       exitCode,
       title: 'Игра закрылась с ошибкой',
-      probableCause: 'Сбой графического драйвера (OpenGL / видеокарта).',
+      probableCause: signal
+        ? `Аварийный сбой нативного модуля или графического драйвера (${signal}).`
+        : 'Сбой графического драйвера (OpenGL / видеокарта).',
       suggestion: 'Обновите драйвер видеокарты и попробуйте запустить игру снова.',
       crashFile,
       occurredAt,
+      quickFix: { id: 'verify-files', label: 'Проверить файлы и перезапустить' },
     };
   }
 
@@ -105,16 +183,20 @@ export function diagnoseMinecraftCrash(
       suggestion: 'Нажмите «Починить сборку» — лаунчер сверит все моды по SHA-256.',
       crashFile,
       occurredAt,
+      quickFix: { id: 'verify-files', label: 'Починить сборку и запустить' },
     };
   }
 
   return {
     exitCode,
     title: 'Игра закрылась с ошибкой',
-    probableCause: `Процесс Minecraft неожиданно завершился (код ${exitCode}).`,
+    probableCause: signal
+      ? `Процесс Minecraft аварийно завершён сигналом ${signal}.`
+      : `Процесс Minecraft неожиданно завершился (код ${exitCode}).`,
     suggestion: 'Попробуйте «Починить сборку» или сохраните архив диагностики, чтобы отправить администратору.',
     crashFile,
     occurredAt,
+    quickFix: { id: 'verify-files', label: 'Проверить файлы и перезапустить' },
   };
 }
 
@@ -155,13 +237,17 @@ export class LauncherOrchestrator {
   };
 
   private currentGameProc: ChildProcess | null = null;
+  private userKilledGame = false;
+  private killEscalationTimer: NodeJS.Timeout | null = null;
   private gameWindowReady = false;
   private launchAbort: AbortController | null = null;
   private isBusy = false;
   private applyingLauncherUpdate = false;
+  private startPollTimer: NodeJS.Timeout | null = null;
   private pollTimer: NodeJS.Timeout | null = null;
   private selectionGeneration = 0;
   private verifiedAdminSession: { uuid: string; generation: number; verifiedAtMs: number } | null = null;
+  private inflightVerifyAdmin: { generation: number; promise: Promise<void> } | null = null;
 
   private progressListeners = new Set<(p: LaunchProgress) => void>();
   private stateListeners = new Set<(s: AppBootstrapState) => void>();
@@ -197,6 +283,7 @@ export class LauncherOrchestrator {
       this.net,
       this.logger,
       opts.requireSignature ?? false,
+      path.join(opts.dataDir, 'updates'),
     );
     this.voiceBridge = new VoiceBridgeClient(
       this.auth,
@@ -323,8 +410,9 @@ export class LauncherOrchestrator {
   }
 
   startBackgroundPolling(): void {
-    if (this.pollTimer) return;
-    setTimeout(() => {
+    if (this.pollTimer || this.startPollTimer) return;
+    this.startPollTimer = setTimeout(() => {
+      this.startPollTimer = null;
       this.checkForUpdates().catch(() => {});
       this.pingServer().catch(() => {});
     }, 500);
@@ -338,6 +426,10 @@ export class LauncherOrchestrator {
   }
 
   stopBackgroundPolling(): void {
+    if (this.startPollTimer) {
+      clearTimeout(this.startPollTimer);
+      this.startPollTimer = null;
+    }
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -383,6 +475,21 @@ export class LauncherOrchestrator {
     return dir;
   }
 
+  resolveGameDirForProfile(profileId?: string): string {
+    const clean = typeof profileId === 'string' && profileId.trim() ? profileId.trim() : undefined;
+    if (!clean || clean === this.activeManifest?.profileId) {
+      return this.getInstanceGameDir();
+    }
+    const ref = this.channel?.profiles.find((p) => p.profileId === clean);
+    if (ref) {
+      const cached = this.manifestService.getCachedManifest(ref.manifestSha256);
+      if (cached?.instanceId) {
+        return this.getInstanceGameDir(cached.instanceId);
+      }
+    }
+    return this.getInstanceGameDir();
+  }
+
   getBootstrapState(): AppBootstrapState {
     const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
     const installed = this.activeManifest
@@ -405,6 +512,7 @@ export class LauncherOrchestrator {
       progress: this.progress,
       isGameRunning: this.currentGameProc !== null,
       isGameWindowReady: this.gameWindowReady,
+      isWindowMaximized: this.opts.getWindowMaximized?.() ?? false,
       serverPing: this.serverPing,
       offlineModeBanner: this.offlineModeBanner,
       displacedMods: [...this.displacedMods],
@@ -413,21 +521,33 @@ export class LauncherOrchestrator {
   }
 
   async loginEly(req: LoginRequest): Promise<LoginResult> {
+    if (this.isBusy) {
+      return { ok: false, error: 'Дождитесь завершения текущей загрузки перед входом в другой аккаунт.' };
+    }
     this.verifiedAdminSession = null;
+    this.inflightVerifyAdmin = null;
     const res = await this.auth.loginEly(req);
     this.emitState();
     return res;
   }
 
   loginOffline(username: string): LoginResult {
+    if (this.isBusy) {
+      return { ok: false, error: 'Дождитесь завершения текущей загрузки перед сменой аккаунта.' };
+    }
     this.verifiedAdminSession = null;
+    this.inflightVerifyAdmin = null;
     const res = this.auth.loginOffline(username);
     this.emitState();
     return res;
   }
 
   async logout(): Promise<void> {
+    if (this.isBusy) {
+      await this.cancelLaunch();
+    }
     this.verifiedAdminSession = null;
+    this.inflightVerifyAdmin = null;
     this.voiceBridge.disconnect();
     this.adminBridge.disconnect();
     await this.auth.logout();
@@ -437,6 +557,7 @@ export class LauncherOrchestrator {
   /**
    * Cryptographically/live-verifies that the caller holds a currently valid Ely.by session
    * for an allowed admin UUID (not merely stale cached account metadata).
+   * Single-flight deduplicated per account generation so parallel admin IPC calls never race on refresh.
    */
   async verifyAdminSession(): Promise<void> {
     const meta = this.tokenStore.getMeta();
@@ -463,25 +584,42 @@ export class LauncherOrchestrator {
     ) {
       return;
     }
-    const status = await this.auth.ensureSessionForLaunch();
-    if (status.status !== 'valid' || !isAdminAccount(status.account)) {
-      this.verifiedAdminSession = null;
-      throw new Error(
-        status.status === 'invalid'
-          ? status.reason
-          : 'Для доступа к админ-действиям требуется подтверждённая онлайн-сессия Ely.by — войдите заново или проверьте сеть',
-      );
+
+    if (this.inflightVerifyAdmin && this.inflightVerifyAdmin.generation === meta.generation) {
+      return this.inflightVerifyAdmin.promise;
     }
-    const afterMeta = this.tokenStore.getMeta();
-    if (afterMeta.generation !== meta.generation || !afterMeta.account || afterMeta.account.uuid !== account.uuid) {
-      this.verifiedAdminSession = null;
-      throw new Error('Аккаунт изменился во время проверки сессии');
+
+    const gen = meta.generation;
+    const verifyPromise = (async () => {
+      const status = await this.auth.ensureSessionForLaunch();
+      if (status.status !== 'valid' || !isAdminAccount(status.account)) {
+        this.verifiedAdminSession = null;
+        throw new Error(
+          status.status === 'invalid'
+            ? status.reason
+            : 'Для доступа к админ-действиям требуется подтверждённая онлайн-сессия Ely.by — войдите заново или проверьте сеть',
+        );
+      }
+      const afterMeta = this.tokenStore.getMeta();
+      if (afterMeta.generation !== gen || !afterMeta.account || afterMeta.account.uuid !== account.uuid) {
+        this.verifiedAdminSession = null;
+        throw new Error('Аккаунт изменился во время проверки сессии');
+      }
+      this.verifiedAdminSession = {
+        uuid: account.uuid,
+        generation: afterMeta.generation,
+        verifiedAtMs: Date.now(),
+      };
+    })();
+
+    this.inflightVerifyAdmin = { generation: gen, promise: verifyPromise };
+    try {
+      await verifyPromise;
+    } finally {
+      if (this.inflightVerifyAdmin?.promise === verifyPromise) {
+        this.inflightVerifyAdmin = null;
+      }
     }
-    this.verifiedAdminSession = {
-      uuid: account.uuid,
-      generation: afterMeta.generation,
-      verifiedAtMs: Date.now(),
-    };
   }
 
   async refreshSkin(): Promise<RefreshSkinResult> {
@@ -491,19 +629,222 @@ export class LauncherOrchestrator {
   }
 
   updateSettings(patch: Partial<LauncherSettings>): LauncherSettings {
-    const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
-    const next: LauncherSettings = {
-      ...this.settings,
-      ...patch,
-    };
-    if (patch.ramMb !== undefined) {
-      next.ramMb = Math.min(Math.max(patch.ramMb, 2048), Math.max(2048, totalRamMb - 1024));
+    if (!patch || typeof patch !== 'object') {
+      throw new Error('Некорректные параметры настроек');
     }
+    const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
+    const maxSafeRam = Math.max(2048, totalRamMb - 1024);
+    const next: LauncherSettings = { ...this.settings };
+
+    if (patch.selectedProfileId !== undefined && patch.selectedProfileId !== this.settings.selectedProfileId) {
+      throw new Error('Для смены профиля используйте selectProfile()');
+    }
+
+    if (patch.ramMb !== undefined) {
+      if (typeof patch.ramMb !== 'number' || !Number.isFinite(patch.ramMb)) {
+        throw new Error('Объём RAM должен быть конечным числом');
+      }
+      next.ramMb = Math.min(Math.max(Math.round(patch.ramMb), 2048), maxSafeRam);
+      if (patch.graphicsPreset === undefined && next.ramMb !== this.settings.ramMb) {
+        next.graphicsPreset = 'custom';
+      }
+    }
+
+    if (patch.mirrorMode !== undefined) {
+      const allowedModes: MirrorMode[] = ['auto', 'china', 'official'];
+      if (!allowedModes.includes(patch.mirrorMode)) {
+        throw new Error(`Недопустимый режим зеркал: ${String(patch.mirrorMode)}`);
+      }
+      next.mirrorMode = patch.mirrorMode;
+    }
+
+    if (patch.closeOnLaunch !== undefined) {
+      if (typeof patch.closeOnLaunch !== 'boolean') throw new Error('closeOnLaunch должен быть boolean');
+      next.closeOnLaunch = patch.closeOnLaunch;
+    }
+    if (patch.verifyBeforeLaunch !== undefined) {
+      if (typeof patch.verifyBeforeLaunch !== 'boolean') throw new Error('verifyBeforeLaunch должен быть boolean');
+      next.verifyBeforeLaunch = patch.verifyBeforeLaunch;
+    }
+    if (patch.hideToTrayOnLaunch !== undefined) {
+      if (typeof patch.hideToTrayOnLaunch !== 'boolean') throw new Error('hideToTrayOnLaunch должен быть boolean');
+      next.hideToTrayOnLaunch = patch.hideToTrayOnLaunch;
+    }
+    if (patch.quickPlayOnLaunch !== undefined) {
+      if (typeof patch.quickPlayOnLaunch !== 'boolean') throw new Error('quickPlayOnLaunch должен быть boolean');
+      next.quickPlayOnLaunch = patch.quickPlayOnLaunch;
+    }
+    if (patch.timeOfDayBackground !== undefined) {
+      if (typeof patch.timeOfDayBackground !== 'boolean') throw new Error('timeOfDayBackground должен быть boolean');
+      next.timeOfDayBackground = patch.timeOfDayBackground;
+    }
+    if (patch.graphicsPreset !== undefined) {
+      const allowedPresets: GraphicsPresetSetting[] = ['low', 'balanced', 'shaders', 'custom'];
+      if (!allowedPresets.includes(patch.graphicsPreset)) {
+        throw new Error(`Недопустимый пресет графики: ${String(patch.graphicsPreset)}`);
+      }
+      next.graphicsPreset = patch.graphicsPreset;
+    }
+
+    if (patch.customJvmArgs !== undefined) {
+      if (typeof patch.customJvmArgs !== 'string') {
+        throw new Error('customJvmArgs должен быть строкой');
+      }
+      validateCustomJvmArgs(patch.customJvmArgs);
+      next.customJvmArgs = patch.customJvmArgs;
+    }
+
+    if (patch.feedBaseUrls !== undefined) {
+      if (!Array.isArray(patch.feedBaseUrls)) {
+        throw new Error('feedBaseUrls должен быть массивом URL');
+      }
+      const validatedFeeds: string[] = [];
+      for (const item of patch.feedBaseUrls) {
+        if (typeof item !== 'string') throw new Error('Каждый URL фида должен быть строкой');
+        const trimmed = item.trim();
+        if (!trimmed || this.isPlaceholderFeed(trimmed)) continue;
+        let parsed: URL;
+        try {
+          parsed = new URL(trimmed);
+        } catch {
+          throw new Error(`Некорректный URL фида: ${trimmed}`);
+        }
+        const isLocalDev =
+          !this.opts.isPackaged &&
+          parsed.protocol === 'http:' &&
+          (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+        if (parsed.protocol !== 'https:' && !isLocalDev) {
+          throw new Error(`URL фида должен использовать https:// (${trimmed})`);
+        }
+        validatedFeeds.push(trimmed);
+      }
+      if (validatedFeeds.length > 0) {
+        next.feedBaseUrls = Array.from(new Set(validatedFeeds));
+      }
+    }
+
     this.settings = next;
     this.net.setMode(next.mirrorMode);
     this.saveSettings();
     this.emitState();
     return { ...this.settings };
+  }
+
+  async applyGraphicsPreset(preset: GraphicsPreset): Promise<GraphicsPresetResult> {
+    if (preset !== 'low' && preset !== 'balanced' && preset !== 'shaders') {
+      return {
+        ok: false,
+        ramMb: this.settings.ramMb,
+        ssrdDistance: 48,
+        error: `Неизвестный пресет графики: ${String(preset)}`,
+      };
+    }
+    if (this.isBusy || this.applyingLauncherUpdate || this.currentGameProc) {
+      return {
+        ok: false,
+        ramMb: this.settings.ramMb,
+        ssrdDistance: presetSsrdDistance(preset),
+        error: 'Закройте Minecraft и дождитесь завершения загрузок перед сменой пресета.',
+      };
+    }
+
+    try {
+      const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
+      const maxSafeRam = Math.max(2048, totalRamMb - 1024);
+      const targetRamRaw =
+        preset === 'low'
+          ? 4096
+          : preset === 'balanced'
+            ? totalRamMb >= 15000
+              ? 6144
+              : 4096
+            : totalRamMb >= 15000
+              ? 8192
+              : 6144;
+      const ramMb = Math.min(Math.max(targetRamRaw, 2048), maxSafeRam);
+      const ssrdDistance = presetSsrdDistance(preset);
+
+      const gameDir = this.getInstanceGameDir();
+      if (this.activeManifest?.copyUserPrefsFrom) {
+        const prevDir = path.join(this.opts.dataDir, 'instances', this.activeManifest.copyUserPrefsFrom);
+        this.syncer.migrateUserPrefsIfNewInstance(prevDir, gameDir);
+      }
+
+      writeSsrdDistance(gameDir, ssrdDistance);
+
+      let shadersChanged: string | undefined;
+      if (preset === 'low' || preset === 'balanced') {
+        if (readActiveShader(gameDir) !== null) {
+          setActiveShader(gameDir, null);
+          shadersChanged = 'disabled';
+        }
+      } else {
+        const currentShader = readActiveShader(gameDir);
+        if (!currentShader) {
+          const shadersDir = assertNoSymlinkSegments(gameDir, ['shaderpacks']);
+          if (fs.existsSync(shadersDir)) {
+            const firstPack = fs
+              .readdirSync(shadersDir)
+              .filter((f) => !f.startsWith('.') && f.toLowerCase().endsWith('.zip'))
+              .sort((a, b) => a.localeCompare(b))[0];
+            if (firstPack) {
+              setActiveShader(gameDir, firstPack);
+              shadersChanged = firstPack;
+            }
+          }
+        }
+      }
+
+      this.settings = {
+        ...this.settings,
+        ramMb,
+        graphicsPreset: preset,
+      };
+      this.saveSettings();
+      this.emitState();
+      this.logger.info(
+        'settings',
+        `Применён пресет графики «${preset}»: RAM=${ramMb} МиБ, SSRD=${ssrdDistance}${shadersChanged ? `, шейдеры=${shadersChanged}` : ''}`,
+      );
+      return { ok: true, ramMb, ssrdDistance, shadersChanged };
+    } catch (err) {
+      return {
+        ok: false,
+        ramMb: this.settings.ramMb,
+        ssrdDistance: presetSsrdDistance(preset),
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async applyCrashQuickFix(
+    fixId: CrashQuickFixId,
+    targetRamMb?: number,
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (this.isBusy || this.applyingLauncherUpdate || this.currentGameProc) {
+      return { ok: false, error: 'Запуск, обновление или игра уже выполняются.' };
+    }
+    if (fixId === 'raise-ram') {
+      const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
+      const maxSafeRam = Math.max(2048, totalRamMb - 1024);
+      const desired =
+        typeof targetRamMb === 'number' && Number.isFinite(targetRamMb)
+          ? targetRamMb
+          : Math.min(maxSafeRam, Math.max(this.settings.ramMb + 2048, 6144));
+      const clamped = Math.min(Math.max(Math.round(desired), 2048), maxSafeRam);
+      this.updateSettings({ ramMb: clamped, graphicsPreset: 'custom' });
+      this.lastCrash = null;
+      this.emitState();
+      this.logger.info('orchestrator', `Быстрое исправление сбоя: RAM увеличена до ${clamped} МиБ.`);
+      return { ok: true };
+    }
+    if (fixId === 'verify-files') {
+      this.lastCrash = null;
+      this.emitState();
+      const res = await this.play({ forceVerify: true });
+      return { ok: res.ok, error: res.error };
+    }
+    return { ok: false, error: `Неизвестное быстрое исправление: ${String(fixId)}` };
   }
 
   async selectProfile(profileId: string): Promise<AppBootstrapState> {
@@ -570,6 +911,9 @@ export class LauncherOrchestrator {
   }
 
   async checkForUpdates(): Promise<AppBootstrapState> {
+    if (this.isBusy) {
+      return this.getBootstrapState();
+    }
     const gen = this.selectionGeneration;
     const targetProfileId = this.settings.selectedProfileId;
     const feeds = this.getEffectiveFeeds();
@@ -579,8 +923,8 @@ export class LauncherOrchestrator {
         allowCacheFallback: true,
       });
 
-      // Discard stale poll results if user switched profile while fetch was in flight
-      if (gen !== this.selectionGeneration) {
+      // Discard stale poll results if user switched profile or started launching while fetch was in flight
+      if (gen !== this.selectionGeneration || this.isBusy) {
         return this.getBootstrapState();
       }
 
@@ -598,15 +942,19 @@ export class LauncherOrchestrator {
 
       this.updateDiff = computePackDiff(installed, bundle.manifest, bundle.fromCache);
     } catch (err) {
-      if (gen !== this.selectionGeneration) return this.getBootstrapState();
+      if (gen !== this.selectionGeneration || this.isBusy) return this.getBootstrapState();
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn('orchestrator', `Проверка обновлений сборки: ${msg}`);
-      const installed = this.activeManifest
-        ? this.syncer.getInstalledManifest(this.activeManifest.instanceId)
-        : null;
-      this.offlineModeBanner = installed
-        ? `Сборка v${installed.version} установлена. Проверить обновления не удалось.`
-        : 'Нет связи с сервером обновлений — для первой установки нужен интернет.';
+      if (err instanceof LauncherUpdateRequiredError) {
+        this.offlineModeBanner = msg;
+      } else {
+        const installed = this.activeManifest
+          ? this.syncer.getInstalledManifest(this.activeManifest.instanceId)
+          : null;
+        this.offlineModeBanner = installed
+          ? `Сборка v${installed.version} установлена. Проверить обновления не удалось.`
+          : 'Нет связи с сервером обновлений — для первой установки нужен интернет.';
+      }
     }
 
     try {
@@ -646,9 +994,28 @@ export class LauncherOrchestrator {
   }
 
   async killGame(): Promise<void> {
-    if (this.currentGameProc) {
-      this.logger.warn('orchestrator', 'Принудительное завершение процесса Minecraft.');
-      this.currentGameProc.kill();
+    const proc = this.currentGameProc;
+    if (!proc) return;
+    this.userKilledGame = true;
+    this.logger.warn('orchestrator', 'Принудительное завершение процесса Minecraft.');
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      // ignore ESRCH
+    }
+    if (process.platform !== 'win32') {
+      if (this.killEscalationTimer) clearTimeout(this.killEscalationTimer);
+      this.killEscalationTimer = setTimeout(() => {
+        this.killEscalationTimer = null;
+        if (this.currentGameProc === proc && proc.exitCode === null && !proc.killed) {
+          this.logger.warn('orchestrator', 'Minecraft не ответил на SIGTERM — отправляем SIGKILL.');
+          try {
+            proc.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        }
+      }, 4_000);
     }
   }
 
@@ -706,6 +1073,7 @@ export class LauncherOrchestrator {
         }
         throw new Error(session.reason);
       }
+      const startAuthGeneration = this.tokenStore.getMeta().generation;
       const account = session.account;
       const rawElyToken =
         session.status === 'valid' || session.status === 'offline-cached'
@@ -777,28 +1145,50 @@ export class LauncherOrchestrator {
       );
       checkAborted();
 
-      // 6. Sync managed mods & configs transactionally (SHA-256 verification always enforced)
+      // 6. Sync managed mods & configs transactionally (honor verifyBeforeLaunch & repairPack forceVerify)
       const syncRes = await this.syncer.sync(
         manifest,
         bundle.profileRef.manifestSha256,
         gameDir,
         {
           signal,
-          forceVerify: true,
+          forceVerify: Boolean(opts?.forceVerify || this.settings.verifyBeforeLaunch),
           onProgress: (p) => this.emitProgress({ ...p, message: `Этап 3/4 · ${p.message}` }),
         },
       );
       this.displacedMods = syncRes.displacedMods;
       this.updateDiff = computePackDiff(manifest, manifest, bundle.fromCache);
+
+      // Re-apply saved graphics preset SSRD distance after PackSyncer resets managed ssrd-common.toml (#28)
+      const activePreset = this.settings.graphicsPreset;
+      if (activePreset === 'low' || activePreset === 'balanced' || activePreset === 'shaders') {
+        try {
+          writeSsrdDistance(gameDir, presetSsrdDistance(activePreset));
+        } catch (err) {
+          this.logger.warn(
+            'sync',
+            `Не удалось применить ssrdDistance пресета ${activePreset}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
       try {
         const hostPort = `${manifest.server.host}:${manifest.server.port}`;
+        const legacyHostPorts = [
+          `${DEFAULT_SERVER.host}:${DEFAULT_SERVER.port}`,
+          ...(installedBefore
+            ? [`${installedBefore.server.host}:${installedBefore.server.port}`]
+            : []),
+        ];
         const renamed = ensureServerEntryName(
           path.join(gameDir, 'servers.dat'),
           hostPort,
           manifest.server.name,
+          [],
+          legacyHostPorts,
         );
         if (renamed) {
-          this.logger.info('sync', `Обновлено название сервера в servers.dat -> «${manifest.server.name}»`);
+          this.logger.info('sync', `Обновлена запись сервера в servers.dat -> «${manifest.server.name}» (${hostPort})`);
         }
       } catch (err) {
         this.logger.warn('sync', `Не удалось обновить servers.dat: ${err instanceof Error ? err.message : String(err)}`);
@@ -837,8 +1227,15 @@ export class LauncherOrchestrator {
       }
       checkAborted();
 
+      // Ensure user did not log out or switch accounts while downloads ran (M7)
+      const currentMeta = this.tokenStore.getMeta();
+      if (currentMeta.generation !== startAuthGeneration || !currentMeta.account || currentMeta.account.uuid !== account.uuid) {
+        throw new Error('Аккаунт был изменён или выполнен выход во время подготовки запуска.');
+      }
+
       // 8. Spawn Minecraft JVM (never leak Ely token in offline-server / offline modes!)
       this.voiceBridge.disconnect();
+      this.userKilledGame = false;
       this.emitProgress({
         stage: 'launching',
         message: `Этап 4/4 · Запуск ${manifest.displayName}…`,
@@ -846,6 +1243,10 @@ export class LauncherOrchestrator {
         percent: 99,
         cancellable: false,
       });
+
+      const quickPlayMultiplayer = this.settings.quickPlayOnLaunch
+        ? `${manifest.server.host}:${manifest.server.port}`
+        : undefined;
 
       const proc = await this.gameEngine.launchGame({
         manifest,
@@ -858,6 +1259,7 @@ export class LauncherOrchestrator {
         authlibJarPath,
         prefetchedElyMetaBase64: prefetchedMeta,
         customJvmArgs: this.settings.customJvmArgs,
+        quickPlayMultiplayer,
         onWindowReady: () => {
           this.gameWindowReady = true;
           this.emitProgress({
@@ -866,16 +1268,27 @@ export class LauncherOrchestrator {
             detail: `${manifest.server.host}:${manifest.server.port}`,
             percent: 100,
           });
-          if (this.settings.closeOnLaunch) {
+          if (this.opts.onGameStarted) {
+            this.opts.onGameStarted({ ...this.settings });
+          } else if (this.settings.closeOnLaunch) {
             this.opts.onCloseForLaunch?.();
           }
           this.emitState();
         },
-        onExit: ({ code, crashReportLocation }) => {
+        onExit: ({ code, signal: exitSignal, crashReportLocation }) => {
+          if (this.killEscalationTimer) {
+            clearTimeout(this.killEscalationTimer);
+            this.killEscalationTimer = null;
+          }
+          const wasUserKill = this.userKilledGame;
+          this.userKilledGame = false;
           this.currentGameProc = null;
           this.gameWindowReady = false;
           this.isBusy = false;
-          if (code !== 0 && code !== null) {
+          this.opts.onGameExited?.();
+
+          const isAbnormalExit = !wasUserKill && ((code !== 0 && code !== null) || exitSignal !== null);
+          if (isAbnormalExit) {
             const recentTail = this.logger
               .getRecent()
               .filter((e) => e.source === 'minecraft' || e.level === 'error')
@@ -890,7 +1303,12 @@ export class LauncherOrchestrator {
                 // ignore unreadable crash file
               }
             }
-            const diagnosis = diagnoseMinecraftCrash(code, crashText, crashReportLocation);
+            const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
+            const diagnosis = diagnoseMinecraftCrash(code ?? -1, crashText, crashReportLocation, {
+              signal: exitSignal,
+              currentRamMb: this.settings.ramMb,
+              totalRamMb,
+            });
             this.lastCrash = diagnosis;
             this.emitProgress({
               stage: 'error',

@@ -7,7 +7,6 @@ directories:
   output: release
 files:
   - dist/**/*
-  - pack/seed-once/**/*
   - pack/public-keys.json
   - pack/feed-config.json
   - package.json

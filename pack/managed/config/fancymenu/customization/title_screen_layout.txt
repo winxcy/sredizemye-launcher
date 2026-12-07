@@ -125,7 +125,7 @@ element {
 
 element {
   button_element_executable_block_identifier = 33333333-3333-4333-8333-333333333320
-  [executable_action_instance:33333333-3333-4333-8333-333333333321][action_type:joinserver] = 89.248.236.145:27100
+  [executable_action_instance:33333333-3333-4333-8333-333333333321][action_type:joinserver] = {{SERVER_ADDRESS}}
   [executable_block:33333333-3333-4333-8333-333333333320][type:generic] = [executables:33333333-3333-4333-8333-333333333321;]
   backgroundnormal = [source:local]/config/fancymenu/assets/btn_play_normal.png
   backgroundhovered = [source:local]/config/fancymenu/assets/btn_play_hover.png

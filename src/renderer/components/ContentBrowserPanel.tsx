@@ -68,9 +68,19 @@ export const ContentBrowserPanel: React.FC<Props> = ({
   const [installedError, setInstalledError] = useState<string | null>(null);
   const [progressMap, setProgressMap] = useState<Record<string, ContentDownloadProgress>>({});
   const [busyItems, setBusyItems] = useState<Record<string, boolean>>({});
+  const [failedIcons, setFailedIcons] = useState<Record<string, boolean>>({});
 
   const searchSeqRef = useRef(0);
+  const inFlightInstallsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
   const currentSearchKey = `${instanceId}:${minecraftVersion}:${kind}:${debouncedQuery}:${sortIndex}`;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Debounce search input
   useEffect(() => {
@@ -85,22 +95,29 @@ export const ContentBrowserPanel: React.FC<Props> = ({
       setInstalledError(null);
       const st = await window.sredizemye.contentListInstalled();
       setInstalled(st);
+      const activeSet = new Set<string>();
       setProgressMap((prev) => {
         const next: Record<string, ContentDownloadProgress> = {};
         for (const active of st.activeInstalls ?? []) {
-          next[`${active.kind}:${active.projectId}`] = active;
+          const pk = `${active.kind}:${active.projectId}`;
+          next[pk] = active;
+          activeSet.add(`install:${pk}`);
         }
         return Object.keys(next).length > 0 || Object.keys(prev).length > 0 ? next : prev;
       });
-      if ((st.activeInstalls ?? []).length > 0) {
-        setBusyItems((prev) => {
-          const next = { ...prev };
-          for (const active of st.activeInstalls) {
-            next[`install:${active.kind}:${active.projectId}`] = true;
+      setBusyItems((prev) => {
+        const next: Record<string, boolean> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (!v) continue;
+          if (!k.startsWith('install:') || activeSet.has(k) || inFlightInstallsRef.current.has(k)) {
+            next[k] = true;
           }
-          return next;
-        });
-      }
+        }
+        for (const key of activeSet) {
+          next[key] = true;
+        }
+        return next;
+      });
     } catch (err) {
       setInstalledError(err instanceof Error ? err.message : 'Не удалось прочитать установленные файлы');
     }
@@ -151,41 +168,53 @@ export const ContentBrowserPanel: React.FC<Props> = ({
         setSearchError(null);
       }
 
-      const res = await window.sredizemye.contentSearch({
-        kind,
-        query: debouncedQuery || undefined,
-        index: debouncedQuery && sortIndex === 'downloads' ? 'downloads' : sortIndex,
-        offset,
-        limit: 20,
-      });
+      try {
+        const res = await window.sredizemye.contentSearch({
+          kind,
+          query: debouncedQuery || undefined,
+          index: sortIndex,
+          offset,
+          limit: 20,
+        });
 
-      if (seq !== searchSeqRef.current) return;
+        if (!mountedRef.current || seq !== searchSeqRef.current) return;
 
-      setSearching(false);
-      setLoadingMore(false);
+        if (!res.ok) {
+          setSearchError(res.error || 'Не удалось загрузить каталог Modrinth');
+          if (!append) {
+            setHits([]);
+            setTotalHits(0);
+            setLoadedSearchKey(targetKey);
+          }
+          return;
+        }
 
-      if (!res.ok) {
-        setSearchError(res.error || 'Не удалось загрузить каталог Modrinth');
+        setTotalHits(res.totalHits);
+        setLoadedSearchKey(targetKey);
+        setHits((prev) => (append ? [...prev, ...res.hits] : res.hits));
+      } catch (err) {
+        if (!mountedRef.current || seq !== searchSeqRef.current) return;
+        setSearchError(err instanceof Error ? err.message : 'Не удалось загрузить каталог Modrinth');
         if (!append) {
           setHits([]);
           setTotalHits(0);
           setLoadedSearchKey(targetKey);
         }
-        return;
+      } finally {
+        if (mountedRef.current && seq === searchSeqRef.current) {
+          setSearching(false);
+          setLoadingMore(false);
+        }
       }
-
-      setTotalHits(res.totalHits);
-      setLoadedSearchKey(targetKey);
-      setHits((prev) => (append ? [...prev, ...res.hits] : res.hits));
     },
     [instanceId, minecraftVersion, kind, debouncedQuery, sortIndex],
   );
 
   useEffect(() => {
-    if (viewMode === 'catalog') {
+    if (viewMode === 'catalog' && loadedSearchKey !== currentSearchKey) {
       runSearch(0, false);
     }
-  }, [viewMode, runSearch]);
+  }, [viewMode, loadedSearchKey, currentSearchKey, runSearch]);
 
   const handleKindSwitch = (nextKind: ContentKind) => {
     if (nextKind === kind) return;
@@ -219,6 +248,8 @@ export const ContentBrowserPanel: React.FC<Props> = ({
       return;
     }
     const busyKey = `install:${kind}:${hit.projectId}`;
+    if (inFlightInstallsRef.current.has(busyKey)) return;
+    inFlightInstallsRef.current.add(busyKey);
     setItemBusy(busyKey, true);
     try {
       const res = await window.sredizemye.contentInstall({
@@ -226,6 +257,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
         projectId: hit.projectId,
         expectedInstanceId: instanceId,
       });
+      if (!mountedRef.current) return;
       if (res.installed) setInstalled(res.installed);
       if (res.ok) {
         onToast(
@@ -237,9 +269,16 @@ export const ContentBrowserPanel: React.FC<Props> = ({
       } else {
         onToast(res.error || 'Ошибка установки');
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        onToast(err instanceof Error ? err.message : 'Ошибка установки');
+      }
     } finally {
-      clearProgress(kind, hit.projectId);
-      setItemBusy(busyKey, false);
+      inFlightInstallsRef.current.delete(busyKey);
+      if (mountedRef.current) {
+        clearProgress(kind, hit.projectId);
+        setItemBusy(busyKey, false);
+      }
     }
   };
 
@@ -256,14 +295,19 @@ export const ContentBrowserPanel: React.FC<Props> = ({
         filename,
         expectedInstanceId: instanceId,
       });
+      if (!mountedRef.current) return;
       if (res.installed) setInstalled(res.installed);
       if (res.ok) {
         onToast(`Удалено: ${title}`);
       } else {
         onToast(res.error || 'Не удалось удалить файл');
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        onToast(err instanceof Error ? err.message : 'Не удалось удалить файл');
+      }
     } finally {
-      setItemBusy(busyKey, false);
+      if (mountedRef.current) setItemBusy(busyKey, false);
     }
   };
 
@@ -276,14 +320,19 @@ export const ContentBrowserPanel: React.FC<Props> = ({
     setItemBusy(busyKey, true);
     try {
       const res = await window.sredizemye.contentSetShader(filename, instanceId);
+      if (!mountedRef.current) return;
       if (res.installed) setInstalled(res.installed);
       if (res.ok) {
         onToast(filename ? 'Шейдер выбран в настройках Iris' : 'Шейдеры отключены');
       } else {
         onToast(res.error || 'Не удалось применить шейдер');
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        onToast(err instanceof Error ? err.message : 'Не удалось применить шейдер');
+      }
     } finally {
-      setItemBusy(busyKey, false);
+      if (mountedRef.current) setItemBusy(busyKey, false);
     }
   };
 
@@ -300,12 +349,17 @@ export const ContentBrowserPanel: React.FC<Props> = ({
         enabled,
         expectedInstanceId: instanceId,
       });
+      if (!mountedRef.current) return;
       if (res.installed) setInstalled(res.installed);
       if (!res.ok) {
         onToast(res.error || 'Не удалось обновить список текстур-паков');
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        onToast(err instanceof Error ? err.message : 'Не удалось обновить список текстур-паков');
+      }
     } finally {
-      setItemBusy(busyKey, false);
+      if (mountedRef.current) setItemBusy(busyKey, false);
     }
   };
 
@@ -510,7 +564,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                 </div>
               ) : hits.length === 0 && !searchError ? (
                 <div className="bg-[#111514] border border-white/[0.07] p-8 text-center text-xs text-zinc-400">
-                  По вашему запросу ничего не найдено для Minecraft {installed?.minecraftVersion ?? '1.21.1'}.
+                  По вашему запросу ничего не найдено для Minecraft {installed?.minecraftVersion ?? minecraftVersion}.
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -532,10 +586,13 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                         }`}
                       >
                         <div className="w-12 h-12 bg-black/40 border border-white/[0.08] flex items-center justify-center shrink-0 overflow-hidden">
-                          {hit.iconUrl ? (
+                          {hit.iconUrl && !failedIcons[hit.iconUrl] ? (
                             <img
                               src={hit.iconUrl}
                               alt=""
+                              onError={() =>
+                                setFailedIcons((prev) => ({ ...prev, [hit.iconUrl!]: true }))
+                              }
                               className="w-12 h-12 object-cover"
                               loading="lazy"
                             />
@@ -715,8 +772,15 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                     }`}
                   >
                     <div className="w-10 h-10 bg-black/40 border border-white/[0.08] flex items-center justify-center shrink-0 overflow-hidden">
-                      {item.iconUrl ? (
-                        <img src={item.iconUrl} alt="" className="w-10 h-10 object-cover" />
+                      {item.iconUrl && !failedIcons[item.iconUrl] ? (
+                        <img
+                          src={item.iconUrl}
+                          alt=""
+                          onError={() =>
+                            setFailedIcons((prev) => ({ ...prev, [item.iconUrl!]: true }))
+                          }
+                          className="w-10 h-10 object-cover"
+                        />
                       ) : kind === 'shader' ? (
                         <Sparkles className="w-4 h-4 text-[#64bd86]" />
                       ) : (

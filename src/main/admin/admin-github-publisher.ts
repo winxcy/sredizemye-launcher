@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import yaml from 'js-yaml';
+import semver from 'semver';
 import type {
   AdminModrinthModHit,
   AdminModSyncItem,
@@ -16,12 +17,18 @@ import type {
   PackFileEntry,
 } from '../../shared/types';
 import { isKnownServerOnlyModFilename, SERVER_ONLY_MOD_PREFIXES } from '../../shared/admin-mod-plan';
+import { isUserPreservedPath, validateSafeRelativePath } from '../sync/manifest';
+import { validateModrinthDownloadUrl } from '../content/modrinth-content';
 import type { AdminSecretsStore } from './admin-secrets';
 import type { LauncherLogger } from '../logger';
 
 export { SERVER_ONLY_MOD_PREFIXES, isKnownServerOnlyModFilename };
 
 const MAX_MOD_BYTES = 80 * 1024 * 1024;
+const DEFAULT_MODRINTH_CDN_ORIGIN = 'https://cdn.modrinth.com';
+const SHA1_HEX_RE = /^[a-f0-9]{40}$/i;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const SHA512_HEX_RE = /^[a-f0-9]{128}$/i;
 
 export const CLIENT_ONLY_MOD_PREFIXES = [
   'sodium-',
@@ -29,6 +36,13 @@ export const CLIENT_ONLY_MOD_PREFIXES = [
   'immediatelyfast-',
   'jade-',
   'sablejade-',
+  'fancymenu_',
+  'drippyloadingscreen_',
+  'konkrete_',
+  'melody_',
+  'xaerominimap-',
+  'xaeroworldmap-',
+  'appleskin-',
 ];
 
 export interface ModrinthVersionLookupEntry {
@@ -55,13 +69,20 @@ export function classifyServerMods(params: {
 
   const currentByFilenameLower = new Map<string, PackFileEntry>();
   const currentBySha256 = new Map<string, PackFileEntry>();
+  const currentByProjectId = new Map<string, PackFileEntry>();
   for (const entry of currentModsOnly) {
     const fn = path.posix.basename(entry.path);
     currentByFilenameLower.set(fn.toLowerCase(), entry);
     currentBySha256.set(entry.sha256.toLowerCase(), entry);
+    const sha1Key = entry.sha1?.toLowerCase();
+    const existingLookup = sha1Key ? modrinthBySha1[sha1Key] : undefined;
+    if (existingLookup?.projectId) {
+      currentByProjectId.set(existingLookup.projectId, entry);
+    }
   }
 
   const clientOnlyKept: AdminModSyncItem[] = [];
+  const nextModEntriesByPath = new Map<string, PackFileEntry>();
   for (const entry of currentModsOnly) {
     const fn = path.posix.basename(entry.path);
     if (isClientOnlyModFilename(fn)) {
@@ -74,6 +95,7 @@ export function classifyServerMods(params: {
         urls: entry.urls,
         source: 'client-only',
       });
+      nextModEntriesByPath.set(entry.path.toLowerCase(), entry);
     }
   }
 
@@ -81,16 +103,14 @@ export function classifyServerMods(params: {
   const toAdd: AdminModSyncItem[] = [];
   const serverOnlySkipped: AdminModSyncItem[] = [];
   const nonModrinthCustom: AdminModSyncItem[] = [];
-  const nextModEntries: PackFileEntry[] = currentModsOnly.filter((e) =>
-    isClientOnlyModFilename(path.posix.basename(e.path)),
-  );
   let unchangedCount = 0;
 
   for (const srvMod of serverMods) {
-    const existing =
-      currentBySha256.get(srvMod.sha256.toLowerCase()) ??
-      currentByFilenameLower.get(srvMod.filename.toLowerCase());
     const lookup = modrinthBySha1[srvMod.sha1.toLowerCase()];
+    const existingBySha = currentBySha256.get(srvMod.sha256.toLowerCase());
+    const existingByProject = lookup?.projectId ? currentByProjectId.get(lookup.projectId) : undefined;
+    const existingByName = currentByFilenameLower.get(srvMod.filename.toLowerCase());
+    const existing = existingBySha ?? existingByProject ?? existingByName;
 
     if (isKnownServerOnlyModFilename(srvMod.filename) || lookup?.clientSide === 'unsupported') {
       serverOnlySkipped.push({
@@ -108,20 +128,20 @@ export function classifyServerMods(params: {
       continue;
     }
 
-    if (
-      existing &&
-      existing.sha256.toLowerCase() === srvMod.sha256.toLowerCase() &&
-      path.posix.basename(existing.path) === srvMod.filename
-    ) {
+    // Identical SHA-256 already in client lock (even if filename differs, e.g. etched / ritchiesprojectilelib)
+    if (existingBySha) {
       unchangedCount++;
-      matchedClientPaths.add(existing.path.toLowerCase());
-      nextModEntries.push(existing);
+      matchedClientPaths.add(existingBySha.path.toLowerCase());
+      nextModEntriesByPath.set(existingBySha.path.toLowerCase(), existingBySha);
       continue;
     }
 
     if (lookup?.url) {
-      // Never auto-add a new Modrinth mod unless its clientSide is explicitly 'required'
-      if (lookup.clientSide !== 'required') {
+      // Never auto-add a BRAND-NEW Modrinth mod unless clientSide === 'required'.
+      // However, if the mod is ALREADY in client mods-lock (matched by projectId or filename,
+      // e.g. Create / Simple Voice Chat / JEI / Lithium which report client_side: 'optional'),
+      // treat a newer server JAR as an update!
+      if (lookup.clientSide !== 'required' && !existing) {
         serverOnlySkipped.push({
           filename: srvMod.filename,
           path: `mods/${srvMod.filename}`,
@@ -155,17 +175,21 @@ export function classifyServerMods(params: {
         source: 'modrinth',
         title: lookup.title,
         projectId: lookup.projectId,
-        clientSide: 'required',
+        clientSide: lookup.clientSide ?? 'required',
       });
-      if (existing) matchedClientPaths.add(existing.path.toLowerCase());
-      nextModEntries.push(entry);
+      if (existing) {
+        matchedClientPaths.add(existing.path.toLowerCase());
+        // Replace previous entry (including if a client-only mod like xaero/appleskin also lives on server)
+        nextModEntriesByPath.delete(existing.path.toLowerCase());
+      }
+      nextModEntriesByPath.set(entry.path.toLowerCase(), entry);
       continue;
     }
 
     if (existing && existing.urls.length > 0 && existing.sha256.toLowerCase() === srvMod.sha256.toLowerCase()) {
       unchangedCount++;
       matchedClientPaths.add(existing.path.toLowerCase());
-      nextModEntries.push(existing);
+      nextModEntriesByPath.set(existing.path.toLowerCase(), existing);
     } else {
       nonModrinthCustom.push({
         filename: srvMod.filename,
@@ -195,7 +219,9 @@ export function classifyServerMods(params: {
     }
   }
 
-  const resultingFiles = [...nextModEntries, ...nonModFiles].sort((a, b) => a.path.localeCompare(b.path));
+  const resultingFiles = [...nextModEntriesByPath.values(), ...nonModFiles].sort((a, b) =>
+    a.path.localeCompare(b.path),
+  );
   return {
     profileId,
     toAdd,
@@ -232,7 +258,7 @@ interface PackYamlDocument {
     javaMajor: number;
     recommendedRamMb: number;
     authMode: string;
-    server: { name: string; host: string; port: number; bluemapUrl?: string };
+    server: { name: string; host: string; port: number; bluemapUrl?: string; adminBridgePublicKey?: string };
     modsSource: string;
     managedDir?: string;
     seedOnceDir?: string;
@@ -282,14 +308,16 @@ async function readBoundedResponseBuffer(resp: Response, maxBytes: number): Prom
 export class AdminGitHubPublisher {
   private readonly githubApiBase: string;
   private readonly modrinthApiBase: string;
+  private readonly allowedModrinthCdnOrigin: string;
 
   constructor(
     private readonly secrets: AdminSecretsStore,
     private readonly logger: LauncherLogger,
-    opts?: { githubApiBase?: string; modrinthApiBase?: string },
+    opts?: { githubApiBase?: string; modrinthApiBase?: string; allowedModrinthCdnOrigin?: string },
   ) {
     this.githubApiBase = (opts?.githubApiBase || 'https://api.github.com').replace(/\/+$/, '');
     this.modrinthApiBase = (opts?.modrinthApiBase || 'https://api.modrinth.com/v2').replace(/\/+$/, '');
+    this.allowedModrinthCdnOrigin = opts?.allowedModrinthCdnOrigin || DEFAULT_MODRINTH_CDN_ORIGIN;
   }
 
   private requireAuth(): { token: string; owner: string; repo: string } {
@@ -487,7 +515,17 @@ export class AdminGitHubPublisher {
     const { modsLock, activeProfile } = await this.fetchPackAndMods(requestedProfileId);
     const currentClientFiles = modsLock.profiles[activeProfile.profileId] ?? [];
 
-    const sha1s = serverMods.map((m) => m.sha1.toLowerCase()).filter(Boolean);
+    const sha1Set = new Set<string>();
+    for (const m of serverMods) {
+      const h = m.sha1?.trim().toLowerCase();
+      if (h && SHA1_HEX_RE.test(h)) sha1Set.add(h);
+    }
+    for (const c of currentClientFiles) {
+      if (!c.path.toLowerCase().startsWith('mods/')) continue;
+      const h = c.sha1?.trim().toLowerCase();
+      if (h && SHA1_HEX_RE.test(h)) sha1Set.add(h);
+    }
+    const sha1s = Array.from(sha1Set);
     const modrinthBySha1: Record<string, ModrinthVersionLookupEntry> = {};
 
     if (sha1s.length > 0) {
@@ -675,10 +713,16 @@ export class AdminGitHubPublisher {
     }
     const projectMeta = (await projResp.json()) as {
       title?: string;
+      project_type?: string;
       server_side?: string;
       client_side?: string;
     };
     const projectTitle = projectMeta.title || projectId;
+    if (projectMeta.project_type && projectMeta.project_type !== 'mod') {
+      throw new Error(
+        `Проект «${projectTitle}» имеет тип ${projectMeta.project_type}, а не mod.`,
+      );
+    }
     if (projectMeta.server_side === 'unsupported') {
       throw new Error(
         `Мод «${projectTitle}» работает только на клиенте (server_side: unsupported) — его нельзя ставить на сервер.`,
@@ -694,6 +738,7 @@ export class AdminGitHubPublisher {
     const versions = (await resp.json()) as Array<{
       id?: string;
       version_number?: string;
+      version_type?: string;
       dependencies?: Array<{
         project_id?: string | null;
         version_id?: string | null;
@@ -707,7 +752,11 @@ export class AdminGitHubPublisher {
         hashes?: { sha1?: string; sha512?: string };
       }>;
     }>;
-    const firstVer = versions[0];
+    const rankVer = (t?: string): number => (t === 'release' ? 0 : t === 'beta' ? 1 : t === 'alpha' ? 2 : 0);
+    const rankedVersions = versions
+      .map((v, idx) => ({ v, idx, r: rankVer(v.version_type) }))
+      .sort((a, b) => (a.r !== b.r ? a.r - b.r : a.idx - b.idx));
+    const firstVer = rankedVersions[0]?.v;
     if (!firstVer) {
       throw new Error(`Не найдена совместимая версия для MC ${mcVersion} (${loaderType})`);
     }
@@ -811,30 +860,75 @@ export class AdminGitHubPublisher {
       );
     }
 
-    const file = firstVer.files?.find((f) => f.primary) ?? firstVer.files?.[0];
+    const jarFiles = (firstVer.files ?? []).filter(
+      (f) => typeof f.filename === 'string' && f.filename.toLowerCase().endsWith('.jar'),
+    );
+    const file = jarFiles.find((f) => f.primary) ?? jarFiles[0];
     if (!file?.url || !file.filename) {
       throw new Error(`Не найден .jar файл для MC ${mcVersion} (${loaderType})`);
     }
-    if (file.size > MAX_MOD_BYTES) {
-      throw new Error('Размер мода превышает 80 МБ');
+    if (!Number.isInteger(file.size) || file.size <= 0 || file.size > MAX_MOD_BYTES) {
+      throw new Error('Размер мода должен быть от 1 Б до 80 МБ');
+    }
+
+    validateModrinthDownloadUrl(file.url, this.allowedModrinthCdnOrigin);
+    const expectedSha512 =
+      typeof file.hashes?.sha512 === 'string' && SHA512_HEX_RE.test(file.hashes.sha512)
+        ? file.hashes.sha512.toLowerCase()
+        : undefined;
+    const expectedSha1 =
+      typeof file.hashes?.sha1 === 'string' && SHA1_HEX_RE.test(file.hashes.sha1)
+        ? file.hashes.sha1.toLowerCase()
+        : undefined;
+    if (!expectedSha512 && !expectedSha1) {
+      throw new Error('Modrinth не предоставил контрольную сумму (SHA-512/SHA-1) для мода');
     }
 
     const safeName = path.basename(file.filename);
-    const dlResp = await fetch(file.url, { signal: AbortSignal.timeout(60_000) });
+    validateSafeRelativePath(safeName);
+    if (!safeName.toLowerCase().endsWith('.jar')) {
+      throw new Error(`Недопустимое имя файла мода: ${safeName}`);
+    }
+
+    // Enforce pinned CDN origin across redirect hops
+    let currentUrl = file.url;
+    let dlResp: Response;
+    let hops = 0;
+    while (true) {
+      dlResp = await fetch(currentUrl, {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (dlResp.status >= 300 && dlResp.status < 400) {
+        const loc = dlResp.headers.get('location');
+        if (!loc || ++hops > 5) {
+          throw new Error('Слишком много перенаправлений при загрузке мода с Modrinth CDN');
+        }
+        const nextUrl = new URL(loc, currentUrl).toString();
+        validateModrinthDownloadUrl(nextUrl, this.allowedModrinthCdnOrigin);
+        currentUrl = nextUrl;
+        continue;
+      }
+      break;
+    }
     if (!dlResp.ok) throw new Error(`Ошибка загрузки мода с Modrinth CDN: HTTP ${dlResp.status}`);
     const data = await readBoundedResponseBuffer(dlResp, MAX_MOD_BYTES);
-    if (file.hashes?.sha512) {
+    const actualSha1 = crypto.createHash('sha1').update(data).digest('hex');
+    if (expectedSha512) {
       const actual512 = crypto.createHash('sha512').update(data).digest('hex');
-      if (actual512 !== file.hashes.sha512.toLowerCase()) {
+      if (actual512 !== expectedSha512) {
         throw new Error('Контрольная сумма SHA-512 мода с Modrinth не совпала');
       }
+    }
+    if (expectedSha1 && actualSha1 !== expectedSha1) {
+      throw new Error('Контрольная сумма SHA-1 мода с Modrinth не совпала');
     }
 
     return {
       data,
       filename: safeName,
       size: data.length,
-      sha1: crypto.createHash('sha1').update(data).digest('hex'),
+      sha1: actualSha1,
       sha256: crypto.createHash('sha256').update(data).digest('hex'),
       url: file.url,
       clientSide: projectMeta.client_side ?? 'optional',
@@ -883,7 +977,16 @@ export class AdminGitHubPublisher {
       });
     }
 
-    const existing = release.assets?.find((a) => a.name === immutableAssetName);
+    let existing = release.assets?.find((a) => a.name === immutableAssetName);
+    if (!existing && (release.assets?.length ?? 0) >= 30) {
+      for (let page = 1; page <= 20; page++) {
+        const pageAssets = await this.ghJson<Array<{ id: number; name: string; browser_download_url: string }>>(
+          `/repos/${owner}/${repo}/releases/${release.id}/assets?per_page=100&page=${page}`,
+        ).catch(() => []);
+        existing = pageAssets.find((a) => a.name === immutableAssetName);
+        if (existing || pageAssets.length < 100) break;
+      }
+    }
     if (existing?.browser_download_url) {
       return existing.browser_download_url;
     }
@@ -957,7 +1060,28 @@ export class AdminGitHubPublisher {
       const pagesBase = (doc.feedBaseUrls?.[0] || `https://${owner}.github.io/${repo}`).replace(/\/+$/, '');
       const blobsToCreate: Array<{ repoPath: string; contentBase64: string }> = [];
 
-      if (req.minLauncher !== undefined) doc.minLauncher = req.minLauncher.trim();
+      const validateOptionalHttpUrl = (raw: string, label: string): string => {
+        const trimmed = raw.trim();
+        if (!trimmed) return '';
+        let parsed: URL;
+        try {
+          parsed = new URL(trimmed);
+        } catch {
+          throw new Error(`Некорректный URL для ${label}: ${trimmed}`);
+        }
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          throw new Error(`URL для ${label} должен использовать http:// или https://`);
+        }
+        return trimmed;
+      };
+
+      if (req.minLauncher !== undefined) {
+        const minL = req.minLauncher.trim();
+        if (!semver.valid(minL)) {
+          throw new Error(`Некорректная SemVer-версия minLauncher: ${minL}`);
+        }
+        doc.minLauncher = minL;
+      }
       if (req.version !== undefined && req.version.trim()) activeProfile.version = req.version.trim();
       if (req.displayName !== undefined && req.displayName.trim()) activeProfile.displayName = req.displayName.trim();
       if (req.subtitle !== undefined) activeProfile.subtitle = req.subtitle.trim();
@@ -974,7 +1098,7 @@ export class AdminGitHubPublisher {
         activeProfile.server.port = Math.max(1, Math.min(65535, Math.round(req.serverPort)));
       }
       if (req.bluemapUrl !== undefined) {
-        activeProfile.server.bluemapUrl = req.bluemapUrl.trim() || undefined;
+        activeProfile.server.bluemapUrl = validateOptionalHttpUrl(req.bluemapUrl, 'bluemapUrl') || undefined;
       }
 
       if (req.resolvedBackgroundFilePath) {
@@ -986,7 +1110,7 @@ export class AdminGitHubPublisher {
           blobsToCreate,
         );
       } else if (req.backgroundUrl !== undefined) {
-        activeProfile.backgroundUrl = req.backgroundUrl.trim();
+        activeProfile.backgroundUrl = validateOptionalHttpUrl(req.backgroundUrl, 'backgroundUrl');
       }
 
       if (req.resolvedBackgroundVideoFilePath) {
@@ -998,7 +1122,7 @@ export class AdminGitHubPublisher {
           blobsToCreate,
         );
       } else if (req.backgroundVideoUrl !== undefined) {
-        activeProfile.backgroundVideoUrl = req.backgroundVideoUrl.trim();
+        activeProfile.backgroundVideoUrl = validateOptionalHttpUrl(req.backgroundVideoUrl, 'backgroundVideoUrl');
       }
 
       if (req.resolvedWordmarkFilePath) {
@@ -1010,7 +1134,7 @@ export class AdminGitHubPublisher {
           blobsToCreate,
         );
       } else if (req.wordmarkUrl !== undefined) {
-        activeProfile.wordmarkUrl = req.wordmarkUrl.trim();
+        activeProfile.wordmarkUrl = validateOptionalHttpUrl(req.wordmarkUrl, 'wordmarkUrl');
       }
 
       const nextYamlText = yaml.dump(doc, { lineWidth: 120, noRefs: true });
@@ -1020,6 +1144,36 @@ export class AdminGitHubPublisher {
       });
 
       if (req.updatedMods) {
+        if (!Array.isArray(req.updatedMods)) {
+          throw new Error('updatedMods должен быть массивом');
+        }
+        const seenPaths = new Set<string>();
+        for (const entry of req.updatedMods) {
+          validateSafeRelativePath(entry.path);
+          const low = entry.path.toLowerCase();
+          if (seenPaths.has(low)) {
+            throw new Error(`Дублирующийся путь в updatedMods: ${entry.path}`);
+          }
+          seenPaths.add(low);
+          if (isUserPreservedPath(entry.path)) {
+            throw new Error(`updatedMods затрагивает защищённый пользовательский путь: ${entry.path}`);
+          }
+          if (entry.policy !== 'managed' && entry.policy !== 'seed-once') {
+            throw new Error(`Некорректная политика для ${entry.path}`);
+          }
+          if (!SHA256_HEX_RE.test(entry.sha256 ?? '')) {
+            throw new Error(`Некорректный SHA-256 для ${entry.path}`);
+          }
+          if (!Number.isInteger(entry.size) || entry.size < 0) {
+            throw new Error(`Некорректный размер для ${entry.path}`);
+          }
+          if (!Array.isArray(entry.urls) || entry.urls.length === 0) {
+            throw new Error(`Отсутствуют URL для ${entry.path}`);
+          }
+          for (const u of entry.urls) {
+            validateOptionalHttpUrl(u, entry.path);
+          }
+        }
         modsLock.generatedAt = new Date().toISOString();
         modsLock.profiles[activeProfile.profileId] = req.updatedMods;
         const nextLockText = JSON.stringify(modsLock, null, 2) + '\n';

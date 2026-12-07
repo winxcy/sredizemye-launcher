@@ -23,14 +23,14 @@ profiles:
     wordmarkUrl: "https://winxcy.github.io/sredizemye-launcher/branding/wordmark-moss.png"
     announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Стройте дирижабли Create: Aeronautics, общайтесь в голосовом чате и исследуйте 3D-карту мира."
     changelog:
-      - "Убран Distant Horizons для стабильно высокого FPS на слабых ПК и встроенных видеокартах"
-      - "Оставлены SSRD (дальняя прорисовка дирижаблей Create: Aeronautics до 48 чанков) и серверная динамическая прорисовка 8–14 чанков (ServerCore)"
-      - "Добавлен мод Joy of Painting (рисование картин на мольберте)"
-      - "Новый мир с генерацией Tectonic + Terralith и мини-карта Xaero's Minimap"
-      - "Новые фирменные сплеши, статичный фон главного меню и единое название «Средиземье»"
+      - "Оптимизация SSRD (48 чанков прорисовки дирижаблей) теперь автоматически применяется у всех игроков"
+      - "Клиентские настройки Create больше не сбрасываются при обновлении сборки"
+      - "Добавлены динамические фоны лаунчера по времени суток (рассвет, день, закат, ночь) и облегчённый логотип"
+      - "Исправлены текстуры прогресс-бара DrippyLoadingScreen, единый заголовок «Средиземье» и шаблон адреса кнопки входа"
+      - "Убран Distant Horizons для стабильно высокого FPS; сохранены Tectonic + Terralith, Xaero's Minimap и Joy of Painting"
     instanceId: sredizemye-s1-1.21.1
     copyUserPrefsFrom: null
-    version: "1.0.11"
+    version: "1.0.12"
     minecraft: "1.21.1"
     loader:
       type: neoforge      # neoforge | fabric | forge | vanilla
@@ -45,7 +45,7 @@ profiles:
       port: 27100
       bluemapUrl: "http://89.248.236.145:27179/"
       adminBridgePublicKey: "MCowBQYDK2VwAyEA0ZJ9q9clPq0QEawc71uaBZBShhgrHQ6Ec7J8FxRnYyk="
-    # Папка с локальными .jar (игнорирует не-.jar вроде modi.zip) ИЛИ путь к .mrpack.
+    # Папка с локальными .jar (игнорирует не-.jar файлы).
     # При запуске в GitHub Actions без локальной папки автоматически используется pack/mods-lock.json!
     modsSource: "../client-mods"
     managedDir: "./pack/managed"

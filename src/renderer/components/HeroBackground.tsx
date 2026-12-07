@@ -2,14 +2,26 @@ import React, { useEffect, useRef, useState } from 'react';
 import defaultBgImg from '../../../pack/branding/fortress.jpg';
 import defaultBgVideo from '../../../pack/branding/fortress-loop.webm';
 
+export type TimeOfDayPhase = 'dawn' | 'day' | 'sunset' | 'night';
+
 interface HeroBackgroundProps {
   imageUrl?: string;
   videoUrl?: string;
+  feedBaseUrl?: string;
+  timeOfDayEnabled?: boolean;
   paused?: boolean;
 }
 
 const HERO_MEDIA_CLASS =
-  'absolute inset-0 w-full h-full object-cover object-center scale-[1.01] brightness-[1.1] contrast-[1.05] saturate-[1.08]';
+  'absolute inset-0 w-full h-full object-cover object-center scale-[1.01]';
+
+function getLocalTimePhase(now = new Date()): TimeOfDayPhase {
+  const hour = now.getHours();
+  if (hour >= 5 && hour < 9) return 'dawn';
+  if (hour >= 9 && hour < 17) return 'day';
+  if (hour >= 17 && hour < 21) return 'sunset';
+  return 'night';
+}
 
 function isVideoAssetUrl(url?: string): boolean {
   return Boolean(url && /\.(webm|mp4|ogv)(\?.*|#.*)?$/i.test(url.trim()));
@@ -19,9 +31,21 @@ function isDefaultFortressImage(url?: string): boolean {
   return !url || /\/fortress\.(jpg|jpeg|png|webp)(\?.*|#.*)?$/i.test(url.trim());
 }
 
+function isDefaultFortressVideo(url?: string): boolean {
+  return Boolean(url && /\/fortress-loop\.(webm|mp4)(\?.*|#.*)?$/i.test(url.trim()));
+}
+
+function buildTimeOfDayVideoUrl(feedBaseUrl: string | undefined, phase: TimeOfDayPhase): string | null {
+  const cleanBase = feedBaseUrl?.trim().replace(/\/+$/, '');
+  if (!cleanBase || !/^https?:\/\//i.test(cleanBase)) return null;
+  return `${cleanBase}/branding/time-of-day/${phase}.webm`;
+}
+
 export const HeroBackground: React.FC<HeroBackgroundProps> = ({
   imageUrl,
   videoUrl,
+  feedBaseUrl,
+  timeOfDayEnabled = true,
   paused = false,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -32,26 +56,50 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = ({
   const [docHidden, setDocHidden] = useState<boolean>(
     typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
   );
+  const [phase, setPhase] = useState<TimeOfDayPhase>(() => getLocalTimePhase());
 
-  // Resolve static fallback image
-  const desiredImageSrc = imageUrl && !isVideoAssetUrl(imageUrl) ? imageUrl : defaultBgImg;
+  // Periodically update local time-of-day phase when enabled
+  useEffect(() => {
+    if (!timeOfDayEnabled) return;
+    setPhase(getLocalTimePhase());
+    const id = setInterval(() => {
+      setPhase(getLocalTimePhase());
+    }, 5 * 60 * 1000);
+    return () => clearInterval(id);
+  }, [timeOfDayEnabled]);
+
+  // Resolve static fallback image without re-downloading bundled fortress.jpg from remote
+  const desiredImageSrc =
+    imageUrl && !isVideoAssetUrl(imageUrl) && !isDefaultFortressImage(imageUrl)
+      ? imageUrl.trim()
+      : defaultBgImg;
   const [imgSrc, setImgSrc] = useState<string>(desiredImageSrc);
 
   // Resolve desired video source:
-  // - Explicit videoUrl from manifest takes precedence (empty string disables video)
-  // - Video URL passed via imageUrl is also supported
-  // - Default fortress image (or pre-manifest startup) uses the bundled fortress loop
-  const desiredVideoSrc: string | null =
-    videoUrl !== undefined
-      ? videoUrl.trim() || null
-      : isVideoAssetUrl(imageUrl)
-        ? imageUrl!.trim()
-        : isDefaultFortressImage(imageUrl)
-          ? defaultBgVideo
-          : null;
+  // - Explicit empty videoUrl disables video completely
+  // - Custom admin videoUrl takes precedence
+  // - Default fortress branding uses on-demand time-of-day WebM (when enabled + feedBaseUrl available)
+  //   with graceful fallback to bundled fortress-loop.webm (avoiding redundant remote download!)
+  const timeOfDayUrl = timeOfDayEnabled ? buildTimeOfDayVideoUrl(feedBaseUrl, phase) : null;
+  let desiredVideoSrc: string | null = null;
+  if (videoUrl !== undefined) {
+    const trimmed = videoUrl.trim();
+    if (!trimmed) {
+      desiredVideoSrc = null;
+    } else if (isDefaultFortressVideo(trimmed)) {
+      desiredVideoSrc = timeOfDayUrl ?? defaultBgVideo;
+    } else {
+      desiredVideoSrc = trimmed;
+    }
+  } else if (isVideoAssetUrl(imageUrl)) {
+    desiredVideoSrc = imageUrl!.trim();
+  } else if (isDefaultFortressImage(imageUrl)) {
+    desiredVideoSrc = timeOfDayUrl ?? defaultBgVideo;
+  }
 
   const [activeVideoSrc, setActiveVideoSrc] = useState<string | null>(desiredVideoSrc);
   const [videoReady, setVideoReady] = useState(false);
+  const [hideStaticImg, setHideStaticImg] = useState(false);
 
   useEffect(() => {
     setImgSrc(desiredImageSrc);
@@ -60,7 +108,18 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = ({
   useEffect(() => {
     setActiveVideoSrc(desiredVideoSrc);
     setVideoReady(false);
+    setHideStaticImg(false);
   }, [desiredVideoSrc]);
+
+  // Once opaque video fade-in completes, unmount static fallback image to avoid double compositing
+  useEffect(() => {
+    if (!videoReady || reducedMotion || !activeVideoSrc) {
+      setHideStaticImg(false);
+      return;
+    }
+    const id = setTimeout(() => setHideStaticImg(true), 550);
+    return () => clearTimeout(id);
+  }, [videoReady, reducedMotion, activeVideoSrc]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -86,37 +145,44 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = ({
       el.pause();
     } else {
       el.play().catch(() => {
-        // Autoplay may still be pending initial load; onCanPlay will retry.
+        // Autoplay may still be pending initial load; onLoadedData will retry.
       });
     }
   }, [shouldPause, activeVideoSrc, reducedMotion]);
 
   const handleVideoError = () => {
-    // If remote video failed (e.g. offline), fall back to the bundled fortress loop when applicable
+    // If remote/time-of-day video failed (offline / 404), fall back cleanly to bundled fortress loop
     if (
       activeVideoSrc &&
       activeVideoSrc !== defaultBgVideo &&
-      (isDefaultFortressImage(imageUrl) || /fortress-loop\.(webm|mp4)/i.test(activeVideoSrc))
+      (isDefaultFortressImage(imageUrl) ||
+        isDefaultFortressVideo(videoUrl) ||
+        /\/branding\/time-of-day\/(dawn|day|sunset|night)\.webm/i.test(activeVideoSrc) ||
+        /fortress-loop\.(webm|mp4)/i.test(activeVideoSrc))
     ) {
       setVideoReady(false);
+      setHideStaticImg(false);
       setActiveVideoSrc(defaultBgVideo);
       return;
     }
     setVideoReady(false);
+    setHideStaticImg(false);
     setActiveVideoSrc(null);
   };
 
   return (
     <>
-      <img
-        src={imgSrc}
-        alt=""
-        aria-hidden="true"
-        onError={() => {
-          if (imgSrc !== defaultBgImg) setImgSrc(defaultBgImg);
-        }}
-        className={HERO_MEDIA_CLASS}
-      />
+      {!hideStaticImg && (
+        <img
+          src={imgSrc}
+          alt=""
+          aria-hidden="true"
+          onError={() => {
+            if (imgSrc !== defaultBgImg) setImgSrc(defaultBgImg);
+          }}
+          className={HERO_MEDIA_CLASS}
+        />
+      )}
 
       {!reducedMotion && activeVideoSrc && (
         <video

@@ -1,6 +1,6 @@
-import React, { useRef } from 'react';
-import { AlertTriangle, FileArchive, Wrench, Terminal, X } from 'lucide-react';
-import type { CrashDiagnosis } from '../../shared/types';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, FileArchive, Sparkles, Terminal, Wrench, X } from 'lucide-react';
+import type { CrashDiagnosis, CrashQuickFixId } from '../../shared/types';
 import { useDialogA11y } from '../hooks/useDialogA11y';
 
 interface Props {
@@ -8,7 +8,9 @@ interface Props {
   onClose: () => void;
   onExportDiagnostics: () => Promise<void>;
   onRepair: () => Promise<void>;
+  onApplyQuickFix?: (fixId: CrashQuickFixId, targetRamMb?: number) => Promise<void>;
   onOpenLogs: () => void;
+  onToast?: (msg: string) => void;
 }
 
 export const CrashModal: React.FC<Props> = ({
@@ -16,16 +18,72 @@ export const CrashModal: React.FC<Props> = ({
   onClose,
   onExportDiagnostics,
   onRepair,
+  onApplyQuickFix,
   onOpenLogs,
+  onToast,
 }) => {
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  useDialogA11y(true, onClose, dialogRef);
+  const mountedRef = useRef(true);
+  const [busy, setBusy] = useState<'quickfix' | 'export' | 'repair' | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const safeClose = () => {
+    if (busy) return;
+    onClose();
+  };
+
+  useDialogA11y(true, safeClose, dialogRef);
+
+  const handleQuickFix = async () => {
+    if (!crash.quickFix || !onApplyQuickFix || busy) return;
+    setBusy('quickfix');
+    try {
+      await onApplyQuickFix(crash.quickFix.id, crash.quickFix.targetRamMb);
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : 'Не удалось применить исправление');
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
+  };
+
+  const handleExport = async () => {
+    if (busy) return;
+    setBusy('export');
+    try {
+      await onExportDiagnostics();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : 'Не удалось сохранить архив диагностики');
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
+  };
+
+  const handleRepair = async () => {
+    if (busy) return;
+    setBusy('repair');
+    try {
+      onClose();
+      await onRepair();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : 'Не удалось запустить починку сборки');
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
+  };
+
+  const hasQuickFix = Boolean(crash.quickFix && onApplyQuickFix);
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) safeClose();
       }}
     >
       <div
@@ -38,9 +96,10 @@ export const CrashModal: React.FC<Props> = ({
       >
         <button
           type="button"
-          onClick={onClose}
+          disabled={busy !== null}
+          onClick={safeClose}
           aria-label="Закрыть"
-          className="absolute right-4 top-4 text-zinc-400 hover:text-white transition p-1"
+          className="absolute right-4 top-4 text-zinc-400 hover:text-white disabled:opacity-40 transition p-1"
         >
           <X className="w-5 h-5" />
         </button>
@@ -73,22 +132,37 @@ export const CrashModal: React.FC<Props> = ({
         </div>
 
         <div className="space-y-2">
+          {hasQuickFix && crash.quickFix && (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={handleQuickFix}
+              className="mc-btn-play w-full py-2.5 px-4 text-sm font-bold text-white flex items-center justify-center gap-2"
+            >
+              <Sparkles className="w-4 h-4 shrink-0" />
+              {busy === 'quickfix' ? 'Применение исправления…' : crash.quickFix.label}
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={onExportDiagnostics}
-            className="mc-btn-play w-full py-2.5 px-4 text-sm font-bold text-white flex items-center justify-center gap-2"
+            disabled={busy !== null}
+            onClick={handleExport}
+            className={`${
+              hasQuickFix ? 'mc-btn-matte text-zinc-100' : 'mc-btn-play text-white'
+            } w-full py-2.5 px-4 text-sm font-bold flex items-center justify-center gap-2`}
           >
             <FileArchive className="w-4 h-4 shrink-0" />
-            Сохранить диагностику для отправки (.zip)
+            {busy === 'export'
+              ? 'Сохранение архива…'
+              : 'Сохранить диагностику для отправки (.zip)'}
           </button>
 
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={async () => {
-                onClose();
-                await onRepair();
-              }}
+              disabled={busy !== null}
+              onClick={handleRepair}
               className="mc-btn-matte py-2 px-3 text-xs font-semibold text-zinc-100 flex items-center justify-center gap-1.5"
             >
               <Wrench className="w-3.5 h-3.5 text-[#64bd86]" />
@@ -96,6 +170,7 @@ export const CrashModal: React.FC<Props> = ({
             </button>
             <button
               type="button"
+              disabled={busy !== null}
               onClick={() => {
                 onClose();
                 onOpenLogs();

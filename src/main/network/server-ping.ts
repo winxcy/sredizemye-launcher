@@ -31,14 +31,17 @@ function decodeVarInt(buf: Buffer, offset: number): { value: number; nextOffset:
   }
 }
 
-function flattenMotd(desc: unknown): string {
+const MAX_MOTD_DEPTH = 16;
+
+function flattenMotd(desc: unknown, depth = 0): string {
+  if (depth > MAX_MOTD_DEPTH) return '';
   if (typeof desc === 'string') return desc.replace(/§[0-9a-fk-or]/gi, '').trim();
   if (desc && typeof desc === 'object') {
     const obj = desc as { text?: string; extra?: unknown[] };
     const parts: string[] = [];
     if (typeof obj.text === 'string') parts.push(obj.text);
     if (Array.isArray(obj.extra)) {
-      for (const item of obj.extra) parts.push(flattenMotd(item));
+      for (const item of obj.extra) parts.push(flattenMotd(item, depth + 1));
     }
     return parts.join('').replace(/§[0-9a-fk-or]/gi, '').trim();
   }
@@ -73,10 +76,32 @@ export async function pingMinecraftServer(
 ): Promise<ServerPingResult> {
   const checkedAt = new Date().toISOString();
   const startedAt = Date.now();
+  const cleanHost = typeof host === 'string' ? host.trim() : '';
+  if (!cleanHost || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return {
+      online: false,
+      playersOnline: 0,
+      playersMax: 0,
+      checkedAt,
+      error: 'Некорректный адрес сервера',
+    };
+  }
 
   return new Promise<ServerPingResult>((resolve) => {
     let done = false;
-    const socket = net.createConnection({ host, port });
+    let socket: net.Socket;
+    try {
+      socket = net.createConnection({ host: cleanHost, port });
+    } catch {
+      resolve({
+        online: false,
+        playersOnline: 0,
+        playersMax: 0,
+        checkedAt,
+        error: 'Некорректный адрес сервера',
+      });
+      return;
+    }
 
     const finish = (res: ServerPingResult) => {
       if (done) return;

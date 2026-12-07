@@ -9,6 +9,8 @@ on:
     branches: [main]
     paths:
       - "pack/**"
+      - "tools/publish-pack.ts"
+      - "src/shared/constants.ts"
       - ".github/workflows/pack-release.yml"
 
 permissions:
@@ -34,19 +36,159 @@ jobs:
           node-version: "22"
           cache: "npm"
       - run: npm ci
+
+      - name: Snapshot previous live pack metadata (for monotonic sequence & zero-404 CDN handoff)
+        id: live_snapshot
+        env:
+          PAGES_BASE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            (async () => {
+              const base = process.env.PAGES_BASE.replace(/\/+$/, "");
+              const localSeq = fs.existsSync("pack/sequence.json")
+                ? (JSON.parse(fs.readFileSync("pack/sequence.json", "utf8")).sequence || 0)
+                : 0;
+              const runFloor = 100 + Number(process.env.GITHUB_RUN_NUMBER || "0");
+              let liveSeq = 0;
+              const prevDir = ".prev-live-cache";
+              fs.mkdirSync(path.join(prevDir, "manifests"), { recursive: true });
+              fs.mkdirSync(path.join(prevDir, "locks"), { recursive: true });
+              fs.mkdirSync(path.join(prevDir, "files"), { recursive: true });
+              fs.mkdirSync(path.join(prevDir, "launcher"), { recursive: true });
+
+              try {
+                const chRes = await fetch(`${base}/channels/stable.json?t=${Date.now()}`, {
+                  signal: AbortSignal.timeout(10000),
+                });
+                if (chRes.ok) {
+                  const ch = await chRes.json();
+                  if (Number.isInteger(ch.sequence) && ch.sequence > 0) {
+                    liveSeq = ch.sequence;
+                  }
+                  for (const prof of (ch.profiles || [])) {
+                    if (prof.manifestSha256 && /^[a-f0-9]{64}$/i.test(prof.manifestSha256)) {
+                      const mUrl = (prof.manifestUrls && prof.manifestUrls[0]) || `${base}/manifests/${prof.manifestSha256}.json`;
+                      const mRes = await fetch(mUrl, { signal: AbortSignal.timeout(10000) });
+                      if (mRes.ok) {
+                        const mText = await mRes.text();
+                        fs.writeFileSync(path.join(prevDir, "manifests", `${prof.manifestSha256}.json`), mText, "utf8");
+                        try {
+                          const manifest = JSON.parse(mText);
+                          if (manifest.engineLockSha256 && /^[a-f0-9]{64}$/i.test(manifest.engineLockSha256)) {
+                            const lUrl = (manifest.engineLockUrls && manifest.engineLockUrls[0]) || `${base}/locks/${manifest.engineLockSha256}.json`;
+                            const lRes = await fetch(lUrl, { signal: AbortSignal.timeout(10000) });
+                            if (lRes.ok) {
+                              fs.writeFileSync(path.join(prevDir, "locks", `${manifest.engineLockSha256}.json`), await lRes.text(), "utf8");
+                            }
+                          }
+                          for (const f of (manifest.files || [])) {
+                            const u = (f.urls && f.urls[0]) || "";
+                            if (u.startsWith(`${base}/files/`)) {
+                              const objName = path.posix.basename(new URL(u).pathname);
+                              if (/^[a-f0-9]{64}(\.[a-z0-9]{1,8})?$/i.test(objName)) {
+                                const fRes = await fetch(u, { signal: AbortSignal.timeout(10000) });
+                                if (fRes.ok) {
+                                  fs.writeFileSync(path.join(prevDir, "files", objName), Buffer.from(await fRes.arrayBuffer()));
+                                }
+                              }
+                            }
+                          }
+                        } catch (e) {
+                          console.warn("Non-fatal: failed parsing previous manifest:", e.message);
+                        }
+                      }
+                    }
+                  }
+                }
+              } catch (e) {
+                console.warn("Non-fatal: could not fetch previous live channel:", e.message);
+              }
+
+              // Also cache existing live mirrored launcher metadata as fallback if no release is reachable
+              try {
+                const [lj, ls] = await Promise.all([
+                  fetch(`${base}/launcher/latest.json?t=${Date.now()}`, { signal: AbortSignal.timeout(8000) }),
+                  fetch(`${base}/launcher/latest.json.sig?t=${Date.now()}`, { signal: AbortSignal.timeout(8000) }),
+                ]);
+                if (lj.ok && ls.ok) {
+                  fs.writeFileSync(path.join(prevDir, "launcher", "latest.json"), await lj.text(), "utf8");
+                  fs.writeFileSync(path.join(prevDir, "launcher", "latest.json.sig"), await ls.text(), "utf8");
+                }
+              } catch {
+                // ignore
+              }
+
+              const nextSeq = Math.max(localSeq, liveSeq, runFloor) + 1;
+              console.log(`Sequence calculation: local=${localSeq}, live=${liveSeq}, runFloor=${runFloor} => next=${nextSeq}`);
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, `next_sequence=${nextSeq}\n`);
+            })();
+          '
+
       - name: Build, Ed25519-sign, and self-verify static pack channel
         env:
           PACK_SIGNING_PRIVATE_KEY: ${{ secrets.PACK_SIGNING_PRIVATE_KEY }}
-          FEED_BASE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+          PRIMARY_FEED_BASE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+          FORCE_SEQUENCE: ${{ steps.live_snapshot.outputs.next_sequence }}
+        run: npm run publish-pack
+
+      - name: Retain previous immutable manifests/locks/files for zero-404 CDN propagation
         run: |
-          FORCE_SEQUENCE=$((100 + ${{ github.run_number }})) npm run publish-pack
-      - name: Mirror the signed launcher update on the primary feed
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            for (const sub of ["manifests", "locks", "files"]) {
+              const srcDir = path.join(".prev-live-cache", sub);
+              const dstDir = path.join("dist-pack", sub);
+              if (!fs.existsSync(srcDir)) continue;
+              fs.mkdirSync(dstDir, { recursive: true });
+              let copied = 0;
+              for (const name of fs.readdirSync(srcDir)) {
+                const dst = path.join(dstDir, name);
+                if (!fs.existsSync(dst)) {
+                  fs.copyFileSync(path.join(srcDir, name), dst);
+                  copied++;
+                }
+              }
+              if (copied > 0) console.log(`Retained ${copied} previous ${sub}/ entries for CDN handoff.`);
+            }
+          '
+
+      - name: Mirror the signed launcher update on the primary feed (non-fatal if no release yet)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name)
+          set -euo pipefail
+          tag=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name 2>/dev/null || true)
+          if [ -z "$tag" ]; then
+            echo "::warning::No latest GitHub Release found yet; preserving previously mirrored launcher metadata if present."
+            if [ -f .prev-live-cache/launcher/latest.json ] && [ -f .prev-live-cache/launcher/latest.json.sig ]; then
+              mkdir -p dist-pack/launcher
+              cp .prev-live-cache/launcher/latest.json dist-pack/launcher/latest.json
+              cp .prev-live-cache/launcher/latest.json.sig dist-pack/launcher/latest.json.sig
+            fi
+            exit 0
+          fi
+
           mkdir -p dist-pack/launcher
-          gh release download "$tag" --dir dist-pack/launcher --pattern 'launcher-latest.json*'
+          if ! gh release download "$tag" --dir dist-pack/launcher --pattern 'launcher-latest.json*'; then
+            echo "::warning::Release $tag does not contain launcher-latest.json* assets; skipping launcher mirror."
+            rm -rf dist-pack/launcher
+            if [ -f .prev-live-cache/launcher/latest.json ] && [ -f .prev-live-cache/launcher/latest.json.sig ]; then
+              mkdir -p dist-pack/launcher
+              cp .prev-live-cache/launcher/latest.json dist-pack/launcher/latest.json
+              cp .prev-live-cache/launcher/latest.json.sig dist-pack/launcher/latest.json.sig
+            fi
+            exit 0
+          fi
+
+          if [ ! -f dist-pack/launcher/launcher-latest.json ] || [ ! -f dist-pack/launcher/launcher-latest.json.sig ]; then
+            echo "::warning::Release $tag missing launcher-latest.json or .sig; skipping launcher mirror."
+            rm -rf dist-pack/launcher
+            exit 0
+          fi
+
           mv dist-pack/launcher/launcher-latest.json dist-pack/launcher/latest.json
           mv dist-pack/launcher/launcher-latest.json.sig dist-pack/launcher/latest.json.sig
           ./node_modules/.bin/tsx -e '
@@ -59,6 +201,7 @@ jobs:
               throw new Error("Launcher release tag or signature mismatch");
             }
           ' "$tag"
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
