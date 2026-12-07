@@ -43,15 +43,32 @@ async function readBoundedBuffer(resp: Response, maxBytes: number): Promise<Buff
   return Buffer.concat(chunks, total);
 }
 
-function isAllowedTextureUrl(rawUrl: string, skinsBase: string): boolean {
+export function resolveSafeTextureUrl(rawUrl: string, skinsBase: string): string | null {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol === 'https:') return true;
-    const baseParsed = new URL(skinsBase);
-    // Allow http:// ONLY when pointing at the same local mock host used in tests
-    return parsed.protocol === 'http:' && parsed.origin === baseParsed.origin;
+    if (parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    if (parsed.protocol === 'http:') {
+      try {
+        const baseParsed = new URL(skinsBase);
+        // Allow http:// ONLY when pointing at the same local mock host used in tests
+        if (parsed.origin === baseParsed.origin) {
+          return parsed.toString();
+        }
+      } catch {
+        // ignore invalid skinsBase
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'ely.by' || host.endsWith('.ely.by') || host === 'textures.minecraft.net') {
+        if (parsed.port === '80') parsed.port = '';
+        parsed.protocol = 'https:';
+        return parsed.toString();
+      }
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -424,13 +441,15 @@ export class ElyAuthService {
       let skinUrl: string | null = null;
       let skinModel: 'classic' | 'slim' = account.skinModel || 'classic';
       let capeUrl: string | null = null;
+      let explicitDefaultSkin = false;
 
       if (texResp.ok) {
         const payload = (await texResp.json()) as ElySkinTexturePayload;
-        fetchedFresh = true;
         if (payload.SKIN?.url) {
           skinUrl = payload.SKIN.url;
           skinModel = payload.SKIN.metadata?.model === 'slim' ? 'slim' : 'classic';
+        } else {
+          explicitDefaultSkin = true;
         }
         if (payload.CAPE?.url) {
           capeUrl = payload.CAPE.url;
@@ -439,50 +458,66 @@ export class ElyAuthService {
         skinUrl = `${this.skinsBase}/skins/${encodeURIComponent(account.username)}.png${bust}`;
       }
 
-      let skinHash = account.skinHash;
-      let skinDataUrl = account.skinDataUrl;
+      let skinHash = explicitDefaultSkin ? undefined : account.skinHash;
+      let skinDataUrl = explicitDefaultSkin ? undefined : account.skinDataUrl;
       let capeHash = texResp.ok ? undefined : account.capeHash;
       let capeDataUrl = texResp.ok ? undefined : account.capeDataUrl;
+      let skinError: string | undefined;
 
-      if (skinUrl && isAllowedTextureUrl(skinUrl, this.skinsBase)) {
-        const imgResp = await fetch(skinUrl, {
-          headers: force ? { 'Cache-Control': 'no-cache' } : undefined,
-          signal: AbortSignal.timeout(8_000),
-        });
-        if (imgResp.ok) {
-          const buf = await readBoundedBuffer(imgResp, MAX_TEXTURE_BYTES);
-          if (buf.length > 64 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-            fetchedFresh = true;
-            skinHash = sha256Buffer(buf);
-            const cacheFile = path.join(this.skinCacheDir, `${skinHash}.png`);
-            if (!fs.existsSync(cacheFile)) {
-              const tmp = `${cacheFile}.tmp-${process.pid}`;
-              fs.writeFileSync(tmp, buf);
-              renameSyncWithRetry(tmp, cacheFile);
+      if (explicitDefaultSkin) {
+        fetchedFresh = true;
+      } else if (skinUrl) {
+        const safeSkinUrl = resolveSafeTextureUrl(skinUrl, this.skinsBase);
+        if (!safeSkinUrl) {
+          skinError = `Недопустимый URL скина: ${skinUrl}`;
+          this.logger.warn('auth', `Отклонён недоверенный URL скина: ${skinUrl}`);
+        } else {
+          const imgResp = await fetch(safeSkinUrl, {
+            headers: force ? { 'Cache-Control': 'no-cache' } : undefined,
+            signal: AbortSignal.timeout(8_000),
+          });
+          if (imgResp.ok) {
+            const buf = await readBoundedBuffer(imgResp, MAX_TEXTURE_BYTES);
+            if (buf.length > 64 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+              fetchedFresh = true;
+              skinHash = sha256Buffer(buf);
+              const cacheFile = path.join(this.skinCacheDir, `${skinHash}.png`);
+              if (!fs.existsSync(cacheFile)) {
+                const tmp = `${cacheFile}.tmp-${process.pid}`;
+                fs.writeFileSync(tmp, buf);
+                renameSyncWithRetry(tmp, cacheFile);
+              }
+              skinDataUrl = `data:image/png;base64,${buf.toString('base64')}`;
+            } else {
+              skinError = 'Сервер скинов вернул некорректный PNG';
             }
-            skinDataUrl = `data:image/png;base64,${buf.toString('base64')}`;
+          } else {
+            skinError = `Не удалось загрузить скин (HTTP ${imgResp.status})`;
           }
         }
       }
 
-      if (capeUrl && isAllowedTextureUrl(capeUrl, this.skinsBase)) {
-        try {
-          const capeResp = await fetch(capeUrl, { signal: AbortSignal.timeout(6_000) });
-          if (capeResp.ok) {
-            const cbuf = await readBoundedBuffer(capeResp, MAX_TEXTURE_BYTES);
-            if (cbuf.length > 64 && cbuf[0] === 0x89 && cbuf[1] === 0x50 && cbuf[2] === 0x4e && cbuf[3] === 0x47) {
-              capeHash = sha256Buffer(cbuf);
-              const capeFile = path.join(this.skinCacheDir, `${capeHash}.png`);
-              if (!fs.existsSync(capeFile)) {
-                const tmp = `${capeFile}.tmp-${process.pid}`;
-                fs.writeFileSync(tmp, cbuf);
-                renameSyncWithRetry(tmp, capeFile);
+      if (capeUrl) {
+        const safeCapeUrl = resolveSafeTextureUrl(capeUrl, this.skinsBase);
+        if (safeCapeUrl) {
+          try {
+            const capeResp = await fetch(safeCapeUrl, { signal: AbortSignal.timeout(6_000) });
+            if (capeResp.ok) {
+              const cbuf = await readBoundedBuffer(capeResp, MAX_TEXTURE_BYTES);
+              if (cbuf.length > 64 && cbuf[0] === 0x89 && cbuf[1] === 0x50 && cbuf[2] === 0x4e && cbuf[3] === 0x47) {
+                capeHash = sha256Buffer(cbuf);
+                const capeFile = path.join(this.skinCacheDir, `${capeHash}.png`);
+                if (!fs.existsSync(capeFile)) {
+                  const tmp = `${capeFile}.tmp-${process.pid}`;
+                  fs.writeFileSync(tmp, cbuf);
+                  renameSyncWithRetry(tmp, capeFile);
+                }
+                capeDataUrl = `data:image/png;base64,${cbuf.toString('base64')}`;
               }
-              capeDataUrl = `data:image/png;base64,${cbuf.toString('base64')}`;
             }
+          } catch {
+            // ignore optional cape errors
           }
-        } catch {
-          // ignore optional cape errors
         }
       }
 
@@ -509,6 +544,7 @@ export class ElyAuthService {
         ok: fetchedFresh,
         fromCache: !fetchedFresh,
         account: updated,
+        ...(skinError ? { error: skinError } : {}),
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

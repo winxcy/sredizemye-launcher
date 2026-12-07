@@ -95,7 +95,7 @@ export function buildAppCspHeader(isPackaged: boolean): string {
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    `img-src 'self' data: blob: https:${localDevMedia}`,
+    `img-src 'self' data: blob: https: http://ely.by http://*.ely.by${localDevMedia}`,
     `media-src 'self' data: blob: https:${localDevMedia}`,
     `connect-src 'self' data: blob: https:${localDevMedia}`,
     "font-src 'self' data:",

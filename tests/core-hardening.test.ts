@@ -23,7 +23,7 @@ import {
 import { PackSyncer } from '../src/main/sync/pack-syncer';
 import { buildServersDat, ensureServerEntryName, readServerEntriesFromBuffer } from '../src/main/sync/servers-dat';
 import { TokenStore, type SecretCipher } from '../src/main/auth/token-store';
-import { ElyAuthService } from '../src/main/auth/ely-yggdrasil';
+import { ElyAuthService, resolveSafeTextureUrl } from '../src/main/auth/ely-yggdrasil';
 import { Ed25519LauncherUpdater, currentPlatformKey } from '../src/main/updater/ed25519-updater';
 import { pingMinecraftServer } from '../src/main/network/server-ping';
 import {
@@ -144,6 +144,100 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
     expect(prodCsp).toContain("script-src 'self'");
     expect(prodCsp).not.toContain('unsafe-eval');
     expect(prodCsp).not.toContain('127.0.0.1');
+    // v1.2.1 hotfix: allow Ely.by http:// 301 skin redirects in img-src ONLY, never script-src/connect-src
+    expect(prodCsp).toContain("img-src 'self' data: blob: https: http://ely.by http://*.ely.by;");
+    expect(prodCsp).toContain("connect-src 'self' data: blob: https:;");
+  });
+
+  it('upgrades http://ely.by skin URLs to https://, rejects untrusted http://, and reports failure accurately (v1.2.1)', async () => {
+    expect(
+      resolveSafeTextureUrl('http://ely.by/storage/skins/0b05ba1f.png', 'https://skinsystem.ely.by'),
+    ).toBe('https://ely.by/storage/skins/0b05ba1f.png');
+    expect(
+      resolveSafeTextureUrl('http://skinsystem.ely.by/skins/winxcy.png', 'https://skinsystem.ely.by'),
+    ).toBe('https://skinsystem.ely.by/skins/winxcy.png');
+    expect(
+      resolveSafeTextureUrl('http://textures.minecraft.net/texture/abc', 'https://skinsystem.ely.by'),
+    ).toBe('https://textures.minecraft.net/texture/abc');
+    expect(
+      resolveSafeTextureUrl('https://cdn.example.com/skin.png', 'https://skinsystem.ely.by'),
+    ).toBe('https://cdn.example.com/skin.png');
+    expect(
+      resolveSafeTextureUrl('http://evil.example/skin.png', 'https://skinsystem.ely.by'),
+    ).toBeNull();
+    expect(
+      resolveSafeTextureUrl('http://notely.by/skin.png', 'https://skinsystem.ely.by'),
+    ).toBeNull();
+
+    // Verify refreshSkinWithStatus upgrades http://ely.by -> https://ely.by when fetching AND
+    // returns ok: false when skin download fails or URL is untrusted
+    const tmp = mkTempDir('srz-skin-hotfix-');
+    const logger = new LauncherLogger();
+    const store = new TokenStore(path.join(tmp, 'state'), mockCipher);
+    store.saveNewAccount(
+      {
+        uuid: 'd859c12d-e361-4242-92c8-c870c010eb02',
+        username: 'winxcy',
+        type: 'ely',
+        skinModel: 'classic',
+      },
+      'tok_skin_test_1234',
+    );
+
+    const origFetch = globalThis.fetch;
+    const seenUrls: string[] = [];
+    try {
+      let mode: 'upgrade-ok' | 'untrusted-http' | 'download-500' = 'upgrade-ok';
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        seenUrls.push(u);
+        if (u.startsWith('https://skinsystem.ely.by/textures/winxcy')) {
+          const skinUrl =
+            mode === 'untrusted-http'
+              ? 'http://evil.example/skin.png'
+              : 'http://ely.by/storage/skins/0b05ba1f.png';
+          return new Response(
+            JSON.stringify({ SKIN: { url: skinUrl, metadata: { model: 'slim' } } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (u === 'https://ely.by/storage/skins/0b05ba1f.png') {
+          if (mode === 'download-500') {
+            return new Response('err', { status: 500 });
+          }
+          return new Response(VALID_PNG, { status: 200, headers: { 'Content-Type': 'image/png' } });
+        }
+        return new Response('not found', { status: 404 });
+      }) as typeof fetch;
+
+      const auth = new ElyAuthService(store, path.join(tmp, 'skins'), path.join(tmp, 'state'), logger);
+
+      // 1. http://ely.by upgraded to https://ely.by and skin downloaded
+      mode = 'upgrade-ok';
+      const r1 = await auth.refreshSkinWithStatus(true);
+      expect(r1.ok).toBe(true);
+      expect(r1.fromCache).toBe(false);
+      expect(r1.account?.skinModel).toBe('slim');
+      expect(r1.account?.skinDataUrl?.startsWith('data:image/png;base64,')).toBe(true);
+      expect(seenUrls).toContain('https://ely.by/storage/skins/0b05ba1f.png');
+      expect(seenUrls).not.toContain('http://ely.by/storage/skins/0b05ba1f.png');
+
+      // 2. Untrusted http://evil.example/skin.png rejected and MUST NOT report ok: true
+      mode = 'untrusted-http';
+      const r2 = await auth.refreshSkinWithStatus(true);
+      expect(r2.ok).toBe(false);
+      expect(r2.fromCache).toBe(true);
+      expect(seenUrls).not.toContain('http://evil.example/skin.png');
+
+      // 3. HTTP 500 on skin PNG fetch MUST NOT falsely report ok: true
+      mode = 'download-500';
+      const r3 = await auth.refreshSkinWithStatus(true);
+      expect(r3.ok).toBe(false);
+      expect(r3.fromCache).toBe(true);
+      expect(r3.error).toMatch(/500/);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it('never swallows minLauncher upgrade errors into stale offline cache fallback and validates EngineLock (H4 + L2)', async () => {
