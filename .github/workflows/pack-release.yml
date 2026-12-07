@@ -23,12 +23,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy-pack:
+  build-pack:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -206,5 +203,26 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist-pack
+
+  deploy-pack:
+    needs: build-pack
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Wait for github-pages artifact metadata indexing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 15); do
+            cnt=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '[.artifacts[] | select(.name == "github-pages" and (.expired | not))] | length' 2>/dev/null || echo 0)
+            if [ "${cnt:-0}" -ge 1 ]; then
+              echo "github-pages artifact indexed (attempt $i)."
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::warning::Artifact metadata not yet visible after 45s; proceeding to deploy-pages anyway."
       - id: deployment
         uses: actions/deploy-pages@v4
