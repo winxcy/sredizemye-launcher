@@ -36,7 +36,7 @@ import type {
   PackManifest,
 } from '../../shared/types';
 import { AUTHLIB_INJECTOR_DEFAULT, ELY_BY, MIRRORS } from '../../shared/constants';
-import { sha256File } from '../../shared/crypto';
+import { sha1File, sha256File } from '../../shared/crypto';
 import {
   buildCategoryMirrorUrls,
   renameSyncWithRetry,
@@ -331,9 +331,22 @@ export class XmclGameEngine {
     // 1. Fast offline-first check: if marker exists and diagnoseInstallation reports 0 issues, skip network!
     const existingMarker = this.readLoaderMarker(minecraftVersion, loader);
     if (existingMarker) {
+      let resolved: ResolvedVersion | null = null;
+      let issue: Awaited<ReturnType<typeof diagnoseInstallation>> | undefined;
       try {
-        const resolved = await Version.parse(this.mcFolder, existingMarker.versionId);
-        const issue = await diagnoseInstallation(resolved, { signal: opts.signal });
+        resolved = await Version.parse(this.mcFolder, existingMarker.versionId);
+        await this.syncAssetIndexAliases(resolved);
+        issue = await diagnoseInstallation(resolved, { signal: opts.signal });
+      } catch {
+        // Profile missing or incomplete -> proceed to full install
+        resolved = null;
+      }
+
+      if (opts.signal?.aborted) {
+        throw new Error('Установка отменена пользователем');
+      }
+
+      if (resolved) {
         if (!issue) {
           this.logger.info(
             'engine',
@@ -341,12 +354,37 @@ export class XmclGameEngine {
           );
           return resolved;
         }
+        const issueKeys = Object.keys(issue as Record<string, unknown>);
+        const needsLoaderReinstall = Boolean(issue.profile || issue.forge || issue.optifine);
         this.logger.warn(
           'engine',
-          `Обнаружена проблема локального профиля (${Object.keys(issue as Record<string, unknown>).join(', ')}) — запускаем докачку недостающих файлов.`,
+          `Обнаружена проблема локального профиля (${issueKeys.join(', ')}) — ${
+            needsLoaderReinstall
+              ? 'запускаем восстановление загрузчика и недостающих файлов.'
+              : 'докачиваем недостающие файлы без переустановки загрузчика.'
+          }`,
         );
-      } catch {
-        // Profile missing or incomplete -> proceed to install
+        if (!needsLoaderReinstall) {
+          const repairRuntime = this.createMirroredRuntime(
+            'installing-minecraft',
+            `Докачка файлов ${existingMarker.versionId}`,
+            opts.signal,
+            opts.onProgress,
+          );
+          await this.installMissingVersionFiles(resolved, repairRuntime, opts.signal, opts.onProgress);
+          const remaining = await diagnoseInstallation(resolved, { signal: opts.signal });
+          if (!remaining) {
+            this.logger.info(
+              'engine',
+              `Локальный профиль ${existingMarker.versionId} восстановлен без переустановки загрузчика.`,
+            );
+            return resolved;
+          }
+          this.logger.warn(
+            'engine',
+            `После докачки остались проблемы (${Object.keys(remaining as Record<string, unknown>).join(', ')}) — переходим к полному восстановлению загрузчика.`,
+          );
+        }
       }
     }
 
@@ -607,10 +645,19 @@ export class XmclGameEngine {
       await runtime.download(missingFiles);
     }
 
-    // Execute XMCL's full asset metadata manifest so BOTH <assets-id>.json AND <sha1>.json alias
-    // are materialized — required by diagnoseInstallation() for true zero-network warm launches!
-    const assetMetaPlan = resolveAssetMetadataInstallManifest(resolved, this.mcFolder);
-    await executeInstallManifest(assetMetaPlan, runtime, { signal });
+    // Ensure BOTH <sha1>.json (checked by diagnoseInstallation with useHashForAssetsIndex: true)
+    // and <assets-id>.json (used by Minecraft --assetIndex) exist on disk using atomic copy
+    // (never hard links, so FAT32/exFAT/network shares never fail with EPERM/EXDEV).
+    await this.syncAssetIndexAliases(resolved);
+    const assetMetaPlan = resolveAssetMetadataInstallManifest(resolved, this.mcFolder, {
+      useHashForAssetsIndex: Boolean(resolved.assetIndex?.sha1),
+    });
+    const assetMetaDownloadOnly = {
+      ...assetMetaPlan,
+      tasks: assetMetaPlan.tasks.filter((t) => t.id !== 'asset-index-alias'),
+    };
+    await executeInstallManifest(assetMetaDownloadOnly, runtime, { signal });
+    await this.syncAssetIndexAliases(resolved);
 
     // Asset objects (sounds, lang files, etc.)
     const assetObjs = await resolveAssetObjectInstallFiles(resolved, this.mcFolder, {
@@ -635,6 +682,58 @@ export class XmclGameEngine {
         cancellable: true,
       });
       await runtime.download(missingAssets);
+    }
+  }
+
+  private async syncAssetIndexAliases(resolved: ResolvedVersion): Promise<void> {
+    const assetIndex = resolved.assetIndex;
+    if (!assetIndex?.sha1 || !resolved.assets || assetIndex.sha1 === resolved.assets) {
+      return;
+    }
+    const expectedSha1 = assetIndex.sha1.toLowerCase();
+    const expectedSize = normalizePositiveSize(assetIndex.size);
+    const namedPath = this.mcFolder.getPath('assets', 'indexes', `${resolved.assets}.json`);
+    const hashedPath = this.mcFolder.getPath('assets', 'indexes', `${assetIndex.sha1}.json`);
+
+    const isValidIndex = async (filePath: string): Promise<boolean> => {
+      try {
+        const st = fs.statSync(filePath);
+        if (!st.isFile()) return false;
+        if (expectedSize !== undefined && st.size !== expectedSize) return false;
+        const actual = await sha1File(filePath);
+        if (actual.toLowerCase() !== expectedSha1) return false;
+        JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const [namedValid, hashedValid] = await Promise.all([
+      isValidIndex(namedPath),
+      isValidIndex(hashedPath),
+    ]);
+
+    const atomicCopy = (src: string, dst: string): void => {
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      const tmp = `${dst}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+      try {
+        fs.copyFileSync(src, tmp);
+        renameSyncWithRetry(tmp, dst);
+      } catch (err) {
+        try {
+          if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+    };
+
+    if (hashedValid && !namedValid) {
+      atomicCopy(hashedPath, namedPath);
+    } else if (namedValid && !hashedValid) {
+      atomicCopy(namedPath, hashedPath);
     }
   }
 

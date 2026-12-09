@@ -9,9 +9,11 @@ import { describe, it, expect, afterAll } from 'vitest';
 import {
   canonicalJson,
   generateEd25519KeyPair,
+  sha1Buffer,
   sha256Buffer,
   signEd25519,
 } from '../src/shared/crypto';
+import { diagnoseInstallation } from '@xmcl/installer';
 import type { ChannelPointer, EngineLock, LauncherReleaseManifest, PackManifest } from '../src/shared/types';
 import { LauncherLogger } from '../src/main/logger';
 import { MirrorNetworkClient } from '../src/main/sync/mirror-net';
@@ -31,7 +33,7 @@ import {
   LauncherOrchestrator,
   writeSsrdDistance,
 } from '../src/main/orchestrator';
-import { splitJvmArgs, validateCustomJvmArgs } from '../src/main/runtime/xmcl-engine';
+import { splitJvmArgs, validateCustomJvmArgs, XmclGameEngine } from '../src/main/runtime/xmcl-engine';
 import { AdminSecretsStore } from '../src/main/admin/admin-secrets';
 import { AdminBridgeClient } from '../src/main/admin/admin-bridge-client';
 import { AdminGitHubPublisher, classifyServerMods } from '../src/main/admin/admin-github-publisher';
@@ -1042,6 +1044,228 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
           clientEntries: [],
         }),
       ).rejects.toThrow(/Недоверенный источник/);
+    } finally {
+      srv.closeAllConnections();
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+
+  it('heals missing <sha1>.json asset index alias locally and passes warm launch with zero network calls', async () => {
+    const tmp = mkTempDir('srz-xmcl-warm-');
+    const logger = new LauncherLogger();
+    const mcRoot = path.join(tmp, 'minecraft');
+    const stateDir = path.join(tmp, 'state');
+
+    const clientJarBytes = Buffer.from('fake-client-jar-content');
+    const clientJarSha1 = sha1Buffer(clientJarBytes);
+    const assetBytes = Buffer.from('hello-asset');
+    const assetSha1 = sha1Buffer(assetBytes);
+    const assetIndexJson = JSON.stringify({
+      objects: {
+        'minecraft/lang/en_us.json': { hash: assetSha1, size: assetBytes.length },
+      },
+    });
+    const assetIndexSha1 = sha1Buffer(assetIndexJson);
+
+    // Materialize a pre-1.2.2 installation: 17.json exists, <sha1>.json is MISSING
+    fs.mkdirSync(path.join(mcRoot, 'versions', '1.21.1'), { recursive: true });
+    fs.mkdirSync(path.join(mcRoot, 'versions', 'neoforge-21.1.268'), { recursive: true });
+    fs.mkdirSync(path.join(mcRoot, 'assets', 'indexes'), { recursive: true });
+    fs.mkdirSync(path.join(mcRoot, 'assets', 'objects', assetSha1.slice(0, 2)), { recursive: true });
+    fs.mkdirSync(stateDir, { recursive: true });
+
+    fs.writeFileSync(path.join(mcRoot, 'versions', '1.21.1', '1.21.1.jar'), clientJarBytes);
+    fs.writeFileSync(
+      path.join(mcRoot, 'versions', '1.21.1', '1.21.1.json'),
+      JSON.stringify({
+        id: '1.21.1',
+        type: 'release',
+        mainClass: 'net.minecraft.client.main.Main',
+        assets: '17',
+        assetIndex: {
+          id: '17',
+          sha1: assetIndexSha1,
+          size: Buffer.byteLength(assetIndexJson),
+          totalSize: assetBytes.length,
+          url: 'http://127.0.0.1:1/unreachable/17.json',
+        },
+        downloads: {
+          client: {
+            sha1: clientJarSha1,
+            size: clientJarBytes.length,
+            url: 'http://127.0.0.1:1/unreachable/client.jar',
+          },
+        },
+        libraries: [],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(mcRoot, 'versions', 'neoforge-21.1.268', 'neoforge-21.1.268.json'),
+      JSON.stringify({
+        id: 'neoforge-21.1.268',
+        inheritsFrom: '1.21.1',
+        type: 'release',
+        mainClass: 'cpw.mods.bootstraplauncher.BootstrapLauncher',
+        libraries: [],
+      }),
+    );
+    fs.writeFileSync(path.join(mcRoot, 'assets', 'indexes', '17.json'), assetIndexJson);
+    fs.writeFileSync(
+      path.join(mcRoot, 'assets', 'objects', assetSha1.slice(0, 2), assetSha1),
+      assetBytes,
+    );
+    fs.writeFileSync(
+      path.join(stateDir, 'loader-1.21.1-neoforge-21.1.268.json'),
+      JSON.stringify({
+        minecraft: '1.21.1',
+        loader: { type: 'neoforge', version: '21.1.268' },
+        versionId: 'neoforge-21.1.268',
+        installedAt: new Date().toISOString(),
+      }),
+    );
+
+    const netClient = new MirrorNetworkClient(logger, 'auto');
+    let networkCalls = 0;
+    netClient.downloadFile = async () => {
+      networkCalls++;
+      throw new Error('Network must not be called on warm launch');
+    };
+    netClient.fetchTextWithFallback = async () => {
+      networkCalls++;
+      throw new Error('Network must not be called on warm launch');
+    };
+
+    const engine = new XmclGameEngine(tmp, netClient, logger);
+    const resolved = await engine.ensureMinecraftAndLoader(
+      '1.21.1',
+      { type: 'neoforge', version: '21.1.268' },
+      '/nonexistent/java',
+    );
+
+    expect(resolved.id).toBe('neoforge-21.1.268');
+    expect(networkCalls).toBe(0);
+    expect(fs.existsSync(path.join(mcRoot, 'assets', 'indexes', `${assetIndexSha1}.json`))).toBe(true);
+    expect(await diagnoseInstallation(resolved)).toBeUndefined();
+  });
+
+  it('repairs missing assetIndex via mirrored download without re-running NeoForge installer', async () => {
+    const tmp = mkTempDir('srz-xmcl-repair-');
+    const logger = new LauncherLogger();
+    const mcRoot = path.join(tmp, 'minecraft');
+    const stateDir = path.join(tmp, 'state');
+
+    const clientJarBytes = Buffer.from('fake-client-jar-content-2');
+    const clientJarSha1 = sha1Buffer(clientJarBytes);
+    const assetBytes = Buffer.from('hello-asset-2');
+    const assetSha1 = sha1Buffer(assetBytes);
+    const assetIndexJson = JSON.stringify({
+      objects: {
+        'minecraft/lang/en_us.json': { hash: assetSha1, size: assetBytes.length },
+      },
+    });
+    const assetIndexSha1 = sha1Buffer(assetIndexJson);
+
+    const srv = http.createServer((req, res) => {
+      if (req.url === '/indexes/17.json') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(assetIndexJson);
+        return;
+      }
+      res.statusCode = 404;
+      res.end('not found');
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as net.AddressInfo).port;
+
+    try {
+      fs.mkdirSync(path.join(mcRoot, 'versions', '1.21.1'), { recursive: true });
+      fs.mkdirSync(path.join(mcRoot, 'versions', 'neoforge-21.1.268'), { recursive: true });
+      fs.mkdirSync(path.join(mcRoot, 'assets', 'objects', assetSha1.slice(0, 2)), { recursive: true });
+      fs.mkdirSync(stateDir, { recursive: true });
+
+      fs.writeFileSync(path.join(mcRoot, 'versions', '1.21.1', '1.21.1.jar'), clientJarBytes);
+      fs.writeFileSync(
+        path.join(mcRoot, 'versions', '1.21.1', '1.21.1.json'),
+        JSON.stringify({
+          id: '1.21.1',
+          type: 'release',
+          mainClass: 'net.minecraft.client.main.Main',
+          assets: '17',
+          assetIndex: {
+            id: '17',
+            sha1: assetIndexSha1,
+            size: Buffer.byteLength(assetIndexJson),
+            totalSize: assetBytes.length,
+            url: `http://127.0.0.1:${port}/indexes/17.json`,
+          },
+          downloads: {
+            client: {
+              sha1: clientJarSha1,
+              size: clientJarBytes.length,
+              url: 'http://127.0.0.1:1/unreachable/client.jar',
+            },
+          },
+          libraries: [],
+        }),
+      );
+      fs.writeFileSync(
+        path.join(mcRoot, 'versions', 'neoforge-21.1.268', 'neoforge-21.1.268.json'),
+        JSON.stringify({
+          id: 'neoforge-21.1.268',
+          inheritsFrom: '1.21.1',
+          type: 'release',
+          mainClass: 'cpw.mods.bootstraplauncher.BootstrapLauncher',
+          libraries: [],
+        }),
+      );
+      fs.writeFileSync(
+        path.join(mcRoot, 'assets', 'objects', assetSha1.slice(0, 2), assetSha1),
+        assetBytes,
+      );
+      fs.writeFileSync(
+        path.join(stateDir, 'loader-1.21.1-neoforge-21.1.268.json'),
+        JSON.stringify({
+          minecraft: '1.21.1',
+          loader: { type: 'neoforge', version: '21.1.268' },
+          versionId: 'neoforge-21.1.268',
+          installedAt: new Date().toISOString(),
+        }),
+      );
+
+      const downloadedUrls: string[] = [];
+      const netClient = new MirrorNetworkClient(logger, 'auto');
+      const realDownload = netClient.downloadFile.bind(netClient);
+      netClient.downloadFile = async (opts) => {
+        downloadedUrls.push(...opts.urls);
+        if (opts.urls.some((u) => u.includes('neoforge'))) {
+          throw new Error('Must not re-download NeoForge installer for assetIndex-only issue');
+        }
+        return realDownload(opts);
+      };
+
+      const engine = new XmclGameEngine(tmp, netClient, logger);
+      const resolved = await engine.ensureMinecraftAndLoader(
+        '1.21.1',
+        { type: 'neoforge', version: '21.1.268' },
+        '/nonexistent/java',
+      );
+
+      expect(resolved.id).toBe('neoforge-21.1.268');
+      expect(downloadedUrls.some((u) => u.endsWith('/indexes/17.json'))).toBe(true);
+      expect(fs.existsSync(path.join(mcRoot, 'assets', 'indexes', '17.json'))).toBe(true);
+      expect(fs.existsSync(path.join(mcRoot, 'assets', 'indexes', `${assetIndexSha1}.json`))).toBe(true);
+      expect(await diagnoseInstallation(resolved)).toBeUndefined();
+
+      // Subsequent launch must succeed with zero network calls
+      netClient.downloadFile = async () => {
+        throw new Error('Second launch must be offline-ready');
+      };
+      const resolvedSecond = await engine.ensureMinecraftAndLoader(
+        '1.21.1',
+        { type: 'neoforge', version: '21.1.268' },
+        '/nonexistent/java',
+      );
+      expect(resolvedSecond.id).toBe('neoforge-21.1.268');
     } finally {
       srv.closeAllConnections();
       await new Promise<void>((r) => srv.close(() => r()));
