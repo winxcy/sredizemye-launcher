@@ -50,6 +50,10 @@ import {
   readActiveShader,
   setActiveShader,
 } from './content/game-content-config';
+import {
+  applyBaselineWeakPcTuningOnce,
+  applyGraphicsPresetConfigs,
+} from './content/graphics-presets';
 import { AdminSecretsStore } from './admin/admin-secrets';
 import { AdminBridgeClient } from './admin/admin-bridge-client';
 import { AdminGitHubPublisher } from './admin/admin-github-publisher';
@@ -795,6 +799,7 @@ export class LauncherOrchestrator {
       }
 
       writeSsrdDistance(gameDir, ssrdDistance);
+      const presetPatch = applyGraphicsPresetConfigs(gameDir, preset);
 
       let shadersChanged: string | undefined;
       if (preset === 'low' || preset === 'balanced') {
@@ -828,7 +833,7 @@ export class LauncherOrchestrator {
       this.emitState();
       this.logger.info(
         'settings',
-        `Применён пресет графики «${preset}»: RAM=${ramMb} МиБ, SSRD=${ssrdDistance}${shadersChanged ? `, шейдеры=${shadersChanged}` : ''}`,
+        `Применён пресет графики «${preset}»: RAM=${ramMb} МиБ, SSRD=${ssrdDistance}${shadersChanged ? `, шейдеры=${shadersChanged}` : ''}${presetPatch.appliedAreas.length > 0 ? `, конфиги=${presetPatch.appliedAreas.join('; ')}` : ''}`,
       );
       return { ok: true, ramMb, ssrdDistance, shadersChanged };
     } catch (err) {
@@ -1192,6 +1197,18 @@ export class LauncherOrchestrator {
             `Не удалось применить ssrdDistance пресета ${activePreset}: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
+      }
+
+      // One-time zero-visual-loss baseline tuning (Xaero, SoundPhysics, SubtleEffects, ParticleRain, LambDynLights)
+      try {
+        if (applyBaselineWeakPcTuningOnce(gameDir)) {
+          this.logger.info('sync', 'Применены базовые оптимизации клиентских конфигов (Xaero / SoundPhysics / SubtleEffects / ParticleRain).');
+        }
+      } catch (err) {
+        this.logger.warn(
+          'sync',
+          `Не удалось применить базовые оптимизации конфигов: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
 
       try {

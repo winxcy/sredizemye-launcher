@@ -83,6 +83,7 @@ export const BUILTIN_USER_PRESERVED: string[] = [
   'config/jade/**',
   'config/jei/**',
   'config/xaero*.txt',
+  'config/xaero/**',
   'xaero/**',
   'resourcepacks/**',
   'shaderpacks/**',
@@ -91,6 +92,8 @@ export const BUILTIN_USER_PRESERVED: string[] = [
   'schematics/**',
   'sredizemye-perf-telemetry.json',
   'sredizemye-sysload.json',
+  '.srz-perf-opt-v1',
+  '.srz-xaero-opt-v1',
 ];
 
 export const NETWORK_TIMEOUTS = {

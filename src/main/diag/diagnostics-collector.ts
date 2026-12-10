@@ -62,6 +62,7 @@ const CONFIG_CANDIDATES: string[] = [
   'config/ssrd-common.toml',
   'config/sound_physics_remastered/soundphysics.properties',
   'config/soundphysics.properties',
+  'config/particlerain/config.json',
   'config/particlerain.json',
   'config/particlerain.toml',
   'config/lambdynlights.toml',
@@ -73,7 +74,11 @@ const CONFIG_CANDIDATES: string[] = [
   'config/subtle_effects/general.toml',
   'config/subtle_effects/entities.toml',
   'config/subtle_effects/blocks.toml',
+  'config/subtle_effects/environment.toml',
   'config/subtle_effects-client.toml',
+  'config/xaero/world-map/client.cfg',
+  'config/xaero/world-map/profiles/default.cfg',
+  'config/xaero/minimap/profiles/default.cfg',
 ];
 
 let cachedPhysicalGpus: { gpus: DiagHardwareGpu[]; fetchedAtMs: number } | null = null;
@@ -659,9 +664,9 @@ export async function collectDiagnosticsReport(
 
   const sparkUrl =
     normalizeSparkUrl(ctx.sparkUrlOverride) ||
-    normalizeSparkUrl(performance?.sparkUrl) ||
     normalizeSparkUrl(sparkUrlFromLog) ||
     readRecentSparkActivityUrl(ctx.gameDir) ||
+    normalizeSparkUrl(performance?.sparkUrl) ||
     '';
 
   let activeShader = 'off';
@@ -750,9 +755,9 @@ export async function buildDiagnosticsPreview(params: {
     gpuRenderer: perf?.gpuRenderer || hardware.primaryGpu || null,
     shaderPack: activeShader,
     sparkUrl:
-      normalizeSparkUrl(perf?.sparkUrl) ||
       normalizeSparkUrl(sparkUrlFromLog) ||
       readRecentSparkActivityUrl(params.gameDir) ||
+      normalizeSparkUrl(perf?.sparkUrl) ||
       null,
     hasCrash: Boolean(params.lastCrash),
     crashCause: params.lastCrash?.probableCause ?? null,

@@ -28,7 +28,17 @@ import {
   formatBatchDiagSummaryForAi,
   formatDiagReportForAi,
 } from '../src/shared/diag-formatter';
-import { createDefaultSettings } from '../src/shared/constants';
+import { createDefaultSettings, BUILTIN_USER_PRESERVED } from '../src/shared/constants';
+import { isUserPreservedPath } from '../src/main/sync/manifest';
+import {
+  applyBaselineWeakPcTuningOnce,
+  applyGraphicsPresetConfigs,
+  BASELINE_OPT_MARKER,
+  patchJsonFile,
+  patchOptionsTxt,
+  patchTomlKeys,
+  XAERO_OPT_MARKER,
+} from '../src/main/content/graphics-presets';
 import type { DiagReportPayload, DiagReportSummary } from '../src/shared/types';
 import type { ElyAuthService } from '../src/main/auth/ely-yggdrasil';
 
@@ -551,5 +561,140 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
 
     const legacyMd = formatDiagReportForAi({ ...baseReport, systemLoad: undefined });
     expect(legacyMd).toContain('Замеры нагрузки ПК отсутствуют');
+  });
+
+  it('prefers newest Spark URL from latest.log over stale telemetry sparkUrl', async () => {
+    const gameDir = mkTmpDir('srz-spark-prio-');
+    const logsDir = mkTmpDir('srz-spark-prio-logs-');
+    fs.mkdirSync(path.join(gameDir, 'logs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(gameDir, PERF_TELEMETRY_FILENAME),
+      JSON.stringify({ avgFps: 40, sparkUrl: 'https://spark.lucko.me/OldFirst01' }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(gameDir, 'logs', 'latest.log'),
+      [
+        '[22:06:38] [CHAT] https://spark.lucko.me/OldFirst01',
+        '[22:09:16] [CHAT] https://spark.lucko.me/NewSecond2',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const logger = new LauncherLogger(logsDir);
+    const settings = createDefaultSettings(16384);
+    const preview = await buildDiagnosticsPreview({
+      gameDir,
+      settings,
+      lastCrash: null,
+      account: { type: 'ely', username: 't0nuki' },
+      hasServerEndpoint: true,
+    });
+    expect(preview.sparkUrl).toBe('https://spark.lucko.me/NewSecond2');
+
+    const report = await collectDiagnosticsReport({
+      gameDir,
+      logger,
+      appVersion: '1.3.2',
+      settings,
+      manifest: null,
+      lastCrash: null,
+      trigger: 'manual',
+      category: 'stutters',
+      note: '',
+    });
+    expect(report.sparkUrl).toBe('https://spark.lucko.me/NewSecond2');
+  });
+
+  it('patches graphics presets, runs one-time baseline tuning safely, and keeps seed-once clear of userPreserved', () => {
+    const gameDir = mkTmpDir('srz-preset-opt-');
+    fs.mkdirSync(path.join(gameDir, 'config', 'subtle_effects'), { recursive: true });
+    fs.mkdirSync(path.join(gameDir, 'config', 'sound_physics_remastered'), { recursive: true });
+    fs.mkdirSync(path.join(gameDir, 'config', 'particlerain'), { recursive: true });
+
+    // Preserve user keybinds and language when patching options.txt
+    fs.writeFileSync(
+      path.join(gameDir, 'options.txt'),
+      'lang:ru_ru\nkey_key.jump:key.keyboard.space\nenableVsync:true\nrenderDistance:16\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(gameDir, 'config', 'subtle_effects', 'entities.toml'),
+      'entityUpdateFrequency = 20\n\n[dustClouds]\nplayerRunning = true\nmobRunning = true\n\n[splashes]\nsecondarySplash = true\nsecondarySplashRipples = true\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(gameDir, 'config', 'sound_physics_remastered', 'soundphysics.properties'),
+      'environment_evaluation_ray_count=32\nenvironment_evaluation_ray_bounces=4\nmax_occlusion_rays=16\nmax_sound_processing_distance=512.0\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(gameDir, 'config', 'particlerain', 'config.json'),
+      JSON.stringify({ configVersion: 8, perf: { particleAmount: 1500, particleDistance: 16 } }),
+      'utf8',
+    );
+
+    // 1. Baseline tuning patches mods without touching options.txt, and defers Xaero marker until Xaero configs exist
+    expect(applyBaselineWeakPcTuningOnce(gameDir)).toBe(true);
+    expect(fs.existsSync(path.join(gameDir, BASELINE_OPT_MARKER))).toBe(true);
+    expect(fs.existsSync(path.join(gameDir, XAERO_OPT_MARKER))).toBe(false);
+    expect(fs.readFileSync(path.join(gameDir, 'options.txt'), 'utf8')).toContain('renderDistance:16');
+    expect(fs.readFileSync(path.join(gameDir, 'config', 'subtle_effects', 'entities.toml'), 'utf8')).toContain('mobRunning = false');
+    expect(fs.readFileSync(path.join(gameDir, 'config', 'sound_physics_remastered', 'soundphysics.properties'), 'utf8')).toContain('environment_evaluation_ray_count=16');
+    expect(JSON.parse(fs.readFileSync(path.join(gameDir, 'config', 'particlerain', 'config.json'), 'utf8')).perf.particleAmount).toBe(800);
+
+    // Second call before Xaero configs exist is a no-op
+    expect(applyBaselineWeakPcTuningOnce(gameDir)).toBe(false);
+
+    // Once Xaero creates its profile, next launch patches Xaero once and stamps XAERO_OPT_MARKER
+    fs.mkdirSync(path.join(gameDir, 'config', 'xaero', 'world-map', 'profiles'), { recursive: true });
+    fs.writeFileSync(
+      path.join(gameDir, 'config', 'xaero', 'world-map', 'client.cfg'),
+      'update_notifications = true\nmax_loaded_regions = 300\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(gameDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'),
+      'biome_blending = true\nmap_writing_distance = -1\n',
+      'utf8',
+    );
+    expect(applyBaselineWeakPcTuningOnce(gameDir)).toBe(true);
+    expect(fs.existsSync(path.join(gameDir, XAERO_OPT_MARKER))).toBe(true);
+    expect(fs.readFileSync(path.join(gameDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'), 'utf8')).toContain('biome_blending = false');
+    expect(applyBaselineWeakPcTuningOnce(gameDir)).toBe(false);
+
+    // 2. Low preset tunes options.txt (keeping keybinds/lang) + Sodium + mods aggressively
+    const lowRes = applyGraphicsPresetConfigs(gameDir, 'low');
+    expect(lowRes.appliedAreas.length).toBeGreaterThanOrEqual(2);
+    const optsAfterLow = fs.readFileSync(path.join(gameDir, 'options.txt'), 'utf8');
+    expect(optsAfterLow).toContain('lang:ru_ru');
+    expect(optsAfterLow).toContain('key_key.jump:key.keyboard.space');
+    expect(optsAfterLow).toContain('enableVsync:false');
+    expect(optsAfterLow).toContain('renderDistance:8');
+    expect(optsAfterLow).toContain('graphicsMode:0');
+    expect(JSON.parse(fs.readFileSync(path.join(gameDir, 'config', 'particlerain', 'config.json'), 'utf8')).perf.particleAmount).toBe(350);
+    expect(JSON.parse(fs.readFileSync(path.join(gameDir, 'config', 'sodium-options.json'), 'utf8')).quality.leaves_quality).toBe('FAST');
+
+    // 3. Direct helper edge cases
+    expect(patchOptionsTxt(gameDir, { maxFps: '90' }, false)).toBe(true);
+    expect(patchTomlKeys(gameDir, ['config', 'subtle_effects', 'entities.toml'], [{ section: 'dustClouds', key: 'playerRunning', value: 'true' }])).toBe(true);
+    expect(patchJsonFile(gameDir, ['config', 'sodium-options.json'], { advanced: { cpu_render_ahead_limit: 1 } })).toBe(true);
+
+    // 4. Verify NO file under pack/seed-once collides with BUILTIN_USER_PRESERVED!
+    const seedRoot = path.resolve(__dirname, '..', 'pack', 'seed-once');
+    const walk = (dir: string, relBase = ''): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) out.push(...walk(path.join(dir, entry.name), rel));
+        else out.push(rel);
+      }
+      return out;
+    };
+    const seedFiles = walk(seedRoot);
+    expect(seedFiles.length).toBeGreaterThanOrEqual(7);
+    for (const rel of seedFiles) {
+      expect(isUserPreservedPath(rel, BUILTIN_USER_PRESERVED)).toBe(false);
+    }
   });
 });

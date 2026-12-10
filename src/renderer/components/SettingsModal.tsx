@@ -59,9 +59,9 @@ const MIRROR_OPTIONS: Array<{ id: MirrorMode; label: string; hint: string }> = [
 ];
 
 const PRESET_OPTIONS: Array<{ id: GraphicsPreset; label: string; hint: string }> = [
-  { id: 'low', label: 'Слабый ПК', hint: 'Макс. FPS · без шейдеров · ближний SSRD' },
-  { id: 'balanced', label: 'Баланс', hint: 'Оптимум · SSRD 48 чанков' },
-  { id: 'shaders', label: 'Шейдеры', hint: 'Больше RAM · шейдеры Iris' },
+  { id: 'low', label: 'Слабый ПК', hint: 'Макс. FPS · RD 8 · Fast · без VSync/шейдеров · лёгкие эффекты' },
+  { id: 'balanced', label: 'Баланс', hint: 'Оптимум · RD 10 · без VSync · SSRD 48 · оптимиз. моды' },
+  { id: 'shaders', label: 'Шейдеры', hint: 'Больше RAM · RD 12 · шейдеры Iris' },
 ];
 
 const DANGEROUS_JVM_FLAG_RE =

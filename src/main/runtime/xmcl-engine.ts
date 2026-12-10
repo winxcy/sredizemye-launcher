@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import type { ChildProcess } from 'child_process';
 import {
   MinecraftFolder,
@@ -782,9 +783,11 @@ export class XmclGameEngine {
 
     const userJvm = splitJvmArgs(params.customJvmArgs ?? '').filter((a) => !isDisallowedCustomJvmArg(a));
     const userSpecifiedGc = userJvm.some((a) => /^-XX:[+-]Use.*GC$/i.test(a));
+    const hostTotalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
     if (!userSpecifiedGc && params.manifest.javaMajor >= 21) {
-      if (params.ramMb <= 4096) {
-        // On <= 4 GiB heaps, tuned G1GC uses less headroom & avoids Generational ZGC allocation stalls
+      // Use Generational ZGC only on >16 GiB hosts with >=8 GiB heap; on <=16 GiB PCs (especially laptops
+      // with integrated GPUs sharing system RAM) tuned G1GC keeps RSS much lower and prevents OS swapping!
+      if (params.ramMb <= 6144 || hostTotalRamMb <= 17000) {
         extraJVMArgs.push(
           '-XX:+UseG1GC',
           '-XX:+UnlockExperimentalVMOptions',
@@ -804,8 +807,9 @@ export class XmclGameEngine {
     }
     extraJVMArgs.push(...userJvm);
 
+    // Keep initial -Xms lean (2 GiB) on <=6 GiB allocations so Windows + iGPU aren't starved of free RAM
     const minMemory =
-      params.ramMb >= 6144
+      params.ramMb >= 8192
         ? Math.min(params.ramMb, 4096)
         : Math.min(2048, Math.max(1024, Math.floor(params.ramMb / 2)));
     // Only pass the live Ely token when authlib-injector online auth is actually active!

@@ -1,0 +1,647 @@
+import fs from 'fs';
+import path from 'path';
+import type { GraphicsPreset } from '../../shared/types';
+import { renameSyncWithRetry } from '../sync/mirror-net';
+import { assertNoSymlinkSegments } from './game-content-config';
+
+export const BASELINE_OPT_MARKER = '.srz-perf-opt-v1';
+export const XAERO_OPT_MARKER = '.srz-xaero-opt-v1';
+
+function writeAtomicUtf8(targetPath: string, content: string): void {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const tmp = `${targetPath}.srz-tmp-${process.pid}`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  renameSyncWithRetry(tmp, targetPath);
+}
+
+/**
+ * Surgically patch key:value entries in Minecraft's options.txt without touching
+ * keybinds, audio volumes, language, FOV, resource packs, or other user preferences.
+ */
+export function patchOptionsTxt(
+  gameDir: string,
+  entries: Record<string, string>,
+  createIfMissing = true,
+): boolean {
+  const filePath = assertNoSymlinkSegments(gameDir, ['options.txt']);
+  const exists = fs.existsSync(filePath);
+  if (!exists && !createIfMissing) return false;
+
+  const lines = exists ? fs.readFileSync(filePath, 'utf8').split(/\r?\n/) : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const line of lines) {
+    const idx = line.indexOf(':');
+    if (idx > 0) {
+      const key = line.slice(0, idx).trim();
+      if (Object.prototype.hasOwnProperty.call(entries, key)) {
+        if (!seen.has(key)) {
+          out.push(`${key}:${entries[key]}`);
+          seen.add(key);
+        }
+        continue;
+      }
+    }
+    out.push(line);
+  }
+
+  // Trim trailing blank lines before appending missing keys
+  while (out.length > 0 && out[out.length - 1] === '') {
+    out.pop();
+  }
+  for (const [key, value] of Object.entries(entries)) {
+    if (!seen.has(key)) {
+      out.push(`${key}:${value}`);
+    }
+  }
+  out.push('');
+  writeAtomicUtf8(filePath, out.join('\n'));
+  return true;
+}
+
+/**
+ * Surgically patch `key=value` or `key = value` lines in .properties / .cfg files.
+ */
+export function patchKeyEqualsFile(
+  gameDir: string,
+  relSegments: string[],
+  entries: Record<string, string>,
+  opts: { spaced?: boolean; createIfMissing?: boolean } = {},
+): boolean {
+  const filePath = assertNoSymlinkSegments(gameDir, relSegments);
+  const exists = fs.existsSync(filePath);
+  if (!exists && !opts.createIfMissing) return false;
+
+  const sep = opts.spaced ? ' = ' : '=';
+  const lines = exists ? fs.readFileSync(filePath, 'utf8').split(/\r?\n/) : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed && !trimmed.startsWith('#')) {
+      const eq = line.indexOf('=');
+      if (eq > 0) {
+        const key = line.slice(0, eq).trim();
+        if (Object.prototype.hasOwnProperty.call(entries, key)) {
+          if (!seen.has(key)) {
+            out.push(`${key}${sep}${entries[key]}`);
+            seen.add(key);
+          }
+          continue;
+        }
+      }
+    }
+    out.push(line);
+  }
+
+  while (out.length > 0 && out[out.length - 1] === '') {
+    out.pop();
+  }
+  for (const [key, value] of Object.entries(entries)) {
+    if (!seen.has(key)) {
+      out.push(`${key}${sep}${value}`);
+    }
+  }
+  out.push('');
+  writeAtomicUtf8(filePath, out.join('\n'));
+  return true;
+}
+
+export interface TomlKeyPatch {
+  /** Omit or '' for root keys before the first [section]; otherwise exact header without brackets, e.g. 'dustClouds'. */
+  section?: string;
+  key: string;
+  value: string;
+}
+
+/**
+ * Section-aware surgical TOML key patcher that preserves comments, formatting, and all unrelated keys.
+ */
+export function patchTomlKeys(
+  gameDir: string,
+  relSegments: string[],
+  patches: TomlKeyPatch[],
+): boolean {
+  const filePath = assertNoSymlinkSegments(gameDir, relSegments);
+  if (!fs.existsSync(filePath)) return false;
+
+  const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+  const lookup = new Map<string, string>();
+  for (const p of patches) {
+    lookup.set(`${p.section ?? ''}::${p.key}`, p.value);
+  }
+
+  let currentSection = '';
+  let changed = false;
+  const out = lines.map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) return line;
+    const secMatch = trimmed.match(/^\[([^\]]+)\]$/);
+    if (secMatch) {
+      currentSection = secMatch[1].trim();
+      return line;
+    }
+    const kvMatch = line.match(/^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(.*)$/);
+    if (kvMatch) {
+      const [, indent, key, eqSep] = kvMatch;
+      const mapKey = `${currentSection}::${key}`;
+      if (lookup.has(mapKey)) {
+        const nextVal = lookup.get(mapKey)!;
+        const nextLine = `${indent}${key}${eqSep}${nextVal}`;
+        if (nextLine !== line) changed = true;
+        return nextLine;
+      }
+    }
+    return line;
+  });
+
+  if (changed) {
+    writeAtomicUtf8(filePath, out.join('\n'));
+  }
+  return changed;
+}
+
+function deepMergeObjects(
+  target: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...target };
+  for (const [k, v] of Object.entries(patch)) {
+    if (
+      v &&
+      typeof v === 'object' &&
+      !Array.isArray(v) &&
+      out[k] &&
+      typeof out[k] === 'object' &&
+      !Array.isArray(out[k])
+    ) {
+      out[k] = deepMergeObjects(
+        out[k] as Record<string, unknown>,
+        v as Record<string, unknown>,
+      );
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export function patchJsonFile(
+  gameDir: string,
+  relSegments: string[],
+  patch: Record<string, unknown>,
+  createIfMissing = false,
+): boolean {
+  const filePath = assertNoSymlinkSegments(gameDir, relSegments);
+  const exists = fs.existsSync(filePath);
+  if (!exists && !createIfMissing) return false;
+
+  let base: Record<string, unknown> = {};
+  if (exists) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        base = parsed as Record<string, unknown>;
+      }
+    } catch {
+      base = {};
+    }
+  }
+
+  const merged = deepMergeObjects(base, patch);
+  writeAtomicUtf8(filePath, JSON.stringify(merged, null, 2) + '\n');
+  return true;
+}
+
+/**
+ * One-time zero-visual-loss baseline optimization for existing instances:
+ * removes Xaero glMapBuffer/biome-blending stalls, trims SoundPhysics ray counts,
+ * reduces SubtleEffects/ParticleRain background tick overhead, and sets LambDynLights fast.
+ * NEVER touches options.txt (player's renderDistance, graphicsMode, keybinds, shaders remain intact).
+ */
+export function applyBaselineWeakPcTuningOnce(gameDir: string): boolean {
+  let didWork = false;
+  const cfgDir = path.join(gameDir, 'config');
+
+  const markerPath = assertNoSymlinkSegments(gameDir, [BASELINE_OPT_MARKER]);
+  if (!fs.existsSync(markerPath)) {
+    if (fs.existsSync(cfgDir)) {
+      patchKeyEqualsFile(
+        gameDir,
+        ['config', 'sound_physics_remastered', 'soundphysics.properties'],
+        {
+          environment_evaluation_ray_count: '16',
+          environment_evaluation_ray_bounces: '2',
+          max_occlusion_rays: '8',
+          max_sound_processing_distance: '128.0',
+        },
+        { spaced: false },
+      );
+      patchJsonFile(gameDir, ['config', 'particlerain', 'config.json'], {
+        perf: {
+          particleAmount: 800,
+          particleStormDensity: 1.25,
+          particleDistance: 14,
+          surfaceRange: 72,
+        },
+      });
+      patchTomlKeys(gameDir, ['config', 'subtle_effects', 'general.toml'], [
+        { key: 'particleRenderDistance', value: '4' },
+        { key: 'leavesLandOnWater', value: 'false' },
+        { key: 'leavesLandingOnWaterRipples', value: 'false' },
+        { key: 'fallenLeavesLifeTime', value: '20' },
+      ]);
+      patchTomlKeys(gameDir, ['config', 'subtle_effects', 'entities.toml'], [
+        { key: 'entityUpdateFrequency', value: '10' },
+        { section: 'dustClouds', key: 'mobRunning', value: 'false' },
+        { section: 'splashes', key: 'secondarySplash', value: 'false' },
+        { section: 'splashes', key: 'secondarySplashRipples', value: 'false' },
+      ]);
+      patchTomlKeys(gameDir, ['config', 'subtle_effects', 'environment.toml'], [
+        { section: 'fireflies', key: 'onlyAllowInHabitatBiomes', value: 'true' },
+        { section: 'fireflies', key: 'defaultDensity', value: '2' },
+        { section: 'waterfalls', key: 'waterfallUpdateFrequency', value: '12' },
+        { section: 'waterfalls', key: 'mediumWaterfallParticleDensity', value: '0.6' },
+        { section: 'waterfalls', key: 'largeWaterfallParticleDensity', value: '0.6' },
+      ]);
+      patchTomlKeys(gameDir, ['config', 'lambdynlights.toml'], [
+        { key: 'mode', value: '"fast"' },
+        { key: 'chunk_rebuild_scheduler', value: '"culling"' },
+      ]);
+      didWork = true;
+    }
+    writeAtomicUtf8(markerPath, `appliedAt=${new Date().toISOString()}\n`);
+  }
+
+  // Patch Xaero World Map / Minimap once their configs have been created by the mod
+  const xaeroMarkerPath = assertNoSymlinkSegments(gameDir, [XAERO_OPT_MARKER]);
+  if (!fs.existsSync(xaeroMarkerPath)) {
+    const wmProfile = assertNoSymlinkSegments(gameDir, [
+      'config',
+      'xaero',
+      'world-map',
+      'profiles',
+      'default.cfg',
+    ]);
+    const mmProfile = assertNoSymlinkSegments(gameDir, [
+      'config',
+      'xaero',
+      'minimap',
+      'profiles',
+      'default.cfg',
+    ]);
+    if (fs.existsSync(wmProfile) || fs.existsSync(mmProfile)) {
+      patchKeyEqualsFile(
+        gameDir,
+        ['config', 'xaero', 'world-map', 'client.cfg'],
+        { update_notifications: 'false', max_loaded_regions: '150' },
+        { spaced: true },
+      );
+      patchKeyEqualsFile(
+        gameDir,
+        ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
+        { biome_blending: 'false', map_writing_distance: '10', cave_mode_depth: '20' },
+        { spaced: true },
+      );
+      patchKeyEqualsFile(
+        gameDir,
+        ['config', 'xaero', 'minimap', 'client.cfg'],
+        { update_notifications: 'false' },
+        { spaced: true },
+      );
+      patchKeyEqualsFile(
+        gameDir,
+        ['config', 'xaero', 'minimap', 'profiles', 'default.cfg'],
+        { minimap_biome_blending: 'false', minimap_cave_mode_depth: '20' },
+        { spaced: true },
+      );
+      writeAtomicUtf8(xaeroMarkerPath, `appliedAt=${new Date().toISOString()}\n`);
+      didWork = true;
+    }
+  }
+
+  return didWork;
+}
+
+/**
+ * Applies full graphics & mod performance preset when the user explicitly selects
+ * "Слабый ПК" (low), "Баланс" (balanced), or "Шейдеры" (shaders) in Settings.
+ */
+export function applyGraphicsPresetConfigs(
+  gameDir: string,
+  preset: GraphicsPreset,
+): { appliedAreas: string[] } {
+  const appliedAreas: string[] = [];
+
+  if (preset === 'low') {
+    patchOptionsTxt(
+      gameDir,
+      {
+        enableVsync: 'false',
+        maxFps: '120',
+        renderDistance: '8',
+        simulationDistance: '6',
+        entityDistanceScaling: '0.75',
+        graphicsMode: '0',
+        renderClouds: '"fast"',
+        particles: '1',
+        entityShadows: 'false',
+        mipmapLevels: '2',
+        biomeBlendRadius: '1',
+      },
+      true,
+    );
+    appliedAreas.push('options.txt (RD=8, Fast, VSync выкл)');
+
+    patchJsonFile(
+      gameDir,
+      ['config', 'sodium-options.json'],
+      {
+        quality: {
+          weather_quality: 'FAST',
+          leaves_quality: 'FAST',
+          enable_vignette: false,
+        },
+        advanced: {
+          cpu_render_ahead_limit: 2,
+        },
+        performance: {
+          animate_only_visible_textures: true,
+          use_entity_culling: true,
+          use_fog_occlusion: true,
+          use_block_face_culling: true,
+        },
+      },
+      true,
+    );
+    appliedAreas.push('Sodium (Fast)');
+
+    patchTomlKeys(gameDir, ['config', 'lambdynlights.toml'], [
+      { key: 'mode', value: '"fast"' },
+      { key: 'chunk_rebuild_scheduler', value: '"culling"' },
+      { section: 'adaptive_ticking', key: 'slow', value: '4' },
+      { section: 'adaptive_ticking', key: 'slower', value: '6' },
+    ]);
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'sound_physics_remastered', 'soundphysics.properties'],
+      {
+        environment_evaluation_ray_count: '12',
+        environment_evaluation_ray_bounces: '2',
+        max_occlusion_rays: '6',
+        strict_occlusion: 'true',
+        max_sound_processing_distance: '96.0',
+      },
+      { spaced: false },
+    );
+    patchJsonFile(gameDir, ['config', 'particlerain', 'config.json'], {
+      perf: {
+        particleAmount: 350,
+        particleStormDensity: 1.0,
+        particleDistance: 12,
+        surfaceRange: 48,
+      },
+    });
+    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'general.toml'], [
+      { key: 'particleRenderDistance', value: '3' },
+      { key: 'leavesLandOnGround', value: 'false' },
+      { key: 'leavesLandOnWater', value: 'false' },
+      { key: 'leavesLandingOnWaterRipples', value: 'false' },
+      { key: 'dropLandInFluidRipples', value: 'false' },
+      { key: 'fallenLeavesLifeTime', value: '15' },
+    ]);
+    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'entities.toml'], [
+      { key: 'entityUpdateFrequency', value: '6' },
+      { section: 'dustClouds', key: 'playerRunning', value: 'false' },
+      { section: 'dustClouds', key: 'mobRunning', value: 'false' },
+      { section: 'splashes', key: 'secondarySplash', value: 'false' },
+      { section: 'splashes', key: 'secondarySplashRipples', value: 'false' },
+    ]);
+    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'environment.toml'], [
+      { section: 'fireflies', key: 'firefliesEnabled', value: 'false' },
+      { section: 'fireflies', key: 'onlyAllowInHabitatBiomes', value: 'true' },
+      { section: 'waterfalls', key: 'waterfallUpdateFrequency', value: '16' },
+      { section: 'waterfalls', key: 'mediumWaterfallParticleDensity', value: '0.4' },
+      { section: 'waterfalls', key: 'largeWaterfallParticleDensity', value: '0.4' },
+    ]);
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'xaero', 'world-map', 'client.cfg'],
+      { update_notifications: 'false', max_loaded_regions: '100' },
+      { spaced: true },
+    );
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
+      { biome_blending: 'false', map_writing_distance: '6', cave_mode_depth: '16', terrain_slopes: '0' },
+      { spaced: true },
+    );
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'xaero', 'minimap', 'client.cfg'],
+      { update_notifications: 'false' },
+      { spaced: true },
+    );
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'xaero', 'minimap', 'profiles', 'default.cfg'],
+      {
+        minimap_biome_blending: 'false',
+        minimap_anti_aliasing: 'false',
+        radar_smooth_dots: 'false',
+        minimap_cave_mode_depth: '16',
+      },
+      { spaced: true },
+    );
+    appliedAreas.push('SubtleEffects / Xaero / ParticleRain / SoundPhysics');
+  } else if (preset === 'balanced') {
+    patchOptionsTxt(
+      gameDir,
+      {
+        enableVsync: 'false',
+        maxFps: '120',
+        renderDistance: '10',
+        simulationDistance: '8',
+        entityDistanceScaling: '1.0',
+        graphicsMode: '1',
+        renderClouds: '"fast"',
+        particles: '0',
+        entityShadows: 'true',
+        mipmapLevels: '4',
+        biomeBlendRadius: '2',
+      },
+      true,
+    );
+    appliedAreas.push('options.txt (RD=10, VSync выкл)');
+
+    patchJsonFile(
+      gameDir,
+      ['config', 'sodium-options.json'],
+      {
+        quality: {
+          weather_quality: 'DEFAULT',
+          leaves_quality: 'DEFAULT',
+          enable_vignette: true,
+        },
+        advanced: {
+          cpu_render_ahead_limit: 3,
+        },
+      },
+      true,
+    );
+    patchTomlKeys(gameDir, ['config', 'lambdynlights.toml'], [
+      { key: 'mode', value: '"fast"' },
+      { key: 'chunk_rebuild_scheduler', value: '"culling"' },
+    ]);
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'sound_physics_remastered', 'soundphysics.properties'],
+      {
+        environment_evaluation_ray_count: '16',
+        environment_evaluation_ray_bounces: '2',
+        max_occlusion_rays: '8',
+        strict_occlusion: 'false',
+        max_sound_processing_distance: '128.0',
+      },
+      { spaced: false },
+    );
+    patchJsonFile(gameDir, ['config', 'particlerain', 'config.json'], {
+      perf: {
+        particleAmount: 800,
+        particleStormDensity: 1.25,
+        particleDistance: 14,
+        surfaceRange: 72,
+      },
+    });
+    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'general.toml'], [
+      { key: 'particleRenderDistance', value: '4' },
+      { key: 'leavesLandOnGround', value: 'true' },
+      { key: 'leavesLandOnWater', value: 'false' },
+      { key: 'leavesLandingOnWaterRipples', value: 'false' },
+      { key: 'dropLandInFluidRipples', value: 'true' },
+      { key: 'fallenLeavesLifeTime', value: '20' },
+    ]);
+    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'entities.toml'], [
+      { key: 'entityUpdateFrequency', value: '10' },
+      { section: 'dustClouds', key: 'playerRunning', value: 'true' },
+      { section: 'dustClouds', key: 'mobRunning', value: 'false' },
+      { section: 'splashes', key: 'secondarySplash', value: 'false' },
+      { section: 'splashes', key: 'secondarySplashRipples', value: 'false' },
+    ]);
+    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'environment.toml'], [
+      { section: 'fireflies', key: 'firefliesEnabled', value: 'true' },
+      { section: 'fireflies', key: 'onlyAllowInHabitatBiomes', value: 'true' },
+      { section: 'fireflies', key: 'defaultDensity', value: '2' },
+      { section: 'waterfalls', key: 'waterfallUpdateFrequency', value: '12' },
+      { section: 'waterfalls', key: 'mediumWaterfallParticleDensity', value: '0.6' },
+      { section: 'waterfalls', key: 'largeWaterfallParticleDensity', value: '0.6' },
+    ]);
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'xaero', 'world-map', 'client.cfg'],
+      { update_notifications: 'false', max_loaded_regions: '150' },
+      { spaced: true },
+    );
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
+      { biome_blending: 'false', map_writing_distance: '10', cave_mode_depth: '20', terrain_slopes: '2' },
+      { spaced: true },
+    );
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'xaero', 'minimap', 'client.cfg'],
+      { update_notifications: 'false' },
+      { spaced: true },
+    );
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'xaero', 'minimap', 'profiles', 'default.cfg'],
+      {
+        minimap_biome_blending: 'false',
+        minimap_anti_aliasing: 'true',
+        radar_smooth_dots: 'true',
+        minimap_cave_mode_depth: '20',
+      },
+      { spaced: true },
+    );
+    appliedAreas.push('оптимизированные конфиги модов');
+  } else {
+    // shaders
+    patchOptionsTxt(
+      gameDir,
+      {
+        enableVsync: 'false',
+        maxFps: '120',
+        renderDistance: '12',
+        simulationDistance: '8',
+        graphicsMode: '1',
+        particles: '0',
+        mipmapLevels: '4',
+      },
+      true,
+    );
+    patchJsonFile(
+      gameDir,
+      ['config', 'sodium-options.json'],
+      {
+        quality: {
+          weather_quality: 'DEFAULT',
+          leaves_quality: 'DEFAULT',
+          enable_vignette: true,
+        },
+      },
+      true,
+    );
+    patchTomlKeys(gameDir, ['config', 'lambdynlights.toml'], [
+      { key: 'mode', value: '"fancy"' },
+      { key: 'chunk_rebuild_scheduler', value: '"culling"' },
+    ]);
+    patchJsonFile(gameDir, ['config', 'particlerain', 'config.json'], {
+      perf: {
+        particleAmount: 1000,
+        particleStormDensity: 1.25,
+        particleDistance: 16,
+        surfaceRange: 80,
+      },
+    });
+    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'general.toml'], [
+      { key: 'particleRenderDistance', value: '5' },
+      { key: 'leavesLandOnGround', value: 'true' },
+      { key: 'dropLandInFluidRipples', value: 'true' },
+    ]);
+    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'environment.toml'], [
+      { section: 'fireflies', key: 'firefliesEnabled', value: 'true' },
+      { section: 'fireflies', key: 'onlyAllowInHabitatBiomes', value: 'true' },
+      { section: 'waterfalls', key: 'waterfallUpdateFrequency', value: '10' },
+      { section: 'waterfalls', key: 'mediumWaterfallParticleDensity', value: '0.8' },
+      { section: 'waterfalls', key: 'largeWaterfallParticleDensity', value: '0.8' },
+    ]);
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'xaero', 'world-map', 'client.cfg'],
+      { update_notifications: 'false', max_loaded_regions: '200' },
+      { spaced: true },
+    );
+    patchKeyEqualsFile(
+      gameDir,
+      ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
+      { biome_blending: 'false', map_writing_distance: '12', terrain_slopes: '2' },
+      { spaced: true },
+    );
+    appliedAreas.push('options.txt (RD=12) + конфиги шейдеров');
+  }
+
+  // Mark baseline migration done so launch won't overwrite the chosen preset
+  const markerPath = assertNoSymlinkSegments(gameDir, [BASELINE_OPT_MARKER]);
+  writeAtomicUtf8(markerPath, `preset=${preset}\nappliedAt=${new Date().toISOString()}\n`);
+  const xaeroWm = assertNoSymlinkSegments(gameDir, ['config', 'xaero', 'world-map', 'profiles', 'default.cfg']);
+  if (fs.existsSync(xaeroWm)) {
+    const xaeroMarkerPath = assertNoSymlinkSegments(gameDir, [XAERO_OPT_MARKER]);
+    writeAtomicUtf8(xaeroMarkerPath, `preset=${preset}\nappliedAt=${new Date().toISOString()}\n`);
+  }
+
+  return { appliedAreas };
+}
