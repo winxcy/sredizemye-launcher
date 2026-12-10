@@ -476,9 +476,25 @@ export class MirrorNetworkClient {
       opts.signal?.addEventListener('abort', onOuterAbort, { once: true });
 
       let stallTimer: NodeJS.Timeout | null = null;
+      let stallInterval: NodeJS.Timeout | null = null;
+      let lastChunkAt = Date.now();
       const resetStall = (ms: number) => {
         if (stallTimer) clearTimeout(stallTimer);
         stallTimer = setTimeout(() => controller.abort(), ms);
+      };
+      const startStreamStallWatch = (ms: number) => {
+        if (stallTimer) {
+          clearTimeout(stallTimer);
+          stallTimer = null;
+        }
+        lastChunkAt = Date.now();
+        const checkEvery = Math.min(2000, Math.max(250, Math.floor(ms / 4)));
+        stallInterval = setInterval(() => {
+          if (Date.now() - lastChunkAt >= ms) {
+            controller.abort();
+          }
+        }, checkEvery);
+        stallInterval.unref?.();
       };
 
       let outStream: fs.WriteStream | null = null;
@@ -642,7 +658,7 @@ export class MirrorNetworkClient {
         }
 
         const hash256 = appendingResume ? null : crypto.createHash('sha256');
-        const hash1 = appendingResume ? null : crypto.createHash('sha1');
+        const hash1 = !appendingResume && opts.expectedSha1 ? crypto.createHash('sha1') : null;
         const hash512 = !appendingResume && opts.expectedSha512 ? crypto.createHash('sha512') : null;
         downloaded = appendingResume ? resumeOffset : 0;
 
@@ -651,6 +667,8 @@ export class MirrorNetworkClient {
         });
         const activeOutStream = outStream;
         const nodeStream = Readable.fromWeb(resp.body as import('stream/web').ReadableStream);
+        startStreamStallWatch(NETWORK_TIMEOUTS.stallMs);
+        let lastProgressAt = 0;
 
         await new Promise<void>((resolve, reject) => {
           let settled = false;
@@ -663,7 +681,7 @@ export class MirrorNetworkClient {
           };
 
           nodeStream.on('data', (chunk: Buffer) => {
-            resetStall(NETWORK_TIMEOUTS.stallMs);
+            lastChunkAt = Date.now();
             downloaded += chunk.length;
             if (downloaded > maxAllowedBytes) {
               shouldDiscardResumeOnError = true;
@@ -673,7 +691,13 @@ export class MirrorNetworkClient {
             hash256?.update(chunk);
             hash1?.update(chunk);
             hash512?.update(chunk);
-            opts.onProgress?.(downloaded, total, sourceLabel);
+            if (opts.onProgress) {
+              const now = Date.now();
+              if (now - lastProgressAt >= 80 || (total > 0 && downloaded >= total)) {
+                lastProgressAt = now;
+                opts.onProgress(downloaded, total, sourceLabel);
+              }
+            }
             if (!activeOutStream.write(chunk)) {
               nodeStream.pause();
               activeOutStream.once('drain', () => nodeStream.resume());
@@ -682,6 +706,7 @@ export class MirrorNetworkClient {
           nodeStream.on('error', (err) => fail(err));
           activeOutStream.on('error', (err) => fail(err));
           nodeStream.on('end', () => {
+            opts.onProgress?.(downloaded, total, sourceLabel);
             activeOutStream.end(() => {
               if (!settled) {
                 settled = true;
@@ -706,7 +731,7 @@ export class MirrorNetworkClient {
         } else {
           finalDigests = {
             sha256: hash256!.digest('hex'),
-            sha1: hash1!.digest('hex'),
+            sha1: hash1 ? hash1.digest('hex') : '',
             sha512: hash512?.digest('hex'),
             size: downloaded,
           };
@@ -756,6 +781,7 @@ export class MirrorNetworkClient {
         this.markHostUnhealthy(url, 45_000);
       } finally {
         if (stallTimer) clearTimeout(stallTimer);
+        if (stallInterval) clearInterval(stallInterval);
         opts.signal?.removeEventListener('abort', onOuterAbort);
       }
     }

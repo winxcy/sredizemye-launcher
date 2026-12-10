@@ -177,16 +177,42 @@ export class JavaRuntimeManager {
     return path.join(this.runtimeBaseDir, `java-${major}-${process.arch}`);
   }
 
+  private probeCache = new Map<string, ProbedJava | null>();
+
+  private async probeJavaCached(normExe: string): Promise<ProbedJava | null> {
+    try {
+      const st = fs.statSync(normExe);
+      const cacheKey = `${normExe}|${st.size}|${Math.trunc(st.mtimeMs)}`;
+      if (this.probeCache.has(cacheKey)) {
+        return this.probeCache.get(cacheKey) ?? null;
+      }
+      const probed = await probeJavaBinary(normExe);
+      if (probed) {
+        this.probeCache.set(cacheKey, probed);
+      }
+      return probed;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Look for an already-installed matching Java (managed dir first, then common OS/launcher paths).
    */
   async findExistingJava(major: number): Promise<ProbedJava | null> {
     const wantArch = expectedJavaArch();
-    const candidates: string[] = [];
 
-    // 1. Launcher's own managed runtime (always highest priority)
+    // 1. Fast path: probe launcher's own managed runtime BEFORE scanning OS/external launcher directories!
     const managedExe = findJavaExecutableInDir(this.managedJavaDir(major));
-    if (managedExe) candidates.push(managedExe);
+    if (managedExe) {
+      const normManaged = path.resolve(managedExe);
+      const probed = await this.probeJavaCached(normManaged);
+      if (probed && probed.major === major && probed.arch === wantArch) {
+        return probed;
+      }
+    }
+
+    const candidates: string[] = [];
 
     // 2. Common existing local JDKs (e.g. macOS /Library/Java, Freesm/Prism managed Java, JAVA_HOME)
     const binName = process.platform === 'win32' ? 'java.exe' : 'java';
@@ -243,7 +269,7 @@ export class JavaRuntimeManager {
       const norm = path.resolve(exe);
       if (seen.has(norm)) continue;
       seen.add(norm);
-      const probed = await probeJavaBinary(norm);
+      const probed = await this.probeJavaCached(norm);
       if (probed && probed.major === major && probed.arch === wantArch) {
         return probed;
       }

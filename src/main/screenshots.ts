@@ -43,6 +43,34 @@ export function resolveSafeScreenshotPath(gameDir: string, filename: unknown): s
 
 export type ThumbnailBuilder = (absPath: string) => string;
 
+const MAX_THUMBNAIL_CACHE_ENTRIES = 128;
+const thumbnailCache = new Map<string, string>();
+
+function getCachedThumbnail(
+  absPath: string,
+  sizeBytes: number,
+  mtimeMs: number,
+  buildThumbnail: ThumbnailBuilder,
+): string {
+  const key = `${absPath}|${sizeBytes}|${Math.trunc(mtimeMs)}`;
+  const cached = thumbnailCache.get(key);
+  if (cached !== undefined) {
+    // Refresh LRU order
+    thumbnailCache.delete(key);
+    thumbnailCache.set(key, cached);
+    return cached;
+  }
+  const built = buildThumbnail(absPath);
+  if (built) {
+    thumbnailCache.set(key, built);
+    if (thumbnailCache.size > MAX_THUMBNAIL_CACHE_ENTRIES) {
+      const oldest = thumbnailCache.keys().next().value;
+      if (oldest !== undefined) thumbnailCache.delete(oldest);
+    }
+  }
+  return built;
+}
+
 export function listScreenshotsInGameDir(
   gameDir: string,
   buildThumbnail: ThumbnailBuilder,
@@ -94,7 +122,7 @@ export function listScreenshotsInGameDir(
   for (const item of candidates.slice(0, maxItems)) {
     let thumbnailDataUrl = '';
     try {
-      thumbnailDataUrl = buildThumbnail(item.absPath);
+      thumbnailDataUrl = getCachedThumbnail(item.absPath, item.sizeBytes, item.mtimeMs, buildThumbnail);
     } catch {
       thumbnailDataUrl = '';
     }

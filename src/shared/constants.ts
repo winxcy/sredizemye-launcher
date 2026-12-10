@@ -98,7 +98,7 @@ export const NETWORK_TIMEOUTS = {
   stallMs: 20000,
   pingMs: 4500,
   pollIntervalMs: 3 * 60 * 1000,
-  maxConcurrency: 4,
+  maxConcurrency: 6,
 };
 
 export function createDefaultSettings(totalRamMb: number): LauncherSettings {

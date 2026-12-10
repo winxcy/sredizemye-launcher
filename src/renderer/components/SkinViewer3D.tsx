@@ -74,7 +74,7 @@ const Fallback2DHead: React.FC<{
   );
 };
 
-export const SkinViewer3D: React.FC<Props> = ({
+export const SkinViewer3D: React.FC<Props> = React.memo(({
   skinDataUrl,
   capeDataUrl,
   model = 'classic',
@@ -95,16 +95,27 @@ export const SkinViewer3D: React.FC<Props> = ({
   const [docHidden, setDocHidden] = useState<boolean>(
     typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
   );
+  const [winBlurred, setWinBlurred] = useState<boolean>(
+    typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? !document.hasFocus() : false,
+  );
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   });
 
   useEffect(() => {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const onVis = () => setDocHidden(document.visibilityState === 'hidden');
+    const onBlur = () => setWinBlurred(true);
+    const onFocus = () => setWinBlurred(false);
     document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   useEffect(() => {
@@ -115,7 +126,7 @@ export const SkinViewer3D: React.FC<Props> = ({
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  const effectivePaused = paused || docHidden;
+  const effectivePaused = paused || docHidden || winBlurred;
 
   // Create WebGL SkinViewer only on mount or canvas dimension changes
   useEffect(() => {
@@ -136,6 +147,8 @@ export const SkinViewer3D: React.FC<Props> = ({
         width,
         height,
       });
+      // Cap HiDPI pixel ratio to 1.5x for this small 170x215 sidebar widget to cut Retina/4K GPU load
+      viewer.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
       viewer.zoom = 0.88;
       viewer.fov = 46;
       // Keep character in a flattering front 3/4 pose — never auto-spin 360° edge-on
@@ -169,12 +182,16 @@ export const SkinViewer3D: React.FC<Props> = ({
     viewer.animation = reducedMotion ? null : new IdleAnimation();
   }, [reducedMotion, webglFailed, width, height]);
 
-  // Pause / resume WebGL render loop cleanly when game is running, modal is open, or window is hidden
+  // Pause / resume WebGL render loop cleanly when game is running, modal/map is open, window is hidden/blurred, or reduced-motion is static
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || webglFailed) return;
-    viewer.renderPaused = effectivePaused;
-  }, [effectivePaused, webglFailed, width, height]);
+    const shouldPause = effectivePaused || (reducedMotion && !userInteracted);
+    viewer.renderPaused = shouldPause;
+    if (shouldPause) {
+      viewer.render();
+    }
+  }, [effectivePaused, reducedMotion, userInteracted, webglFailed, width, height]);
 
   // Gentle 3/4 breathing sway — stops completely when paused, hidden, reducedMotion, or after user drags
   useEffect(() => {
@@ -274,4 +291,4 @@ export const SkinViewer3D: React.FC<Props> = ({
       />
     </div>
   );
-};
+});

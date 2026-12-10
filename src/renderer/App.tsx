@@ -48,12 +48,24 @@ import logoImg from './assets/logo.png';
 import wordmarkImg from '../../pack/branding/wordmark-moss.png';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HeroBackground } from './components/HeroBackground';
-import { SkinViewer3D } from './components/SkinViewer3D';
 import { PlayerHeadAvatar } from './components/PlayerHeadAvatar';
-import { LoginModal } from './components/LoginModal';
-import { SettingsModal } from './components/SettingsModal';
-import { LogsDrawer } from './components/LogsDrawer';
-import { CrashModal } from './components/CrashModal';
+
+// Code-split Three.js SkinViewer3D (~530 KB) and conditional modals/panels so cold startup stays lean
+const SkinViewer3D = React.lazy(() =>
+  import('./components/SkinViewer3D').then((m) => ({ default: m.SkinViewer3D })),
+);
+const LoginModal = React.lazy(() =>
+  import('./components/LoginModal').then((m) => ({ default: m.LoginModal })),
+);
+const SettingsModal = React.lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
+const LogsDrawer = React.lazy(() =>
+  import('./components/LogsDrawer').then((m) => ({ default: m.LogsDrawer })),
+);
+const CrashModal = React.lazy(() =>
+  import('./components/CrashModal').then((m) => ({ default: m.CrashModal })),
+);
 
 // Code-split heavy/optional panels so initial launcher startup stays lean for all players
 const VoiceChatPanel = React.lazy(() =>
@@ -191,7 +203,32 @@ export const App: React.FC = () => {
   const pendingPlayAfterLoginRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  const logsBufRef = useRef<LogEntry[]>([]);
+  const logsOpenRef = useRef(false);
+  const logsFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const handleOpenMiniGame = useCallback(() => setMiniGameOpen(true), []);
+
+  const manifestStats = useMemo(() => {
+    const m = state?.activeManifest;
+    if (!m) return { modCount: null as number | null, modsBytes: 0 };
+    let count = 0;
+    let bytes = 0;
+    for (const f of m.files) {
+      if (f.path.startsWith('mods/')) count++;
+      bytes += f.size || 0;
+    }
+    return { modCount: count, modsBytes: bytes };
+  }, [state?.activeManifest]);
+
+  // Keep logsOpenRef synced and hydrate LogsDrawer state only when open (0 App re-renders while closed!)
+  useEffect(() => {
+    logsOpenRef.current = logsOpen;
+    if (logsOpen) {
+      setLogs([...logsBufRef.current]);
+    }
+  }, [logsOpen]);
 
   const showToast = useCallback((msg: string) => {
     if (!mountedRef.current) return;
@@ -212,6 +249,10 @@ export const App: React.FC = () => {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
         toastTimerRef.current = null;
+      }
+      if (logsFlushTimerRef.current) {
+        clearTimeout(logsFlushTimerRef.current);
+        logsFlushTimerRef.current = null;
       }
     };
   }, []);
@@ -253,7 +294,12 @@ export const App: React.FC = () => {
     api
       .getRecentLogs()
       .then((entries) => {
-        if (!cancelled) setLogs(entries);
+        if (!cancelled) {
+          logsBufRef.current = entries.length > 500 ? entries.slice(entries.length - 500) : entries;
+          if (logsOpenRef.current) {
+            setLogs([...logsBufRef.current]);
+          }
+        }
       })
       .catch(() => {});
     api
@@ -265,10 +311,19 @@ export const App: React.FC = () => {
 
     const offProg = api.onProgress((p) => setProgress(p));
     const offLog = api.onLog((entry) => {
-      setLogs((prev) => {
-        const next = [...prev, entry];
-        return next.length > 500 ? next.slice(next.length - 500) : next;
-      });
+      const buf = logsBufRef.current;
+      buf.push(entry);
+      if (buf.length > 500) {
+        logsBufRef.current = buf.slice(buf.length - 500);
+      }
+      if (logsOpenRef.current && !logsFlushTimerRef.current) {
+        logsFlushTimerRef.current = setTimeout(() => {
+          logsFlushTimerRef.current = null;
+          if (mountedRef.current && logsOpenRef.current) {
+            setLogs([...logsBufRef.current]);
+          }
+        }, 150);
+      }
     });
     const offState = api.onStateChanged((st) => {
       setState(st);
@@ -650,7 +705,7 @@ export const App: React.FC = () => {
   }
 
   const manifest = state.activeManifest;
-  const modCount = manifest ? manifest.files.filter((f) => f.path.startsWith('mods/')).length : null;
+  const { modCount, modsBytes } = manifestStats;
   const ping = state.serverPing;
   const diff = state.updateDiff;
   const isMac = state.platform === 'darwin';
@@ -665,7 +720,6 @@ export const App: React.FC = () => {
   const isFirstInstall = !state.installedVersion;
 
   // Estimate total initial download (mods + Minecraft assets + Java 21 runtime)
-  const modsBytes = manifest ? manifest.files.reduce((sum, f) => sum + (f.size || 0), 0) : 0;
   const estimatedFirstInstallBytes = modsBytes + 560 * 1024 * 1024;
   const estimatedFirstInstallLabel = formatBytes(estimatedFirstInstallBytes);
 
@@ -831,15 +885,29 @@ export const App: React.FC = () => {
                       'radial-gradient(ellipse at center 58%, rgba(47, 125, 78, 0.2) 0%, rgba(223, 170, 76, 0.05) 45%, transparent 72%)',
                   }}
                 />
-                <SkinViewer3D
-                  skinDataUrl={state.account?.skinDataUrl}
-                  capeDataUrl={state.account?.capeDataUrl}
-                  model={state.account?.skinModel ?? 'classic'}
-                  width={170}
-                  height={215}
-                  paused={pauseHeavyVisuals}
-                  onDoubleClick={() => setMiniGameOpen(true)}
-                />
+                <Suspense
+                  fallback={
+                    <div
+                      style={{ width: 170, height: 215 }}
+                      className="flex items-center justify-center"
+                    >
+                      <PlayerHeadAvatar
+                        name={state.account?.username ?? 'Player'}
+                        size={72}
+                      />
+                    </div>
+                  }
+                >
+                  <SkinViewer3D
+                    skinDataUrl={state.account?.skinDataUrl}
+                    capeDataUrl={state.account?.capeDataUrl}
+                    model={state.account?.skinModel ?? 'classic'}
+                    width={170}
+                    height={215}
+                    paused={pauseHeavyVisuals || mapOpen}
+                    onDoubleClick={handleOpenMiniGame}
+                  />
+                </Suspense>
                 <button
                   type="button"
                   onClick={() => setMiniGameOpen(true)}
@@ -1194,6 +1262,7 @@ export const App: React.FC = () => {
                 feedBaseUrl={primaryFeedBaseUrl}
                 timeOfDayEnabled={state.settings.timeOfDayBackground !== false}
                 paused={pauseHeavyVisuals}
+                unmountVideo={state.isGameRunning}
               />
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0d100f]/60 via-[#0d100f]/14 to-transparent" />
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0d100f]/25 via-transparent to-[#0b0e0d]/92" />
@@ -1553,85 +1622,93 @@ export const App: React.FC = () => {
 
       {/* Modals & Drawers */}
       {loginOpen && (
-        <LoginModal
-          open={loginOpen}
-          authMode={manifest?.authMode}
-          initialUsername={loginInitialUser}
-          initialNotice={loginInitialNotice}
-          onClose={() => {
-            setLoginOpen(false);
-            pendingPlayAfterLoginRef.current = false;
-          }}
-          onSuccess={() => {
-            if (pendingPlayAfterLoginRef.current) {
+        <Suspense fallback={null}>
+          <LoginModal
+            open={loginOpen}
+            authMode={manifest?.authMode}
+            initialUsername={loginInitialUser}
+            initialNotice={loginInitialNotice}
+            onClose={() => {
+              setLoginOpen(false);
               pendingPlayAfterLoginRef.current = false;
-              executePlay();
+            }}
+            onSuccess={() => {
+              if (pendingPlayAfterLoginRef.current) {
+                pendingPlayAfterLoginRef.current = false;
+                executePlay();
+              }
+            }}
+            onLoginEly={(u, p, t) =>
+              window.sredizemye.loginEly({ username: u, password: p, totpToken: t })
             }
-          }}
-          onLoginEly={(u, p, t) =>
-            window.sredizemye.loginEly({ username: u, password: p, totpToken: t })
-          }
-          onLoginOffline={(u) => window.sredizemye.loginOffline(u)}
-          onOpenExternal={(url) => window.sredizemye.openExternal(url).catch(() => {})}
-        />
+            onLoginOffline={(u) => window.sredizemye.loginOffline(u)}
+            onOpenExternal={(url) => window.sredizemye.openExternal(url).catch(() => {})}
+          />
+        </Suspense>
       )}
 
       {settingsOpen && (
-        <SettingsModal
-          open={settingsOpen}
-          onClose={() => setSettingsOpen(false)}
-          settings={state.settings}
-          totalRamMb={state.totalRamMb}
-          recommendedRamMb={manifest?.recommendedRamMb ?? 6144}
-          isGameRunning={state.isGameRunning}
-          technicalInfo={{
-            profileName: manifest?.displayName ?? 'Средиземье',
-            minecraft: manifest?.minecraft ?? '1.21.1',
-            loaderLabel: formatLoaderLabel(
-              manifest?.loader.type ?? 'neoforge',
-              manifest?.loader.version ?? '21.1.268',
-            ),
-            javaMajor: manifest?.javaMajor ?? 21,
-            modCount,
-            installedVersion: state.installedVersion,
-            serverHost: activeServer.host,
-            serverPort: activeServer.port,
-            appVersion: state.appVersion,
-          }}
-          onSave={async (patch) => {
-            await window.sredizemye.updateSettings(patch);
-            showToast('Настройки сохранены');
-          }}
-          onApplyGraphicsPreset={handleApplyGraphicsPreset}
-          onRepair={handleRepairPack}
-          onExportDiagnostics={handleExportDiagnostics}
-          canOpenInstanceFolder={canOpenInstanceFolder}
-          onOpenFolder={() => window.sredizemye.openInstanceFolder().catch(() => {})}
-          onOpenScreenshotsGallery={() => setScreenshotsOpen(true)}
-          onToast={showToast}
-        />
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            settings={state.settings}
+            totalRamMb={state.totalRamMb}
+            recommendedRamMb={manifest?.recommendedRamMb ?? 6144}
+            isGameRunning={state.isGameRunning}
+            technicalInfo={{
+              profileName: manifest?.displayName ?? 'Средиземье',
+              minecraft: manifest?.minecraft ?? '1.21.1',
+              loaderLabel: formatLoaderLabel(
+                manifest?.loader.type ?? 'neoforge',
+                manifest?.loader.version ?? '21.1.268',
+              ),
+              javaMajor: manifest?.javaMajor ?? 21,
+              modCount,
+              installedVersion: state.installedVersion,
+              serverHost: activeServer.host,
+              serverPort: activeServer.port,
+              appVersion: state.appVersion,
+            }}
+            onSave={async (patch) => {
+              await window.sredizemye.updateSettings(patch);
+              showToast('Настройки сохранены');
+            }}
+            onApplyGraphicsPreset={handleApplyGraphicsPreset}
+            onRepair={handleRepairPack}
+            onExportDiagnostics={handleExportDiagnostics}
+            canOpenInstanceFolder={canOpenInstanceFolder}
+            onOpenFolder={() => window.sredizemye.openInstanceFolder().catch(() => {})}
+            onOpenScreenshotsGallery={() => setScreenshotsOpen(true)}
+            onToast={showToast}
+          />
+        </Suspense>
       )}
 
       {logsOpen && (
-        <LogsDrawer
-          open={logsOpen}
-          onClose={() => setLogsOpen(false)}
-          logs={logs}
-          onExportDiagnostics={handleExportDiagnostics}
-          onToast={showToast}
-        />
+        <Suspense fallback={null}>
+          <LogsDrawer
+            open={logsOpen}
+            onClose={() => setLogsOpen(false)}
+            logs={logs}
+            onExportDiagnostics={handleExportDiagnostics}
+            onToast={showToast}
+          />
+        </Suspense>
       )}
 
       {state.lastCrash && (
-        <CrashModal
-          crash={state.lastCrash}
-          onClose={handleClearCrash}
-          onExportDiagnostics={handleExportDiagnostics}
-          onRepair={handleRepairPack}
-          onApplyQuickFix={handleApplyCrashQuickFix}
-          onOpenLogs={() => setLogsOpen(true)}
-          onToast={showToast}
-        />
+        <Suspense fallback={null}>
+          <CrashModal
+            crash={state.lastCrash}
+            onClose={handleClearCrash}
+            onExportDiagnostics={handleExportDiagnostics}
+            onRepair={handleRepairPack}
+            onApplyQuickFix={handleApplyCrashQuickFix}
+            onOpenLogs={() => setLogsOpen(true)}
+            onToast={showToast}
+          />
+        </Suspense>
       )}
 
       {miniGameOpen && (

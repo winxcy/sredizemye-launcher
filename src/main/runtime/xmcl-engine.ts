@@ -783,15 +783,31 @@ export class XmclGameEngine {
     const userJvm = splitJvmArgs(params.customJvmArgs ?? '').filter((a) => !isDisallowedCustomJvmArg(a));
     const userSpecifiedGc = userJvm.some((a) => /^-XX:[+-]Use.*GC$/i.test(a));
     if (!userSpecifiedGc && params.manifest.javaMajor >= 21) {
-      extraJVMArgs.push('-XX:+UseZGC');
-      // `-XX:+ZGenerational` is needed on Java 21-22; generational ZGC is default in 23 and flag removed in 24+
-      if (params.manifest.javaMajor === 21 || params.manifest.javaMajor === 22) {
-        extraJVMArgs.push('-XX:+ZGenerational');
+      if (params.ramMb <= 4096) {
+        // On <= 4 GiB heaps, tuned G1GC uses less headroom & avoids Generational ZGC allocation stalls
+        extraJVMArgs.push(
+          '-XX:+UseG1GC',
+          '-XX:+UnlockExperimentalVMOptions',
+          '-XX:G1NewSizePercent=20',
+          '-XX:G1ReservePercent=20',
+          '-XX:MaxGCPauseMillis=50',
+          '-XX:G1HeapRegionSize=32M',
+        );
+      } else {
+        extraJVMArgs.push('-XX:+UseZGC');
+        // `-XX:+ZGenerational` is needed on Java 21-22; generational ZGC is default in 23 and flag removed in 24+
+        if (params.manifest.javaMajor === 21 || params.manifest.javaMajor === 22) {
+          extraJVMArgs.push('-XX:+ZGenerational');
+        }
       }
+      extraJVMArgs.push('-XX:+UseStringDeduplication', '-XX:+ExplicitGCInvokesConcurrent');
     }
     extraJVMArgs.push(...userJvm);
 
-    const minMemory = Math.min(2048, Math.max(1024, Math.floor(params.ramMb / 2)));
+    const minMemory =
+      params.ramMb >= 6144
+        ? Math.min(params.ramMb, 4096)
+        : Math.min(2048, Math.max(1024, Math.floor(params.ramMb / 2)));
     // Only pass the live Ely token when authlib-injector online auth is actually active!
     const effectiveToken = useElyOnline && params.accessToken ? params.accessToken : '0';
     const quickPlay =

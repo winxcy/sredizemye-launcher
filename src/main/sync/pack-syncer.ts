@@ -110,14 +110,28 @@ export class PackSyncer {
     return path.join(path.resolve(gameDir), '.srz-txn-backup');
   }
 
+  private installedManifestCache = new Map<string, { mtimeMs: number; size: number; manifest: PackManifest }>();
+
   getInstalledManifest(instanceId: string): PackManifest | null {
     try {
       const p = this.installedManifestPath(instanceId);
       if (fs.existsSync(p)) {
-        return JSON.parse(fs.readFileSync(p, 'utf8')) as PackManifest;
+        const st = fs.statSync(p);
+        const cached = this.installedManifestCache.get(instanceId);
+        if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+          return cached.manifest;
+        }
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as PackManifest;
+        this.installedManifestCache.set(instanceId, {
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          manifest: parsed,
+        });
+        return parsed;
       }
+      this.installedManifestCache.delete(instanceId);
     } catch {
-      // ignore
+      this.installedManifestCache.delete(instanceId);
     }
     return null;
   }
@@ -296,14 +310,35 @@ export class PackSyncer {
     let adoptedSeedCount = 0;
 
     // 1. Determine which files need updating (and adopt pre-existing seed-once files without overwriting!)
+    const prevFilesByPath = new Map<string, PackFileEntry>();
+    if (prevInstalled) {
+      for (const f of prevInstalled.files) {
+        prevFilesByPath.set(f.path, f);
+      }
+    }
+    const checkedSafeDirs = new Set<string>();
     const neededEntries: PackFileEntry[] = [];
+    const hashCandidates: Array<{ entry: PackFileEntry; targetAbs: string }> = [];
+
     for (const entry of manifest.files) {
-      assertNoSymlinkPath(gameDir, entry.path);
-      if (isUserPreservedPath(entry.path, manifest.userPreserved)) {
-        throw new Error(`Отклонена попытка записи в защищённый путь: ${entry.path}`);
+      const slashIdx = entry.path.lastIndexOf('/');
+      const parentRel = slashIdx > 0 ? entry.path.slice(0, slashIdx) : '';
+      if (parentRel && !checkedSafeDirs.has(parentRel)) {
+        assertNoSymlinkPath(gameDir, parentRel);
+        checkedSafeDirs.add(parentRel);
       }
       const targetAbs = path.join(gameDir, ...entry.path.split('/'));
       ensureInside(gameDir, targetAbs);
+      try {
+        if (fs.lstatSync(targetAbs).isSymbolicLink()) {
+          throw new Error(`Обнаружена символическая ссылка в защищённом пути: ${entry.path}`);
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      }
+      if (isUserPreservedPath(entry.path, manifest.userPreserved)) {
+        throw new Error(`Отклонена попытка записи в защищённый путь: ${entry.path}`);
+      }
 
       if (entry.policy === 'seed-once') {
         if (seededSet.has(entry.path)) continue;
@@ -322,14 +357,14 @@ export class PackSyncer {
         const st = fs.statSync(targetAbs);
         if (st.size === entry.size) {
           if (!opts.forceVerify && prevInstalled) {
-            const prevRec = prevInstalled.files.find((f) => f.path === entry.path);
+            const prevRec = prevFilesByPath.get(entry.path);
             if (prevRec && prevRec.sha256 === entry.sha256 && prevRec.size === entry.size) {
               matchesOnDisk = true;
             }
           }
           if (!matchesOnDisk) {
-            const hash = await sha256File(targetAbs);
-            matchesOnDisk = hash === entry.sha256.toLowerCase();
+            hashCandidates.push({ entry, targetAbs });
+            continue;
           }
         }
       }
@@ -337,6 +372,23 @@ export class PackSyncer {
       if (!matchesOnDisk) {
         neededEntries.push(entry);
       }
+    }
+
+    // Hash candidate files concurrently (up to 8 parallel streams) instead of serially
+    if (hashCandidates.length > 0) {
+      let nextIdx = 0;
+      const hashConcurrency = Math.min(8, hashCandidates.length);
+      await Promise.all(
+        Array.from({ length: hashConcurrency }, async () => {
+          while (nextIdx < hashCandidates.length) {
+            const item = hashCandidates[nextIdx++];
+            const hash = await sha256File(item.targetAbs);
+            if (hash !== item.entry.sha256.toLowerCase()) {
+              neededEntries.push(item.entry);
+            }
+          }
+        }),
+      );
     }
 
     // Deduplicate CAS downloads by sha256 so two identical files never race on the same object
@@ -454,7 +506,17 @@ export class PackSyncer {
     const seedPath = this.seededPath(manifest.instanceId);
     const jPath = this.journalPath(manifest.instanceId);
 
-    if (neededEntries.length > 0 || pathsToDelete.length > 0 || adoptedSeedCount > 0) {
+    const manifestUnchanged =
+      Boolean(prevInstalled) &&
+      prevInstalled!.version === manifest.version &&
+      prevInstalled!.sequence === manifest.sequence &&
+      prevInstalled!.files.length === manifest.files.length &&
+      neededEntries.length === 0 &&
+      pathsToDelete.length === 0 &&
+      adoptedSeedCount === 0;
+
+    if (!manifestUnchanged) {
+      if (neededEntries.length > 0 || pathsToDelete.length > 0 || adoptedSeedCount > 0) {
       opts.onProgress?.({
         stage: 'syncing-pack',
         message: 'Применение обновления сборки…',
@@ -523,6 +585,7 @@ export class PackSyncer {
         const instTmp = `${instPath}.tmp-${process.pid}`;
         fs.writeFileSync(instTmp, JSON.stringify(manifest, null, 2), 'utf8');
         renameSyncWithRetry(instTmp, instPath);
+        this.installedManifestCache.delete(manifest.instanceId);
         this.writeSeededSet(manifest.instanceId, seededSet);
 
         // Mark journal committed atomically before cleanup so crash during cleanup never rolls back!
@@ -534,13 +597,16 @@ export class PackSyncer {
         fs.rmSync(backupDir, { recursive: true, force: true });
         unlinkSyncWithRetry(jPath);
       } catch (err) {
+        this.installedManifestCache.delete(manifest.instanceId);
         this.recoverJournalIfNeeded(manifest.instanceId, gameDir);
         throw err;
       }
-    } else {
-      const instTmp = `${instPath}.tmp-${process.pid}`;
-      fs.writeFileSync(instTmp, JSON.stringify(manifest, null, 2), 'utf8');
-      renameSyncWithRetry(instTmp, instPath);
+      } else {
+        const instTmp = `${instPath}.tmp-${process.pid}`;
+        fs.writeFileSync(instTmp, JSON.stringify(manifest, null, 2), 'utf8');
+        renameSyncWithRetry(instTmp, instPath);
+        this.installedManifestCache.delete(manifest.instanceId);
+      }
     }
 
     // 5. Quarantine unknown/rogue `.jar` files in `mods/` into `mods-disabled/` — FAIL launch if locked!
@@ -578,8 +644,10 @@ export class PackSyncer {
       }
     }
 
-    // 6. GC old CAS cache objects (keep current + previous manifest objects)
-    this.gcCache([manifest, prevInstalled].filter(Boolean) as PackManifest[]);
+    // 6. GC old CAS cache objects only when manifest/files actually changed (skip on 0-change warm launch)
+    if (!manifestUnchanged || toDownload.length > 0) {
+      this.gcCache([manifest, prevInstalled].filter(Boolean) as PackManifest[]);
+    }
 
     opts.onProgress?.({
       stage: 'syncing-pack',

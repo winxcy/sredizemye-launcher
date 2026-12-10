@@ -10,6 +10,7 @@ interface HeroBackgroundProps {
   feedBaseUrl?: string;
   timeOfDayEnabled?: boolean;
   paused?: boolean;
+  unmountVideo?: boolean;
 }
 
 const HERO_MEDIA_CLASS =
@@ -41,12 +42,13 @@ function buildTimeOfDayVideoUrl(feedBaseUrl: string | undefined, phase: TimeOfDa
   return `${cleanBase}/branding/time-of-day/${phase}.webm`;
 }
 
-export const HeroBackground: React.FC<HeroBackgroundProps> = ({
+export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
   imageUrl,
   videoUrl,
   feedBaseUrl,
   timeOfDayEnabled = true,
   paused = false,
+  unmountVideo = false,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
@@ -56,17 +58,20 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = ({
   const [docHidden, setDocHidden] = useState<boolean>(
     typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
   );
+  const [winBlurred, setWinBlurred] = useState<boolean>(
+    typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? !document.hasFocus() : false,
+  );
   const [phase, setPhase] = useState<TimeOfDayPhase>(() => getLocalTimePhase());
 
-  // Periodically update local time-of-day phase when enabled
+  // Periodically update local time-of-day phase when enabled & not paused
   useEffect(() => {
-    if (!timeOfDayEnabled) return;
+    if (!timeOfDayEnabled || paused) return;
     setPhase(getLocalTimePhase());
     const id = setInterval(() => {
       setPhase(getLocalTimePhase());
     }, 5 * 60 * 1000);
     return () => clearInterval(id);
-  }, [timeOfDayEnabled]);
+  }, [timeOfDayEnabled, paused]);
 
   // Resolve static fallback image without re-downloading bundled fortress.jpg from remote
   const desiredImageSrc =
@@ -113,13 +118,20 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = ({
 
   // Once opaque video fade-in completes, unmount static fallback image to avoid double compositing
   useEffect(() => {
-    if (!videoReady || reducedMotion || !activeVideoSrc) {
+    if (!videoReady || reducedMotion || !activeVideoSrc || unmountVideo) {
       setHideStaticImg(false);
       return;
     }
     const id = setTimeout(() => setHideStaticImg(true), 550);
     return () => clearTimeout(id);
-  }, [videoReady, reducedMotion, activeVideoSrc]);
+  }, [videoReady, reducedMotion, activeVideoSrc, unmountVideo]);
+
+  useEffect(() => {
+    if (unmountVideo) {
+      setVideoReady(false);
+      setHideStaticImg(false);
+    }
+  }, [unmountVideo]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -130,13 +142,21 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = ({
   }, []);
 
   useEffect(() => {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const onVis = () => setDocHidden(document.visibilityState === 'hidden');
+    const onBlur = () => setWinBlurred(true);
+    const onFocus = () => setWinBlurred(false);
     document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
-  const shouldPause = paused || docHidden || reducedMotion;
+  const shouldPause = paused || docHidden || winBlurred || reducedMotion || unmountVideo;
 
   useEffect(() => {
     const el = videoRef.current;
@@ -184,7 +204,7 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = ({
         />
       )}
 
-      {!reducedMotion && activeVideoSrc && (
+      {!reducedMotion && !unmountVideo && activeVideoSrc && (
         <video
           ref={videoRef}
           key={activeVideoSrc}
@@ -213,4 +233,4 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = ({
       )}
     </>
   );
-};
+});

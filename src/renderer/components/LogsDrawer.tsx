@@ -32,10 +32,21 @@ function getLogKey(entry: LogEntry): number {
   return id;
 }
 
-function formatLocalTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(11, 19);
-  return d.toLocaleTimeString('ru-RU', { hour12: false });
+const TIME_FORMATTER = new Intl.DateTimeFormat('ru-RU', {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+});
+const formattedTimeCache = new WeakMap<LogEntry, string>();
+
+function formatLocalTime(entry: LogEntry): string {
+  const cached = formattedTimeCache.get(entry);
+  if (cached !== undefined) return cached;
+  const d = new Date(entry.ts);
+  const formatted = Number.isNaN(d.getTime()) ? entry.ts.slice(11, 19) : TIME_FORMATTER.format(d);
+  formattedTimeCache.set(entry, formatted);
+  return formatted;
 }
 
 export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagnostics, onToast }) => {
@@ -236,7 +247,7 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
                         : 'text-[#8ad0a4]'
                 }`}
               >
-                <span className="text-[#96a49d]">[{formatLocalTime(entry.ts)}]</span>{' '}
+                <span className="text-[#96a49d]">[{formatLocalTime(entry)}]</span>{' '}
                 <span className="text-[#b3c0b9]">[{entry.source}]</span>{' '}
                 {entry.level === 'error' && <span className="font-bold text-red-400">[Ошибка] </span>}
                 {entry.level === 'warn' && <span className="font-bold text-amber-400">[Предупр.] </span>}

@@ -25,7 +25,8 @@ export const VoiceChatPanel: React.FC<Props> = ({ voiceState, onBack }) => {
   const [micMuted, setMicMuted] = useState(false);
   const [micSpeaking, setMicSpeaking] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
-  const [speakerTimers, setSpeakerTimers] = useState<Record<string, number>>({});
+  const [speakerTimers, setSpeakerTimers] = useState<Record<string, boolean>>({});
+  const speakerLastSeenRef = useRef<Map<string, number>>(new Map());
   const [busyGroupId, setBusyGroupId] = useState<string | null>(null);
   const [requestedGroupId, setRequestedGroupId] = useState<string | null>(null);
 
@@ -54,7 +55,12 @@ export const VoiceChatPanel: React.FC<Props> = ({ voiceState, onBack }) => {
   useEffect(() => {
     const off = window.sredizemye.onVoiceAudio((senderUuid, pcmBytes) => {
       const normUuid = senderUuid.toLowerCase();
-      setSpeakerTimers((prev) => ({ ...prev, [normUuid]: Date.now() }));
+      const nowMs = Date.now();
+      const wasActive = speakerLastSeenRef.current.has(normUuid);
+      speakerLastSeenRef.current.set(normUuid, nowMs);
+      if (!wasActive) {
+        setSpeakerTimers((prev) => (prev[normUuid] ? prev : { ...prev, [normUuid]: true }));
+      }
 
       let ctx = playbackCtxRef.current;
       if (!ctx || ctx.state === 'closed') {
@@ -92,22 +98,26 @@ export const VoiceChatPanel: React.FC<Props> = ({ voiceState, onBack }) => {
     return off;
   }, []);
 
-  // Expire speaking indicator highlights smoothly
+  // Expire speaking indicator highlights smoothly without per-packet React re-renders
   useEffect(() => {
     const id = setInterval(() => {
+      const lastSeen = speakerLastSeenRef.current;
+      if (lastSeen.size === 0) return;
       const now = Date.now();
-      setSpeakerTimers((prev) => {
-        let changed = false;
-        const next: Record<string, number> = {};
-        for (const [k, ts] of Object.entries(prev)) {
-          if (now - ts < 450) {
-            next[k] = ts;
-          } else {
-            changed = true;
-          }
+      let changed = false;
+      for (const [k, ts] of lastSeen.entries()) {
+        if (now - ts >= 450) {
+          lastSeen.delete(k);
+          changed = true;
         }
-        return changed ? next : prev;
-      });
+      }
+      if (changed) {
+        const next: Record<string, boolean> = {};
+        for (const k of lastSeen.keys()) {
+          next[k] = true;
+        }
+        setSpeakerTimers(next);
+      }
     }, 200);
     return () => clearInterval(id);
   }, []);

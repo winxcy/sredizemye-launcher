@@ -1489,6 +1489,7 @@ if (!gotSingleLock) {
     orchestrator?.cancelLaunch().catch(() => {});
     orchestrator?.content.abortAndWaitAllInstalls().catch(() => {});
     orchestrator?.stopBackgroundPolling();
+    orchestrator?.logger.flushSync();
     destroyTray();
     localDevFeedServer?.close();
   });

@@ -39,10 +39,15 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/\bptl[ca]_[A-Za-z0-9]{10,}\b/g, '[REDACTED_PTERO_KEY]'],
 ];
 
+const SECRET_PRECHECK_RE =
+  /accessToken|password|totpToken|clientToken|githubToken|pterodactylApiKey|Authorization|gh[pous]_|github_pat_|ptl[ca]_/i;
+
 export function redactSecrets(input: string, dynamicSecrets: Iterable<string> = []): string {
   let out = input;
-  for (const [pattern, replacement] of SECRET_PATTERNS) {
-    out = out.replace(pattern, replacement);
+  if (SECRET_PRECHECK_RE.test(out)) {
+    for (const [pattern, replacement] of SECRET_PATTERNS) {
+      out = out.replace(pattern, replacement);
+    }
   }
   for (const sec of dynamicSecrets) {
     if (sec && sec.length >= 8 && out.includes(sec)) {
@@ -52,14 +57,23 @@ export function redactSecrets(input: string, dynamicSecrets: Iterable<string> = 
   return out;
 }
 
+const LOG_FLUSH_INTERVAL_MS = 200;
+const LOG_FLUSH_MAX_BYTES = 16 * 1024;
+
 export class LauncherLogger {
   private entries: LogEntry[] = [];
+  private entriesHead = 0;
   private listeners = new Set<(entry: LogEntry) => void>();
   private logFilePath: string | null = null;
   private logsDir: string | null = null;
   private writesSinceRotateCheck = 0;
   private dynamicSecrets = new Set<string>();
   private keyedSecrets = new Map<string, string>();
+  private cachedSecrets: string[] | null = [];
+  private pendingChunks: string[] = [];
+  private pendingBytes = 0;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private flushingAsync = false;
 
   constructor(logsDir?: string) {
     if (logsDir) {
@@ -83,12 +97,16 @@ export class LauncherLogger {
   }
 
   private allSecrets(): string[] {
-    return [...this.dynamicSecrets, ...this.keyedSecrets.values()];
+    if (this.cachedSecrets === null) {
+      this.cachedSecrets = [...this.dynamicSecrets, ...this.keyedSecrets.values()];
+    }
+    return this.cachedSecrets;
   }
 
   registerSecret(secret: string | null | undefined): void {
     if (secret && secret.length >= 8) {
       this.dynamicSecrets.add(secret);
+      this.cachedSecrets = null;
     }
   }
 
@@ -98,14 +116,17 @@ export class LauncherLogger {
     } else {
       this.keyedSecrets.delete(key);
     }
+    this.cachedSecrets = null;
   }
 
   clearSecret(key: string): void {
     this.keyedSecrets.delete(key);
+    this.cachedSecrets = null;
   }
 
   clearSecrets(): void {
     this.dynamicSecrets.clear();
+    this.cachedSecrets = null;
   }
 
   onLog(listener: (entry: LogEntry) => void): () => void {
@@ -114,7 +135,60 @@ export class LauncherLogger {
   }
 
   getRecent(): LogEntry[] {
-    return [...this.entries];
+    return this.entriesHead > 0 ? this.entries.slice(this.entriesHead) : [...this.entries];
+  }
+
+  private scheduleAsyncFlush(): void {
+    if (this.flushTimer || !this.logFilePath) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flushAsync();
+    }, LOG_FLUSH_INTERVAL_MS);
+    this.flushTimer.unref?.();
+  }
+
+  private flushAsync(): void {
+    if (this.flushingAsync || !this.logFilePath || this.pendingChunks.length === 0) return;
+    const payload = this.pendingChunks.join('');
+    this.pendingChunks.length = 0;
+    this.pendingBytes = 0;
+    this.flushingAsync = true;
+    const target = this.logFilePath;
+    if (this.writesSinceRotateCheck >= ROTATE_CHECK_EVERY) {
+      this.writesSinceRotateCheck = 0;
+      this.maybeRotateLog();
+    }
+    fs.promises
+      .appendFile(target, payload, 'utf8')
+      .catch(() => {
+        // best effort
+      })
+      .finally(() => {
+        this.flushingAsync = false;
+        if (this.pendingChunks.length > 0) {
+          this.scheduleAsyncFlush();
+        }
+      });
+  }
+
+  flushSync(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (!this.logFilePath || this.pendingChunks.length === 0) return;
+    const payload = this.pendingChunks.join('');
+    this.pendingChunks.length = 0;
+    this.pendingBytes = 0;
+    try {
+      if (this.writesSinceRotateCheck >= ROTATE_CHECK_EVERY) {
+        this.writesSinceRotateCheck = 0;
+        this.maybeRotateLog();
+      }
+      fs.appendFileSync(this.logFilePath, payload, 'utf8');
+    } catch {
+      // best effort
+    }
   }
 
   log(level: LogEntry['level'], source: string, text: string): void {
@@ -126,19 +200,26 @@ export class LauncherLogger {
       text: safe,
     };
     this.entries.push(entry);
-    if (this.entries.length > MAX_MEMORY_LOGS) {
-      this.entries.shift();
+    if (this.entries.length - this.entriesHead > MAX_MEMORY_LOGS) {
+      this.entriesHead++;
+      if (this.entriesHead >= MAX_MEMORY_LOGS) {
+        this.entries = this.entries.slice(this.entriesHead);
+        this.entriesHead = 0;
+      }
     }
     if (this.logFilePath) {
-      try {
-        this.writesSinceRotateCheck++;
-        if (this.writesSinceRotateCheck >= ROTATE_CHECK_EVERY) {
-          this.writesSinceRotateCheck = 0;
-          this.maybeRotateLog();
+      const line = `[${entry.ts}] [${level.toUpperCase()}] [${source}] ${safe}\n`;
+      this.writesSinceRotateCheck++;
+      this.pendingChunks.push(line);
+      this.pendingBytes += line.length;
+      if (this.pendingBytes >= LOG_FLUSH_MAX_BYTES) {
+        if (this.flushTimer) {
+          clearTimeout(this.flushTimer);
+          this.flushTimer = null;
         }
-        fs.appendFileSync(this.logFilePath, `[${entry.ts}] [${level.toUpperCase()}] [${source}] ${safe}\n`, 'utf8');
-      } catch {
-        // best effort
+        this.flushAsync();
+      } else {
+        this.scheduleAsyncFlush();
       }
     }
     for (const listener of this.listeners) {
@@ -173,6 +254,7 @@ export class LauncherLogger {
   }
 
   exportDiagnosticsZip(outputPath: string, gameDir: string, extraSummary: Record<string, unknown>): string {
+    this.flushSync();
     const zip = new AdmZip();
     const secrets = this.allSecrets();
     const summaryText = redactSecrets(JSON.stringify(extraSummary, null, 2), secrets);
@@ -182,7 +264,7 @@ export class LauncherLogger {
       const content = redactSecrets(readTailUtf8(this.logFilePath, MAX_DIAGNOSTICS_LOG_BYTES), secrets);
       zip.addFile('launcher.log', Buffer.from(content, 'utf8'));
     } else {
-      const mem = this.entries.map((e) => `[${e.ts}] [${e.level}] [${e.source}] ${e.text}`).join('\n');
+      const mem = this.getRecent().map((e) => `[${e.ts}] [${e.level}] [${e.source}] ${e.text}`).join('\n');
       zip.addFile('launcher.log', Buffer.from(redactSecrets(mem, secrets), 'utf8'));
     }
 

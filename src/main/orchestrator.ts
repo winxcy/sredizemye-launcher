@@ -420,8 +420,8 @@ export class LauncherOrchestrator {
     this.pollTimer = setInterval(() => {
       if (!this.isBusy && !this.currentGameProc) {
         this.checkForUpdates().catch(() => {});
+        this.pingServer().catch(() => {});
       }
-      this.pingServer().catch(() => {});
     }, NETWORK_TIMEOUTS.pollIntervalMs);
   }
 
@@ -446,8 +446,19 @@ export class LauncherOrchestrator {
     return () => this.stateListeners.delete(cb);
   }
 
+  private lastProgressEmitAt = 0;
+  private lastProgressStage: LaunchProgress['stage'] | null = null;
+
   private emitProgress(p: LaunchProgress): void {
     this.progress = p;
+    const now = Date.now();
+    const isTerminalOrStageChange =
+      p.stage !== this.lastProgressStage || p.percent >= 100 || p.percent <= 0 || p.stage === 'idle' || p.stage === 'running';
+    if (!isTerminalOrStageChange && now - this.lastProgressEmitAt < 80) {
+      return;
+    }
+    this.lastProgressEmitAt = now;
+    this.lastProgressStage = p.stage;
     for (const cb of this.progressListeners) {
       try {
         cb(p);
@@ -918,16 +929,19 @@ export class LauncherOrchestrator {
     const targetProfileId = this.settings.selectedProfileId;
     const feeds = this.getEffectiveFeeds();
 
-    try {
-      const bundle = await this.manifestService.fetchPackBundle(feeds, targetProfileId, {
+    const [packResult, launcherResult] = await Promise.allSettled([
+      this.manifestService.fetchPackBundle(feeds, targetProfileId, {
         allowCacheFallback: true,
-      });
+      }),
+      this.updater.checkForUpdate(feeds, this.opts.launcherManifestUrls ?? []),
+    ]);
 
-      // Discard stale poll results if user switched profile or started launching while fetch was in flight
-      if (gen !== this.selectionGeneration || this.isBusy) {
-        return this.getBootstrapState();
-      }
+    if (gen !== this.selectionGeneration || this.isBusy) {
+      return this.getBootstrapState();
+    }
 
+    if (packResult.status === 'fulfilled') {
+      const bundle = packResult.value;
       this.channel = bundle.channel;
       this.activeManifest = bundle.manifest;
       this.activeManifestSha256 = bundle.profileRef.manifestSha256;
@@ -941,8 +955,8 @@ export class LauncherOrchestrator {
         : null;
 
       this.updateDiff = computePackDiff(installed, bundle.manifest, bundle.fromCache);
-    } catch (err) {
-      if (gen !== this.selectionGeneration || this.isBusy) return this.getBootstrapState();
+    } else {
+      const err = packResult.reason;
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn('orchestrator', `Проверка обновлений сборки: ${msg}`);
       if (err instanceof LauncherUpdateRequiredError) {
@@ -957,13 +971,8 @@ export class LauncherOrchestrator {
       }
     }
 
-    try {
-      this.launcherUpdate = await this.updater.checkForUpdate(
-        feeds,
-        this.opts.launcherManifestUrls ?? [],
-      );
-    } catch {
-      // ignore
+    if (launcherResult.status === 'fulfilled') {
+      this.launcherUpdate = launcherResult.value;
     }
 
     this.emitState();
@@ -1220,10 +1229,16 @@ export class LauncherOrchestrator {
       const shouldPassElyToken = manifest.authMode === 'ely-online' && account.type === 'ely';
       if (shouldPassElyToken) {
         authlibJarPath = await this.gameEngine.ensureAuthlibInjector(bundle.engineLock, signal);
-        prefetchedMeta =
-          session.status === 'valid'
-            ? await this.auth.refreshPrefetchedAuthlibMeta()
-            : this.auth.getCachedPrefetchedAuthlibMeta();
+        const cachedMeta = this.auth.getCachedPrefetchedAuthlibMeta();
+        if (cachedMeta) {
+          prefetchedMeta = cachedMeta;
+          // Refresh cached Ely.by Yggdrasil metadata asynchronously without blocking launch!
+          if (session.status === 'valid') {
+            this.auth.refreshPrefetchedAuthlibMeta().catch(() => {});
+          }
+        } else if (session.status === 'valid') {
+          prefetchedMeta = await this.auth.refreshPrefetchedAuthlibMeta();
+        }
       }
       checkAborted();
 
