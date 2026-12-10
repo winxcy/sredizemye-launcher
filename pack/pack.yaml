@@ -23,14 +23,13 @@ profiles:
     wordmarkUrl: "https://winxcy.github.io/sredizemye-launcher/branding/wordmark-moss.png"
     announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Стройте дирижабли Create: Aeronautics, общайтесь в голосовом чате и исследуйте 3D-карту мира."
     changelog:
-      - "Оптимизация SSRD (48 чанков прорисовки дирижаблей) теперь автоматически применяется у всех игроков"
-      - "Клиентские настройки Create больше не сбрасываются при обновлении сборки"
-      - "Добавлены динамические фоны лаунчера по времени суток (рассвет, день, закат, ночь) и облегчённый логотип"
-      - "Исправлены текстуры прогресс-бара DrippyLoadingScreen, единый заголовок «Средиземье» и шаблон адреса кнопки входа"
-      - "Убран Distant Horizons для стабильно высокого FPS; сохранены Tectonic + Terralith, Xaero's Minimap и Joy of Painting"
+      - "Добавлены рюкзаки Backpacked (3.0.5 + Framework) с синхронизацией на сервере"
+      - "Добавлено динамическое освещение LambDynamicLights (совместимо с Sodium 0.8)"
+      - "Добавлен плавный зум WI Zoom (колесо мыши; клавишу можно переназначить в управлении)"
+      - "Оптимизация SSRD (48 чанков прорисовки дирижаблей) и серверный Anti-Xray"
     instanceId: sredizemye-s1-1.21.1
     copyUserPrefsFrom: null
-    version: "1.0.12"
+    version: "1.0.13"
     minecraft: "1.21.1"
     loader:
       type: neoforge      # neoforge | fabric | forge | vanilla

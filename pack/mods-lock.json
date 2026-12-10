@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-05T18:40:37.349Z",
+  "generatedAt": "2026-12-10T05:34:20.719Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -43,6 +43,17 @@
         ]
       },
       {
+        "path": "mods/WI-Zoom-1.6-MC1.21.1-NeoForge.jar",
+        "policy": "managed",
+        "size": 154879,
+        "sha256": "e603af2004d71bcb0b42e339c9297fd164219c608c02d32d76a1ac5988473d5f",
+        "sha1": "6b2079c846ffd0573a8fd9adf6e99b8325ab4ab6",
+        "urls": [
+          "https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/WI-Zoom-1.6-MC1.21.1-NeoForge.jar",
+          "https://github.com/Wurst-Imperium-MCX/WI-Zoom/releases/download/v1.6/WI-Zoom-1.6-MC1.21.1-NeoForge.jar"
+        ]
+      },
+      {
         "path": "mods/appleskin-neoforge-mc1.21-3.0.9.jar",
         "policy": "managed",
         "size": 75804,
@@ -60,6 +71,17 @@
         "sha1": "646dace27624ac08ad8d229fe15f6601a8b7fbb2",
         "urls": [
           "https://cdn.modrinth.com/data/lhGA9TYQ/versions/xGfBrBzj/architectury-13.0.12-neoforge.jar"
+        ]
+      },
+      {
+        "path": "mods/backpacked-neoforge-1.21.1-3.0.5.jar",
+        "policy": "managed",
+        "size": 1282359,
+        "sha256": "203f673ec7ea9e805ef10aff2725d770e0d9fba7add801dec5e31b312b419c01",
+        "sha1": "5c610383fc803d62825a2111e16ea01680bf25d9",
+        "urls": [
+          "https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/backpacked-neoforge-1.21.1-3.0.5.jar",
+          "https://mediafilez.forgecdn.net/files/7866/688/backpacked-neoforge-1.21.1-3.0.5.jar"
         ]
       },
       {
@@ -163,6 +185,17 @@
         ]
       },
       {
+        "path": "mods/framework-neoforge-1.21.1-0.13.11.jar",
+        "policy": "managed",
+        "size": 387334,
+        "sha256": "429ea90a162d7c25c1463ee60979e4d7b1ddb525d9384a3a2a2f45d70bda03f5",
+        "sha1": "e46eb138fbb13a12f37154fb4ec407d64b326475",
+        "urls": [
+          "https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/framework-neoforge-1.21.1-0.13.11.jar",
+          "https://mediafilez.forgecdn.net/files/7530/361/framework-neoforge-1.21.1-0.13.11.jar"
+        ]
+      },
+      {
         "path": "mods/geckolib-neoforge-1.21.1-4.9.6.jar",
         "policy": "managed",
         "size": 639024,
@@ -190,6 +223,16 @@
         "sha1": "97771eb287d5ac7fe667d1df9493d5e54c8ca1fa",
         "urls": [
           "https://cdn.modrinth.com/data/J81TRJWm/versions/stJDU839/konkrete_neoforge_1.9.9_MC_1.21.jar"
+        ]
+      },
+      {
+        "path": "mods/lambdynamiclights-4.8.12+1.21.1.jar",
+        "policy": "managed",
+        "size": 2023379,
+        "sha256": "2f772b6be0efbd7894fb5414a285261c7af301df6ea94596720053ef4722c7bf",
+        "sha1": "cd1eb6e8f291c73a8ab8c694634348a99b6678f3",
+        "urls": [
+          "https://cdn.modrinth.com/data/yBW8D80W/versions/bOIG2u1l/lambdynamiclights-4.8.12%2B1.21.1.jar"
         ]
       },
       {
