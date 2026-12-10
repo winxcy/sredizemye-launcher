@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-10T09:46:02.725Z",
+  "generatedAt": "2026-12-10T16:52:52.922Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -503,6 +503,16 @@
         "sha1": "e6e44dad18ace04a0fe7579a54af65a983a9b7bb",
         "urls": [
           "https://cdn.modrinth.com/data/qyVF9oeo/versions/FzWntP3D/sound-physics-remastered-neoforge-1.21.1-1.5.5.jar"
+        ]
+      },
+      {
+        "path": "mods/sredizemye-tab-1.0.0.jar",
+        "policy": "managed",
+        "size": 79002,
+        "sha256": "4090fdd6c56666aa332dedf9042983cbc146d62954e83913c86da4e5ce8cc533",
+        "sha1": "788135fb673ba0ef47d0467071e8180c8100d021",
+        "urls": [
+          "https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/sredizemye-tab-1.0.0.jar"
         ]
       },
       {
