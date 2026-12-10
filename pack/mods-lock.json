@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-10T17:38:06.949Z",
+  "generatedAt": "2026-12-10T18:01:28.213Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -506,13 +506,13 @@
         ]
       },
       {
-        "path": "mods/sredizemye-tab-1.0.2.jar",
+        "path": "mods/sredizemye-tab-2.0.0.jar",
         "policy": "managed",
-        "size": 78314,
-        "sha256": "55ec07402f385c0c5b68d52a89eb42a1f32696eb9cabd95d38503890fbb6b5a6",
-        "sha1": "c0a531e141a73d8161eeb5f9eff40627d65b0003",
+        "size": 77936,
+        "sha256": "b15c79942a453c1afa2c7d6605fe7bfabf46f005678ecc17140fa465a336f630",
+        "sha1": "f0cb625bf58c2295dbec6b603e2baf6837bf42e9",
         "urls": [
-          "https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/sredizemye-tab-1.0.2.jar"
+          "https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/sredizemye-tab-2.0.0.jar"
         ]
       },
       {
