@@ -128,6 +128,65 @@ export function validateCustomJvmArgs(raw: string): string[] {
  * never bare `ely.by`: when `yggdrasil.prefetched` is provided, authlib-injector skips ALI
  * header discovery (`X-Authlib-Injector-API-Location`) and uses the agent argument directly as apiRoot.
  */
+export function buildJvmGcArgs(params: {
+  javaMajor: number;
+  ramMb: number;
+  hostTotalRamMb: number;
+  hostCpuThreads: number;
+  userJvmArgs?: string[];
+}): { gcArgs: string[]; minMemory: number } {
+  const userJvm = params.userJvmArgs ?? [];
+  const userSpecifiedGc = userJvm.some((a) => /^-XX:[+-]Use.*GC$/i.test(a));
+  const isTightRamHost = params.hostTotalRamMb <= 9500 || params.ramMb <= 3584;
+  const isLowThreadCpu = params.hostCpuThreads > 0 && params.hostCpuThreads <= 4;
+  const gcArgs: string[] = [];
+
+  if (!userSpecifiedGc && params.javaMajor >= 21) {
+    // Use Generational ZGC only on >16 GiB hosts with >=8 GiB heap; on <=16 GiB PCs (especially laptops
+    // with integrated GPUs sharing system RAM) tuned G1GC keeps RSS much lower and prevents OS swapping!
+    if (params.ramMb <= 6144 || params.hostTotalRamMb <= 17000) {
+      const regionSize = params.ramMb <= 4096 ? '8M' : '16M';
+      gcArgs.push(
+        '-XX:+UseG1GC',
+        '-XX:+UnlockExperimentalVMOptions',
+        '-XX:G1NewSizePercent=20',
+        '-XX:G1ReservePercent=20',
+        '-XX:MaxGCPauseMillis=40',
+        `-XX:G1HeapRegionSize=${regionSize}`,
+      );
+      if (isTightRamHost) {
+        // Actively return unused committed heap pages back to Windows on <=8 GiB RAM laptops
+        gcArgs.push(
+          '-XX:MaxHeapFreeRatio=30',
+          '-XX:MinHeapFreeRatio=15',
+          '-XX:G1PeriodicGCInterval=30000',
+          '-XX:+G1PeriodicGCInvokesConcurrent',
+        );
+      }
+      if (isLowThreadCpu) {
+        // Prevent GC worker threads from starving the Render thread on 2-core / 4-thread CPUs
+        gcArgs.push('-XX:ParallelGCThreads=2', '-XX:ConcGCThreads=1');
+      }
+    } else {
+      gcArgs.push('-XX:+UseZGC');
+      // `-XX:+ZGenerational` is needed on Java 21-22; generational ZGC is default in 23 and flag removed in 24+
+      if (params.javaMajor === 21 || params.javaMajor === 22) {
+        gcArgs.push('-XX:+ZGenerational');
+      }
+    }
+    gcArgs.push('-XX:+UseStringDeduplication', '-XX:+ExplicitGCInvokesConcurrent');
+  }
+
+  // Keep initial -Xms lean: 1 GiB on <=8 GiB laptops / <=3.5 GiB heaps, 2 GiB on 4-6 GiB, 4 GiB on >=8 GiB
+  const minMemory = isTightRamHost
+    ? Math.min(params.ramMb, 1024)
+    : params.ramMb >= 8192
+      ? Math.min(params.ramMb, 4096)
+      : Math.min(2048, Math.max(1024, Math.floor(params.ramMb / 2)));
+
+  return { gcArgs, minMemory };
+}
+
 export function buildAuthlibJvmArgs(
   authlibJarPath: string,
   prefetchedElyMetaBase64?: string | null,
@@ -782,36 +841,16 @@ export class XmclGameEngine {
     }
 
     const userJvm = splitJvmArgs(params.customJvmArgs ?? '').filter((a) => !isDisallowedCustomJvmArg(a));
-    const userSpecifiedGc = userJvm.some((a) => /^-XX:[+-]Use.*GC$/i.test(a));
     const hostTotalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
-    if (!userSpecifiedGc && params.manifest.javaMajor >= 21) {
-      // Use Generational ZGC only on >16 GiB hosts with >=8 GiB heap; on <=16 GiB PCs (especially laptops
-      // with integrated GPUs sharing system RAM) tuned G1GC keeps RSS much lower and prevents OS swapping!
-      if (params.ramMb <= 6144 || hostTotalRamMb <= 17000) {
-        extraJVMArgs.push(
-          '-XX:+UseG1GC',
-          '-XX:+UnlockExperimentalVMOptions',
-          '-XX:G1NewSizePercent=20',
-          '-XX:G1ReservePercent=20',
-          '-XX:MaxGCPauseMillis=50',
-          '-XX:G1HeapRegionSize=32M',
-        );
-      } else {
-        extraJVMArgs.push('-XX:+UseZGC');
-        // `-XX:+ZGenerational` is needed on Java 21-22; generational ZGC is default in 23 and flag removed in 24+
-        if (params.manifest.javaMajor === 21 || params.manifest.javaMajor === 22) {
-          extraJVMArgs.push('-XX:+ZGenerational');
-        }
-      }
-      extraJVMArgs.push('-XX:+UseStringDeduplication', '-XX:+ExplicitGCInvokesConcurrent');
-    }
-    extraJVMArgs.push(...userJvm);
-
-    // Keep initial -Xms lean (2 GiB) on <=6 GiB allocations so Windows + iGPU aren't starved of free RAM
-    const minMemory =
-      params.ramMb >= 8192
-        ? Math.min(params.ramMb, 4096)
-        : Math.min(2048, Math.max(1024, Math.floor(params.ramMb / 2)));
+    const hostCpuThreads = Math.max(1, (os.cpus() || []).length);
+    const { gcArgs, minMemory } = buildJvmGcArgs({
+      javaMajor: params.manifest.javaMajor,
+      ramMb: params.ramMb,
+      hostTotalRamMb,
+      hostCpuThreads,
+      userJvmArgs: userJvm,
+    });
+    extraJVMArgs.push(...gcArgs, ...userJvm);
     // Only pass the live Ely token when authlib-injector online auth is actually active!
     const effectiveToken = useElyOnline && params.accessToken ? params.accessToken : '0';
     const quickPlay =

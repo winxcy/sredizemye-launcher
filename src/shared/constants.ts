@@ -95,6 +95,7 @@ export const BUILTIN_USER_PRESERVED: string[] = [
   '.srz-perf-opt-v1',
   '.srz-xaero-opt-v1',
   '.srz-xaero-opt-v2',
+  '.srz-ultra-weak-v1',
 ];
 
 export const NETWORK_TIMEOUTS = {
@@ -108,9 +109,16 @@ export const NETWORK_TIMEOUTS = {
 };
 
 export function createDefaultSettings(totalRamMb: number): LauncherSettings {
-  // Clamp sensible default RAM: 6 GB if >= 16 GB host, 4 GB if 8-12 GB, else half host RAM
+  // Clamp sensible default RAM: 6 GB if >= 16 GB host, 4 GB if >= 10 GB host,
+  // 3 GB on 8 GB laptops (prevents Windows 11 paging/swapping!), else half host RAM.
   const recommended =
-    totalRamMb >= 15000 ? 6144 : totalRamMb >= 7500 ? 4096 : Math.max(2048, Math.floor(totalRamMb / 2));
+    totalRamMb >= 15000
+      ? 6144
+      : totalRamMb >= 10000
+        ? 4096
+        : totalRamMb >= 7000
+          ? 3072
+          : Math.max(2048, Math.floor(totalRamMb / 2));
 
   return {
     ramMb: recommended,

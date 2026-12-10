@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import type { GraphicsPreset, WeakPcAdvice } from '../../shared/types';
 import { renameSyncWithRetry } from '../sync/mirror-net';
@@ -6,6 +7,26 @@ import { assertNoSymlinkSegments } from './game-content-config';
 
 export const BASELINE_OPT_MARKER = '.srz-perf-opt-v1';
 export const XAERO_OPT_MARKER = '.srz-xaero-opt-v2';
+export const ULTRA_WEAK_OPT_MARKER = '.srz-ultra-weak-v1';
+
+export interface PresetHardwareHints {
+  totalRamMb?: number;
+  cpuThreads?: number;
+}
+
+export function isUltraWeakHardware(hw: { totalRamMb: number; cpuThreads: number }): {
+  isUltraWeak: boolean;
+  isTightRam: boolean;
+  isLowThreadCpu: boolean;
+} {
+  const isTightRam = hw.totalRamMb > 0 && hw.totalRamMb <= 9500;
+  const isLowThreadCpu = hw.cpuThreads > 0 && hw.cpuThreads <= 4;
+  return {
+    isUltraWeak: isTightRam || isLowThreadCpu,
+    isTightRam,
+    isLowThreadCpu,
+  };
+}
 
 const VIRTUAL_GPU_RE =
   /virtual display|parsec|spacedesk|citrix|remote display|indirect display|meta virtual|oray|luminon/i;
@@ -423,28 +444,37 @@ export function applyBaselineWeakPcTuningOnce(gameDir: string): boolean {
 export function applyGraphicsPresetConfigs(
   gameDir: string,
   preset: GraphicsPreset,
+  hw?: PresetHardwareHints,
 ): { appliedAreas: string[] } {
   const appliedAreas: string[] = [];
+  const totalRamMb = hw?.totalRamMb ?? Math.floor(os.totalmem() / (1024 * 1024));
+  const cpuThreads = hw?.cpuThreads ?? Math.max(1, (os.cpus() || []).length);
+  const { isUltraWeak, isLowThreadCpu } = isUltraWeakHardware({ totalRamMb, cpuThreads });
 
   if (preset === 'low') {
+    const targetRd = isUltraWeak ? '6' : '8';
+    const targetSim = isUltraWeak ? '5' : '6';
+    const targetEntityDist = isUltraWeak ? '0.6' : '0.8';
     patchOptionsTxt(
       gameDir,
       {
         enableVsync: 'false',
         maxFps: '120',
-        renderDistance: '8',
-        simulationDistance: '6',
-        entityDistanceScaling: '0.8',
+        renderDistance: targetRd,
+        simulationDistance: targetSim,
+        entityDistanceScaling: targetEntityDist,
         graphicsMode: '1',
-        renderClouds: '"true"',
+        renderClouds: isUltraWeak ? '"fast"' : '"true"',
         particles: '1',
         entityShadows: 'true',
         mipmapLevels: '4',
-        biomeBlendRadius: '2',
+        biomeBlendRadius: isUltraWeak ? '1' : '2',
       },
       true,
     );
-    appliedAreas.push('options.txt (RD=8, Fancy, VSync выкл)');
+    appliedAreas.push(
+      `options.txt (RD=${targetRd}, Fancy, VSync выкл${isUltraWeak ? ', ультра-слабый ПК' : ''})`,
+    );
 
     patchJsonFile(
       gameDir,
@@ -456,9 +486,10 @@ export function applyGraphicsPresetConfigs(
           enable_vignette: true,
         },
         advanced: {
-          cpu_render_ahead_limit: 2,
+          cpu_render_ahead_limit: isLowThreadCpu ? 1 : 2,
         },
         performance: {
+          chunk_builder_threads: isLowThreadCpu ? 1 : 0,
           animate_only_visible_textures: true,
           use_entity_culling: true,
           use_fog_occlusion: true,
@@ -467,7 +498,7 @@ export function applyGraphicsPresetConfigs(
       },
       true,
     );
-    appliedAreas.push('Sodium');
+    appliedAreas.push(isLowThreadCpu ? 'Sodium (1 поток чанков)' : 'Sodium');
 
     patchTomlKeys(gameDir, ['config', 'lambdynlights.toml'], [
       { key: 'mode', value: '"fast"' },
@@ -530,7 +561,7 @@ export function applyGraphicsPresetConfigs(
         biome_blending: 'true',
         update_chunks: 'true',
         cave_mode_allowed: 'true',
-        map_writing_distance: '8',
+        map_writing_distance: isUltraWeak ? '6' : '8',
         cave_mode_depth: '20',
         terrain_slopes: '2',
         footsteps: 'true',
@@ -551,7 +582,7 @@ export function applyGraphicsPresetConfigs(
       ['config', 'xaero', 'minimap', 'profiles', 'default.cfg'],
       {
         minimap_biome_blending: 'true',
-        minimap_anti_aliasing: 'true',
+        minimap_anti_aliasing: isLowThreadCpu ? 'false' : 'true',
         radar_smooth_dots: 'true',
         minimap_cave_mode_allowed: 'true',
         minimap_cave_mode_depth: '20',
@@ -575,10 +606,10 @@ export function applyGraphicsPresetConfigs(
       { section: 'client', key: 'filterItemRenderDistance', value: '6.0' },
     ]);
     patchJsonFile(gameDir, ['config', 'entityculling.json'], {
-      tracingDistance: 64,
+      tracingDistance: isUltraWeak ? 48 : 64,
       solidLeaves: false,
     });
-    appliedAreas.push('Xaero / Flywheel / Sable / EntityCulling / SubtleEffects');
+    appliedAreas.push('Xaero / Flywheel / Sable / EntityCulling');
   } else if (preset === 'balanced') {
     patchOptionsTxt(
       gameDir,
@@ -610,6 +641,9 @@ export function applyGraphicsPresetConfigs(
         },
         advanced: {
           cpu_render_ahead_limit: 3,
+        },
+        performance: {
+          chunk_builder_threads: 0,
         },
       },
       true,
@@ -695,7 +729,7 @@ export function applyGraphicsPresetConfigs(
       ['config', 'xaero', 'minimap', 'profiles', 'default.cfg'],
       {
         minimap_biome_blending: 'true',
-        minimap_anti_aliasing: 'true',
+        minimap_anti_aliasing: isLowThreadCpu ? 'false' : 'true',
         radar_smooth_dots: 'true',
         minimap_cave_mode_allowed: 'true',
         minimap_cave_mode_depth: '20',
@@ -746,6 +780,9 @@ export function applyGraphicsPresetConfigs(
           weather_quality: 'DEFAULT',
           leaves_quality: 'DEFAULT',
           enable_vignette: true,
+        },
+        performance: {
+          chunk_builder_threads: 0,
         },
       },
       true,
@@ -822,6 +859,35 @@ export function applyGraphicsPresetConfigs(
     const xaeroMarkerPath = assertNoSymlinkSegments(gameDir, [XAERO_OPT_MARKER]);
     writeAtomicUtf8(xaeroMarkerPath, `preset=${preset}\nappliedAt=${new Date().toISOString()}\n`);
   }
+  if (preset === 'low' && isUltraWeak) {
+    const ultraMarkerPath = assertNoSymlinkSegments(gameDir, [ULTRA_WEAK_OPT_MARKER]);
+    writeAtomicUtf8(
+      ultraMarkerPath,
+      `preset=low\ntotalRamMb=${totalRamMb}\ncpuThreads=${cpuThreads}\nappliedAt=${new Date().toISOString()}\n`,
+    );
+  }
 
   return { appliedAreas };
+}
+
+/**
+ * One-time automatic migration for existing <=8 GiB RAM or <=4-thread CPU hosts that are already
+ * on the `low` preset (e.g. upgraded from v1.3.2-v1.3.5): updates RD 8->6, Sodium chunk threads=1,
+ * and ensures Xaero/EntityCulling match ultra-weak hardware without requiring a manual button click.
+ */
+export function applyUltraWeakMigrationOnce(
+  gameDir: string,
+  hw?: PresetHardwareHints,
+): boolean {
+  const totalRamMb = hw?.totalRamMb ?? Math.floor(os.totalmem() / (1024 * 1024));
+  const cpuThreads = hw?.cpuThreads ?? Math.max(1, (os.cpus() || []).length);
+  if (!isUltraWeakHardware({ totalRamMb, cpuThreads }).isUltraWeak) {
+    return false;
+  }
+  const markerPath = assertNoSymlinkSegments(gameDir, [ULTRA_WEAK_OPT_MARKER]);
+  if (fs.existsSync(markerPath)) {
+    return false;
+  }
+  applyGraphicsPresetConfigs(gameDir, 'low', { totalRamMb, cpuThreads });
+  return true;
 }

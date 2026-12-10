@@ -54,7 +54,9 @@ import {
 import {
   applyBaselineWeakPcTuningOnce,
   applyGraphicsPresetConfigs,
+  applyUltraWeakMigrationOnce,
   evaluateWeakPcHardware,
+  isUltraWeakHardware,
 } from './content/graphics-presets';
 import { AdminSecretsStore } from './admin/admin-secrets';
 import { AdminBridgeClient } from './admin/admin-bridge-client';
@@ -840,14 +842,19 @@ export class LauncherOrchestrator {
 
     try {
       const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
+      const cpuThreads = Math.max(1, (os.cpus() || []).length);
       const maxSafeRam = Math.max(2048, totalRamMb - 1024);
       const targetRamRaw =
         preset === 'low'
-          ? 4096
+          ? totalRamMb <= 9500
+            ? 3072
+            : 4096
           : preset === 'balanced'
             ? totalRamMb >= 15000
               ? 6144
-              : 4096
+              : totalRamMb <= 9500
+                ? 3072
+                : 4096
             : totalRamMb >= 15000
               ? 8192
               : 6144;
@@ -861,12 +868,14 @@ export class LauncherOrchestrator {
       }
 
       writeSsrdDistance(gameDir, ssrdDistance);
-      const presetPatch = applyGraphicsPresetConfigs(gameDir, preset);
+      const presetPatch = applyGraphicsPresetConfigs(gameDir, preset, { totalRamMb, cpuThreads });
 
       let shadersChanged: string | undefined;
       if (preset === 'low' || preset === 'balanced') {
-        if (readActiveShader(gameDir) !== null) {
-          setActiveShader(gameDir, null);
+        const hadActive = readActiveShader(gameDir) !== null;
+        // Always ensure enableShaders=false even when shaderPack is empty (prevents Iris overhead)
+        setActiveShader(gameDir, null);
+        if (hadActive) {
           shadersChanged = 'disabled';
         }
       } else {
@@ -1261,16 +1270,44 @@ export class LauncherOrchestrator {
         }
       }
 
-      // One-time zero-visual-loss baseline tuning (Xaero, SoundPhysics, SubtleEffects, ParticleRain, LambDynLights)
+      // One-time zero-visual-loss baseline tuning (Xaero, SoundPhysics, ParticleRain, LambDynLights)
       try {
         if (applyBaselineWeakPcTuningOnce(gameDir)) {
-          this.logger.info('sync', 'Применены базовые оптимизации клиентских конфигов (Xaero / SoundPhysics / SubtleEffects / ParticleRain).');
+          this.logger.info('sync', 'Применены базовые оптимизации клиентских конфигов (Xaero / SoundPhysics / ParticleRain).');
         }
       } catch (err) {
         this.logger.warn(
           'sync',
           `Не удалось применить базовые оптимизации конфигов: ${err instanceof Error ? err.message : String(err)}`,
         );
+      }
+
+      // One-time automatic migration for existing <=8 GiB RAM / <=4-thread CPU hosts on `low` preset:
+      // trims RAM 4 GB -> 3 GB (stops Windows 11 swapping), caps Sodium chunk builder threads to 1,
+      // lowers RD 8 -> 6, and ensures Iris enableShaders=false.
+      if (activePreset === 'low') {
+        try {
+          const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
+          const cpuThreads = Math.max(1, (os.cpus() || []).length);
+          const ultra = isUltraWeakHardware({ totalRamMb, cpuThreads });
+          if (ultra.isUltraWeak && applyUltraWeakMigrationOnce(gameDir, { totalRamMb, cpuThreads })) {
+            setActiveShader(gameDir, null);
+            if (ultra.isTightRam && this.settings.ramMb >= 4096) {
+              this.settings = { ...this.settings, ramMb: 3072 };
+              this.saveSettings();
+              this.emitState();
+            }
+            this.logger.info(
+              'sync',
+              `Применена авто-оптимизация для слабого ПК (${totalRamMb} МиБ RAM, ${cpuThreads} потоков): RAM=${this.settings.ramMb} МиБ, RD=6, Sodium chunk_builder_threads=${ultra.isLowThreadCpu ? 1 : 0}.`,
+            );
+          }
+        } catch (err) {
+          this.logger.warn(
+            'sync',
+            `Не удалось применить авто-оптимизацию для ≤8 ГБ / ≤4 потоков: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
 
       try {

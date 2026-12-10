@@ -617,7 +617,9 @@ export const App: React.FC = () => {
       const res = await window.sredizemye.applyGraphicsPreset('low');
       if (!mountedRef.current) return;
       if (res.ok) {
-        showToast('Пресет «Слабый ПК» применён (4 ГБ RAM, RD 8, VSync выкл)');
+        showToast(
+          `Пресет «Слабый ПК» применён (${Math.round(res.ramMb / 1024)} ГБ RAM, без VSync/шейдеров)`,
+        );
       } else {
         showToast(res.error || 'Не удалось применить пресет «Слабый ПК»');
       }

@@ -33,13 +33,16 @@ import { isUserPreservedPath } from '../src/main/sync/manifest';
 import {
   applyBaselineWeakPcTuningOnce,
   applyGraphicsPresetConfigs,
+  applyUltraWeakMigrationOnce,
   BASELINE_OPT_MARKER,
   evaluateWeakPcHardware,
   patchJsonFile,
   patchOptionsTxt,
   patchTomlKeys,
+  ULTRA_WEAK_OPT_MARKER,
   XAERO_OPT_MARKER,
 } from '../src/main/content/graphics-presets';
+import { buildJvmGcArgs } from '../src/main/runtime/xmcl-engine';
 import type { DiagReportPayload, DiagReportSummary } from '../src/shared/types';
 import type { ElyAuthService } from '../src/main/auth/ely-yggdrasil';
 
@@ -666,7 +669,7 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     expect(applyBaselineWeakPcTuningOnce(gameDir)).toBe(false);
 
     // 2. Low preset tunes options.txt (keeping keybinds/lang + Fancy visuals) + Sodium + mods
-    const lowRes = applyGraphicsPresetConfigs(gameDir, 'low');
+    const lowRes = applyGraphicsPresetConfigs(gameDir, 'low', { totalRamMb: 16384, cpuThreads: 12 });
     expect(lowRes.appliedAreas.length).toBeGreaterThanOrEqual(2);
     const optsAfterLow = fs.readFileSync(path.join(gameDir, 'options.txt'), 'utf8');
     expect(optsAfterLow).toContain('lang:ru_ru');
@@ -763,5 +766,105 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     });
     expect(gt730?.recommendedPreset).toBe('low');
     expect(gt730?.reason).toContain('Слабая видеокарта');
+  });
+
+  it('adapts JVM GC, RAM defaults, and Sodium/Xaero low preset for <=8 GB RAM / <=4-thread CPUs without degrading 16 GB PCs', () => {
+    // 1. Default RAM sizing prevents swapping on 8 GB Windows 11 laptops
+    expect(createDefaultSettings(7885).ramMb).toBe(3072);
+    expect(createDefaultSettings(12288).ramMb).toBe(4096);
+    expect(createDefaultSettings(16384).ramMb).toBe(6144);
+
+    // 2. JVM GC args: Malanq (8 GB RAM, 4 threads, 3 GB heap)
+    const malanqGc = buildJvmGcArgs({
+      javaMajor: 21,
+      ramMb: 3072,
+      hostTotalRamMb: 7885,
+      hostCpuThreads: 4,
+    });
+    expect(malanqGc.minMemory).toBe(1024);
+    expect(malanqGc.gcArgs).toContain('-XX:+UseG1GC');
+    expect(malanqGc.gcArgs).toContain('-XX:G1HeapRegionSize=8M');
+    expect(malanqGc.gcArgs).toContain('-XX:G1PeriodicGCInterval=30000');
+    expect(malanqGc.gcArgs).toContain('-XX:ParallelGCThreads=2');
+    expect(malanqGc.gcArgs).toContain('-XX:ConcGCThreads=1');
+
+    // 3. JVM GC args: t0nuki (16 GB RAM, 12 threads, 4 GB heap)
+    const tonukiGc = buildJvmGcArgs({
+      javaMajor: 21,
+      ramMb: 4096,
+      hostTotalRamMb: 15706,
+      hostCpuThreads: 12,
+    });
+    expect(tonukiGc.minMemory).toBe(2048);
+    expect(tonukiGc.gcArgs).toContain('-XX:+UseG1GC');
+    expect(tonukiGc.gcArgs).toContain('-XX:G1HeapRegionSize=8M');
+    expect(tonukiGc.gcArgs).not.toContain('-XX:ConcGCThreads=1');
+    expect(tonukiGc.gcArgs).not.toContain('-XX:G1PeriodicGCInterval=30000');
+
+    // 4. JVM GC args: 32 GB RAM / 8 GB heap -> Generational ZGC
+    const highEndGc = buildJvmGcArgs({
+      javaMajor: 21,
+      ramMb: 8192,
+      hostTotalRamMb: 32768,
+      hostCpuThreads: 16,
+    });
+    expect(highEndGc.minMemory).toBe(4096);
+    expect(highEndGc.gcArgs).toContain('-XX:+UseZGC');
+    expect(highEndGc.gcArgs).toContain('-XX:+ZGenerational');
+
+    // 5. User custom GC override is respected
+    const customGc = buildJvmGcArgs({
+      javaMajor: 21,
+      ramMb: 4096,
+      hostTotalRamMb: 7885,
+      hostCpuThreads: 4,
+      userJvmArgs: ['-XX:+UseParallelGC'],
+    });
+    expect(customGc.gcArgs).toEqual([]);
+
+    // 6. Preset configs: ultra-weak (7885 MB / 4 threads) gets RD 6 + chunk_builder_threads=1 while keeping Fancy + Xaero relief
+    const ultraDir = mkTmpDir('srz-ultra-');
+    fs.mkdirSync(path.join(ultraDir, 'config', 'xaero', 'world-map', 'profiles'), { recursive: true });
+    fs.mkdirSync(path.join(ultraDir, 'config', 'xaero', 'minimap', 'profiles'), { recursive: true });
+    fs.writeFileSync(path.join(ultraDir, 'options.txt'), 'renderDistance:8\ngraphicsMode:1\n', 'utf8');
+    fs.writeFileSync(
+      path.join(ultraDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'),
+      'terrain_slopes = 2\nmap_writing_distance = 8\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(ultraDir, 'config', 'xaero', 'minimap', 'profiles', 'default.cfg'),
+      'minimap_terrain_slopes = 2\nminimap_anti_aliasing = true\n',
+      'utf8',
+    );
+
+    expect(applyUltraWeakMigrationOnce(ultraDir, { totalRamMb: 7885, cpuThreads: 4 })).toBe(true);
+    expect(fs.existsSync(path.join(ultraDir, ULTRA_WEAK_OPT_MARKER))).toBe(true);
+    expect(applyUltraWeakMigrationOnce(ultraDir, { totalRamMb: 7885, cpuThreads: 4 })).toBe(false);
+
+    const ultraOpts = fs.readFileSync(path.join(ultraDir, 'options.txt'), 'utf8');
+    expect(ultraOpts).toContain('renderDistance:6');
+    expect(ultraOpts).toContain('simulationDistance:5');
+    expect(ultraOpts).toContain('graphicsMode:1');
+    expect(ultraOpts).toContain('mipmapLevels:4');
+    const ultraSodium = JSON.parse(fs.readFileSync(path.join(ultraDir, 'config', 'sodium-options.json'), 'utf8'));
+    expect(ultraSodium.performance.chunk_builder_threads).toBe(1);
+    expect(ultraSodium.advanced.cpu_render_ahead_limit).toBe(1);
+    expect(ultraSodium.quality.leaves_quality).toBe('DEFAULT');
+    expect(fs.readFileSync(path.join(ultraDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'), 'utf8')).toContain('terrain_slopes = 2');
+    expect(fs.readFileSync(path.join(ultraDir, 'config', 'xaero', 'minimap', 'profiles', 'default.cfg'), 'utf8')).toContain('minimap_anti_aliasing = false');
+
+    // Switching back to balanced resets chunk_builder_threads to 0
+    applyGraphicsPresetConfigs(ultraDir, 'balanced', { totalRamMb: 7885, cpuThreads: 4 });
+    const balSodium = JSON.parse(fs.readFileSync(path.join(ultraDir, 'config', 'sodium-options.json'), 'utf8'));
+    expect(balSodium.performance.chunk_builder_threads).toBe(0);
+
+    // 7. 16 GB / 12-thread weak GPU (t0nuki) keeps RD 8 & chunk_builder_threads=0 and does NOT run ultra-weak migration
+    const tonukiDir = mkTmpDir('srz-tonuki-');
+    expect(applyUltraWeakMigrationOnce(tonukiDir, { totalRamMb: 15706, cpuThreads: 12 })).toBe(false);
+    applyGraphicsPresetConfigs(tonukiDir, 'low', { totalRamMb: 15706, cpuThreads: 12 });
+    expect(fs.readFileSync(path.join(tonukiDir, 'options.txt'), 'utf8')).toContain('renderDistance:8');
+    const tonukiSodium = JSON.parse(fs.readFileSync(path.join(tonukiDir, 'config', 'sodium-options.json'), 'utf8'));
+    expect(tonukiSodium.performance.chunk_builder_threads).toBe(0);
   });
 });

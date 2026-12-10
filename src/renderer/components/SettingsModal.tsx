@@ -61,7 +61,7 @@ const MIRROR_OPTIONS: Array<{ id: MirrorMode; label: string; hint: string }> = [
 ];
 
 const PRESET_OPTIONS: Array<{ id: GraphicsPreset; label: string; hint: string }> = [
-  { id: 'low', label: 'Слабый ПК', hint: 'Макс. FPS · RD 8 · без VSync/шейдеров · лёгкие моды' },
+  { id: 'low', label: 'Слабый ПК', hint: 'Макс. FPS · адаптивно под RAM/CPU · без VSync/шейдеров' },
   { id: 'balanced', label: 'Баланс', hint: 'Оптимум · RD 10 · без VSync · SSRD 48 · оптимиз. моды' },
   { id: 'shaders', label: 'Шейдеры', hint: 'Больше RAM · RD 12 · шейдеры Iris' },
 ];
