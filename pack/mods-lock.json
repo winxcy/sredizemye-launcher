@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-10T19:25:15.500Z",
+  "generatedAt": "2026-12-10T20:05:56.685Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -60,16 +60,6 @@
         "sha1": "328f31441b8f439681a9e58bc3a9e9a8735a8ed0",
         "urls": [
           "https://cdn.modrinth.com/data/fJ183v3D/versions/1yrCelAs/SSRD-2.1.1-beta-1.21.1.jar"
-        ]
-      },
-      {
-        "path": "mods/SubtleEffects-neoforge-1.21.1-1.15.3.jar",
-        "policy": "managed",
-        "size": 3477966,
-        "sha256": "514959b570a7bf60a48a7fff6ca5dfe45c682a9bbe2b5ff4f4e5ca4154a4f0d5",
-        "sha1": "886b352836f2453ed73e6b7b3142fdf34a6cdd72",
-        "urls": [
-          "https://cdn.modrinth.com/data/4q8UOK1d/versions/1Cj3QYAu/SubtleEffects-neoforge-1.21.1-1.15.3.jar"
         ]
       },
       {
@@ -266,16 +256,6 @@
         ]
       },
       {
-        "path": "mods/fzzy_config-0.7.7+fix1+1.21+neoforge.jar",
-        "policy": "managed",
-        "size": 2392720,
-        "sha256": "414782aba00502349da192c1affcd4cbaf653119ec26605453f1b0690b3f8cc5",
-        "sha1": "aa04a2ddbce2f50b21d667d2f3e589f9e043e472",
-        "urls": [
-          "https://cdn.modrinth.com/data/hYykXjDp/versions/jRuOkBAG/fzzy_config-0.7.7%2Bfix1%2B1.21%2Bneoforge.jar"
-        ]
-      },
-      {
         "path": "mods/geckolib-neoforge-1.21.1-4.9.6.jar",
         "policy": "managed",
         "size": 639024,
@@ -313,16 +293,6 @@
         "sha1": "97771eb287d5ac7fe667d1df9493d5e54c8ca1fa",
         "urls": [
           "https://cdn.modrinth.com/data/J81TRJWm/versions/stJDU839/konkrete_neoforge_1.9.9_MC_1.21.jar"
-        ]
-      },
-      {
-        "path": "mods/kotlinforforge-5.13.0-all.jar",
-        "policy": "managed",
-        "size": 7364729,
-        "sha256": "1aa52c3e992d8ee4d1b9e9bdb0c62bf7ad03845195136d63f312ade6f30809de",
-        "sha1": "b1d5563f4e3db9ec4a4a2b371560aa171d6de237",
-        "urls": [
-          "https://cdn.modrinth.com/data/ordsPcFz/versions/9ZlVvei8/kotlinforforge-5.13.0-all.jar"
         ]
       },
       {

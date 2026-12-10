@@ -23,6 +23,7 @@ profiles:
     wordmarkUrl: "https://winxcy.github.io/sredizemye-launcher/branding/wordmark-moss.png"
     announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Стройте дирижабли Create: Aeronautics, общайтесь в голосовом чате и исследуйте 3D-карту мира."
     changelog:
+      - "Чистка графики и фикс Create (v1.0.23): удалён Subtle Effects (+ неиспользуемые fzzy_config и KotlinForForge, минус ~13 МБ и лишняя нагрузка на CPU) и исправлено отображение текстур Хранилища предметов Create (Item Vault) и других модовых блоков в MoreCulling"
       - "Оптимизация под слабые ПК и встройки (v1.0.22): снижена нагрузка Subtle Effects, Particle Rain, Sound Physics и LambDynamicLights; в лаунчере v1.3.2 добавлена автоматическая оптимизация Xaero World Map/Minimap (убраны фризы glMapBuffer), переход на экономичный G1GC для ПК ≤16 ГБ RAM и полная настройка графики по пресету «Слабый ПК»"
       - "Sredizemye TAB 2.1.1: исправлен учёт фоновых циклов ZGC в счётчике пауз GC (показываются только реальные STW-паузы)"
       - "БТ-телеметрия производительности: Sredizemye TAB 2.1.x (zero-GC замер FPS, 1% low, фризов, GC, RAM и команда /perfreport [spark]) + клиентский профилировщик Spark 1.10.124"
@@ -31,7 +32,7 @@ profiles:
       - "Атмосферные эффекты и звук: Subtle Effects, Particle Rain, Sound Physics Remastered и Presence Footsteps; объёмные скины 3D Skin Layers + Not Enough Animations; шейдеры Iris 1.8.14 + Colorwheel 1.3.3"
     instanceId: sredizemye-s1-1.21.1
     copyUserPrefsFrom: null
-    version: "1.0.22"
+    version: "1.0.23"
     minecraft: "1.21.1"
     loader:
       type: neoforge      # neoforge | fabric | forge | vanilla

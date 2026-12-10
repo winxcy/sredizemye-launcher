@@ -684,8 +684,9 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     expect(patchTomlKeys(gameDir, ['config', 'subtle_effects', 'entities.toml'], [{ section: 'dustClouds', key: 'playerRunning', value: 'true' }])).toBe(true);
     expect(patchJsonFile(gameDir, ['config', 'sodium-options.json'], { advanced: { cpu_render_ahead_limit: 1 } })).toBe(true);
 
-    // 4. Verify NO file under pack/seed-once collides with BUILTIN_USER_PRESERVED!
+    // 4. Verify NO file under pack/seed-once or pack/managed collides with BUILTIN_USER_PRESERVED!
     const seedRoot = path.resolve(__dirname, '..', 'pack', 'seed-once');
+    const managedRoot = path.resolve(__dirname, '..', 'pack', 'managed');
     const walk = (dir: string, relBase = ''): string[] => {
       const out: string[] = [];
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -696,8 +697,13 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
       return out;
     };
     const seedFiles = walk(seedRoot);
-    expect(seedFiles.length).toBeGreaterThanOrEqual(7);
+    expect(seedFiles.length).toBeGreaterThanOrEqual(5);
     for (const rel of seedFiles) {
+      expect(isUserPreservedPath(rel, BUILTIN_USER_PRESERVED)).toBe(false);
+    }
+    const managedFiles = walk(managedRoot);
+    expect(managedFiles).toContain('config/moreculling.toml');
+    for (const rel of managedFiles) {
       expect(isUserPreservedPath(rel, BUILTIN_USER_PRESERVED)).toBe(false);
     }
   });
