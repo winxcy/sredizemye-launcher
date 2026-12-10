@@ -274,6 +274,16 @@ export class LauncherLogger {
       zip.addFile('minecraft-latest.log', Buffer.from(redactSecrets(raw, secrets), 'utf8'));
     }
 
+    const perfTelemetry = path.join(gameDir, 'sredizemye-perf-telemetry.json');
+    if (fs.existsSync(perfTelemetry)) {
+      try {
+        const raw = readTailUtf8(perfTelemetry, 512 * 1024);
+        zip.addFile('sredizemye-perf-telemetry.json', Buffer.from(redactSecrets(raw, secrets), 'utf8'));
+      } catch {
+        // ignore unreadable telemetry
+      }
+    }
+
     const crashDir = path.join(gameDir, 'crash-reports');
     if (fs.existsSync(crashDir)) {
       const crashes = fs

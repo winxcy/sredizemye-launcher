@@ -8,6 +8,9 @@ import type {
   CrashDiagnosis,
   CrashQuickFix,
   CrashQuickFixId,
+  DiagPreviewInfo,
+  DiagSubmitRequest,
+  DiagSubmitResult,
   EngineLock,
   GraphicsPreset,
   GraphicsPresetResult,
@@ -51,6 +54,11 @@ import { AdminSecretsStore } from './admin/admin-secrets';
 import { AdminBridgeClient } from './admin/admin-bridge-client';
 import { AdminGitHubPublisher } from './admin/admin-github-publisher';
 import { PterodactylClient } from './admin/pterodactyl-client';
+import {
+  buildDiagnosticsPreview,
+  collectDiagnosticsReport,
+} from './diag/diagnostics-collector';
+import { uploadDiagnosticsReport } from './diag/diag-uploader';
 
 export interface OrchestratorOptions {
   dataDir: string;
@@ -237,6 +245,8 @@ export class LauncherOrchestrator {
   };
 
   private currentGameProc: ChildProcess | null = null;
+  private lastGameStartedAtMs = 0;
+  private lastAutoDiagSentAtMs = 0;
   private userKilledGame = false;
   private killEscalationTimer: NodeJS.Timeout | null = null;
   private gameWindowReady = false;
@@ -1296,6 +1306,7 @@ export class LauncherOrchestrator {
             this.killEscalationTimer = null;
           }
           const wasUserKill = this.userKilledGame;
+          const startedAt = this.lastGameStartedAtMs;
           this.userKilledGame = false;
           this.currentGameProc = null;
           this.gameWindowReady = false;
@@ -1340,10 +1351,26 @@ export class LauncherOrchestrator {
             });
           }
           this.emitState();
+
+          const sessionDurationMs = startedAt > 0 ? Date.now() - startedAt : 0;
+          if (
+            this.settings.btTelemetryAutoSend &&
+            this.auth.getCurrentAccount()?.type === 'ely' &&
+            (isAbnormalExit || sessionDurationMs >= 20_000) &&
+            Date.now() - this.lastAutoDiagSentAtMs >= 60_000
+          ) {
+            this.lastAutoDiagSentAtMs = Date.now();
+            this.submitDiagnosticsReport({
+              trigger: isAbnormalExit ? 'crash' : 'auto-session',
+              category: isAbnormalExit ? 'crash' : 'other',
+              note: isAbnormalExit ? 'Автоматический краш-отчёт БТ' : 'Автоотправка БТ-телеметрии после сессии',
+            }).catch(() => {});
+          }
         },
       });
 
       this.currentGameProc = proc;
+      this.lastGameStartedAtMs = Date.now();
       this.launchAbort = null;
       this.emitProgress({
         stage: 'running',
@@ -1382,6 +1409,44 @@ export class LauncherOrchestrator {
       this.emitState();
       return { ok: false, error: msg };
     }
+  }
+
+  async getDiagnosticsPreview(): Promise<DiagPreviewInfo> {
+    const gameDir = this.getInstanceGameDir();
+    const account = this.auth.getCurrentAccount();
+    const bluemapUrl = this.activeManifest?.server?.bluemapUrl ?? DEFAULT_SERVER.bluemapUrl;
+    return buildDiagnosticsPreview({
+      gameDir,
+      settings: this.settings,
+      lastCrash: this.lastCrash,
+      account: account ? { type: account.type, username: account.username } : null,
+      hasServerEndpoint: Boolean(bluemapUrl),
+    });
+  }
+
+  async submitDiagnosticsReport(req: DiagSubmitRequest): Promise<DiagSubmitResult> {
+    const gameDir = this.getInstanceGameDir();
+    const bluemapUrl = this.activeManifest?.server?.bluemapUrl ?? DEFAULT_SERVER.bluemapUrl;
+    const token = this.tokenStore.getAccessToken();
+    const report = await collectDiagnosticsReport({
+      gameDir,
+      logger: this.logger,
+      appVersion: this.opts.appVersion,
+      settings: this.settings,
+      manifest: this.activeManifest,
+      lastCrash: this.lastCrash,
+      trigger: req.trigger ?? (req.category === 'crash' ? 'crash' : 'manual'),
+      category: req.category ?? 'other',
+      note: req.note ?? '',
+      sparkUrlOverride: req.sparkUrl,
+      extraSecrets: token ? [token] : [],
+    });
+    return uploadDiagnosticsReport({
+      bluemapUrl,
+      auth: this.auth,
+      logger: this.logger,
+      report,
+    });
   }
 
   exportDiagnostics(destZipPath: string): string {

@@ -89,6 +89,7 @@ export const BUILTIN_USER_PRESERVED: string[] = [
   'screenshots/**',
   'saves/**',
   'schematics/**',
+  'sredizemye-perf-telemetry.json',
 ];
 
 export const NETWORK_TIMEOUTS = {
@@ -118,5 +119,6 @@ export function createDefaultSettings(totalRamMb: number): LauncherSettings {
     quickPlayOnLaunch: false,
     graphicsPreset: 'balanced',
     timeOfDayBackground: true,
+    btTelemetryAutoSend: false,
   };
 }

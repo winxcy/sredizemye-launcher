@@ -158,6 +158,7 @@ export interface LauncherSettings {
   quickPlayOnLaunch?: boolean;
   graphicsPreset?: GraphicsPresetSetting;
   timeOfDayBackground?: boolean;
+  btTelemetryAutoSend?: boolean;
 }
 
 export type LaunchStage =
@@ -649,6 +650,238 @@ export interface AdminPterodactylBackup {
   createdAt: string;
 }
 
+export type DiagReportTrigger = 'manual' | 'crash' | 'auto-session';
+export type DiagReportCategory =
+  | 'low-fps'
+  | 'stutters'
+  | 'crash'
+  | 'slow-load'
+  | 'contraptions'
+  | 'other';
+
+export interface DiagHardwareGpu {
+  name: string;
+  driverVersion?: string;
+  vramMb?: number;
+}
+
+export interface DiagHardwareInfo {
+  platform: string;
+  release: string;
+  arch: string;
+  cpuModel: string;
+  cpuCores: number;
+  cpuSpeedMhz: number;
+  ramTotalMb: number;
+  ramFreeMb: number;
+  ramAllocatedMb: number;
+  gpus: DiagHardwareGpu[];
+  primaryGpu: string;
+  physicalGpusSummary: string;
+}
+
+export interface DiagTimelinePoint {
+  tsMs: number;
+  avgFps: number;
+  onePercentLowFps: number;
+  stutter100ms: number;
+  heapUsedMb: number;
+  entityCount: number;
+  particleCount: number;
+  dimension: string;
+}
+
+export interface DiagPerformanceSnapshot {
+  schema?: number;
+  capturedAtMs?: number;
+  sessionStartedAtMs?: number;
+  sessionDurationSec?: number;
+  firstWorldJoinMs?: number;
+  avgFps: number;
+  sessionAvgFps?: number;
+  currentFps?: number;
+  onePercentLowFps: number;
+  zeroPointOneLowFps?: number;
+  p50FrameMs?: number;
+  p95FrameMs?: number;
+  p99FrameMs: number;
+  p999FrameMs?: number;
+  maxFrameMs?: number;
+  sampledFrames?: number;
+  totalFrames?: number;
+  stutter50msCount?: number;
+  stutter100msCount: number;
+  stutter250msCount?: number;
+  gcNames?: string;
+  gcPauseCount?: number;
+  gcPauseMs: number;
+  heapUsedMb?: number;
+  heapCommittedMb?: number;
+  heapMaxMb?: number;
+  peakHeapMb: number;
+  nonHeapUsedMb?: number;
+  directBufferMb?: number;
+  gpuRenderer: string;
+  gpuVendor?: string;
+  openGlVersion?: string;
+  cpuInfo?: string;
+  javaVersion?: string;
+  loadedModCount?: number;
+  sparkLoaded?: boolean;
+  irisLoaded?: boolean;
+  sodiumLoaded?: boolean;
+  windowWidth?: number;
+  windowHeight?: number;
+  fullscreen?: boolean;
+  vsync?: boolean;
+  maxFpsLimit?: number;
+  renderDistance: number;
+  simulationDistance?: number;
+  entityDistanceScaling?: number;
+  graphicsMode?: string;
+  particlesSetting?: string;
+  cloudStatus?: string;
+  mipmapLevels?: number;
+  biomeBlendRadius?: number;
+  shaderPack: string;
+  shadersEnabled?: boolean;
+  inWorld?: boolean;
+  dimension: string;
+  biome?: string;
+  chunkX?: number;
+  chunkZ?: number;
+  playerY?: number;
+  entityCount: number;
+  particleCount: number;
+  renderedSections?: number;
+  serverPingMs?: number;
+  sparkUrl?: string;
+  sparkAtMs?: number;
+  timeline?: DiagTimelinePoint[];
+}
+
+export interface DiagLogSignature {
+  level: 'ERROR' | 'WARN';
+  count: number;
+  sample: string;
+}
+
+export interface DiagLogsSnapshot {
+  errorCount: number;
+  warnCount: number;
+  topSignatures: DiagLogSignature[];
+  startupTimings: string[];
+  mcLatestTail: string;
+  launcherTail: string;
+}
+
+export interface DiagCrashSnapshot {
+  hasCrash: boolean;
+  exitCode?: number;
+  title?: string;
+  probableCause?: string;
+  crashFile?: string;
+  occurredAt?: string;
+  crashReportText?: string;
+  hsErrText?: string;
+}
+
+export interface DiagReportPayload {
+  schema: 1;
+  createdAt: string;
+  trigger: DiagReportTrigger;
+  category: DiagReportCategory;
+  note: string;
+  sparkUrl: string;
+  meta: {
+    appVersion: string;
+    packVersion: string;
+    profileId: string;
+    instanceId: string;
+    minecraft: string;
+    loader: string;
+    graphicsPreset: string;
+    customJvmArgs: string;
+    activeShader: string;
+  };
+  hardware: DiagHardwareInfo;
+  performance: DiagPerformanceSnapshot | null;
+  configs: Record<string, string>;
+  crash: DiagCrashSnapshot;
+  logs: DiagLogsSnapshot;
+}
+
+export interface DiagReportSummary {
+  id: string;
+  receivedAtMs: number;
+  username: string;
+  uuid: string;
+  trigger: DiagReportTrigger | string;
+  category: DiagReportCategory | string;
+  note: string;
+  appVersion: string;
+  packVersion: string;
+  profileId: string;
+  platform: string;
+  arch: string;
+  cpuModel: string;
+  cpuCores: number;
+  gpuRenderer: string;
+  physicalGpus: string;
+  ramTotalMb: number;
+  ramAllocatedMb: number;
+  graphicsPreset: string;
+  shaderPack: string;
+  avgFps: number;
+  onePercentLowFps: number;
+  p99FrameMs: number;
+  stutter100msCount: number;
+  gcPauseMs: number;
+  peakHeapMb: number;
+  entityCount: number;
+  particleCount: number;
+  renderDistance: number;
+  dimension: string;
+  hasCrash: boolean;
+  crashCause: string;
+  sparkUrl: string;
+  errorCount: number;
+  warnCount: number;
+  sizeBytes: number;
+}
+
+export interface DiagPreviewInfo {
+  canUpload: boolean;
+  cannotUploadReason?: string;
+  username: string | null;
+  hardware: DiagHardwareInfo;
+  hasTelemetry: boolean;
+  avgFps: number | null;
+  onePercentLowFps: number | null;
+  gpuRenderer: string | null;
+  shaderPack: string | null;
+  sparkUrl: string | null;
+  hasCrash: boolean;
+  crashCause: string | null;
+  errorCount: number;
+  warnCount: number;
+}
+
+export interface DiagSubmitRequest {
+  category: DiagReportCategory;
+  note: string;
+  sparkUrl?: string;
+  trigger?: DiagReportTrigger;
+}
+
+export interface DiagSubmitResult {
+  ok: boolean;
+  reportId?: string;
+  receivedAtMs?: number;
+  sizeBytes?: number;
+  error?: string;
+}
+
 export interface SredizemyeApi {
   getBootstrapState: () => Promise<AppBootstrapState>;
   loginEly: (req: LoginRequest) => Promise<LoginResult>;
@@ -680,6 +913,8 @@ export interface SredizemyeApi {
   repairPack: () => Promise<PlayResult>;
   applyLauncherUpdate: () => Promise<{ ok: boolean; message?: string; error?: string }>;
   exportDiagnostics: () => Promise<{ ok: boolean; path?: string; error?: string }>;
+  getDiagnosticsPreview: () => Promise<DiagPreviewInfo>;
+  submitDiagnosticsReport: (req: DiagSubmitRequest) => Promise<DiagSubmitResult>;
   openExternal: (url: string) => Promise<void>;
   openInstanceFolder: () => Promise<void>;
   openScreenshotsFolder: () => Promise<void>;
@@ -746,6 +981,23 @@ export interface SredizemyeApi {
   adminPteroPower: (signal: 'start' | 'restart' | 'stop' | 'kill') => Promise<{ ok: boolean; error?: string }>;
   adminPteroListBackups: () => Promise<{ ok: boolean; error?: string; backups?: AdminPterodactylBackup[] }>;
   adminPteroCreateBackup: (name?: string) => Promise<{ ok: boolean; error?: string; backup?: AdminPterodactylBackup }>;
+  adminListDiagReports: (
+    limit?: number,
+    expectedProfileId?: string,
+  ) => Promise<{ ok: boolean; error?: string; reports?: DiagReportSummary[]; totalCount?: number }>;
+  adminGetDiagReport: (
+    id: string,
+    expectedProfileId?: string,
+  ) => Promise<{ ok: boolean; error?: string; summary?: DiagReportSummary; report?: DiagReportPayload }>;
+  adminDeleteDiagReport: (
+    id: string,
+    expectedProfileId?: string,
+  ) => Promise<{ ok: boolean; error?: string; reports?: DiagReportSummary[]; totalCount?: number }>;
+  adminSaveDiagFile: (opts: {
+    filename: string;
+    content: string;
+    format: 'md' | 'json';
+  }) => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
   getRecentLogs: () => Promise<LogEntry[]>;
   windowMinimize: () => Promise<void>;
   windowToggleMaximize: () => Promise<boolean>;

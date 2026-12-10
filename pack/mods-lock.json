@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-10T18:01:28.213Z",
+  "generatedAt": "2026-12-10T18:26:26.267Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -506,13 +506,23 @@
         ]
       },
       {
-        "path": "mods/sredizemye-tab-2.0.0.jar",
+        "path": "mods/spark-1.10.124-neoforge.jar",
         "policy": "managed",
-        "size": 77936,
-        "sha256": "b15c79942a453c1afa2c7d6605fe7bfabf46f005678ecc17140fa465a336f630",
-        "sha1": "f0cb625bf58c2295dbec6b603e2baf6837bf42e9",
+        "size": 3642581,
+        "sha256": "647e8a81afbe414dba1df4ba15fd06c5d32d4cb544e68828405e8e074c2e16db",
+        "sha1": "9430cc2ab64ff89d698be593769fb9f9ee4efae6",
         "urls": [
-          "https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/sredizemye-tab-2.0.0.jar"
+          "https://cdn.modrinth.com/data/l6YH9Als/versions/v5qtqRQi/spark-1.10.124-neoforge.jar"
+        ]
+      },
+      {
+        "path": "mods/sredizemye-tab-2.1.0.jar",
+        "policy": "managed",
+        "size": 99160,
+        "sha256": "38f76464e963d17498e7312c78a98a85cb9d4b493fedc48f15e3593066ce2a6d",
+        "sha1": "333064778a105862e142ae50708663dd6d44fd44",
+        "urls": [
+          "https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/sredizemye-tab-2.1.0.jar"
         ]
       },
       {

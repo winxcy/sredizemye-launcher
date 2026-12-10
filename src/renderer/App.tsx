@@ -1,5 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
   Camera,
@@ -30,6 +31,8 @@ import type {
   AdminBridgeState,
   AppBootstrapState,
   CrashQuickFixId,
+  DiagReportCategory,
+  DiagReportTrigger,
   GraphicsPreset,
   LaunchProgress,
   LogEntry,
@@ -65,6 +68,9 @@ const LogsDrawer = React.lazy(() =>
 );
 const CrashModal = React.lazy(() =>
   import('./components/CrashModal').then((m) => ({ default: m.CrashModal })),
+);
+const PerfReportModal = React.lazy(() =>
+  import('./components/PerfReportModal').then((m) => ({ default: m.PerfReportModal })),
 );
 
 // Code-split heavy/optional panels so initial launcher startup stays lean for all players
@@ -172,6 +178,11 @@ export const App: React.FC = () => {
   const [loginInitialNotice, setLoginInitialNotice] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [perfReportOpen, setPerfReportOpen] = useState(false);
+  const [perfReportPreset, setPerfReportPreset] = useState<{
+    category: DiagReportCategory;
+    trigger: DiagReportTrigger;
+  }>({ category: 'low-fps', trigger: 'manual' });
   const [screenshotsOpen, setScreenshotsOpen] = useState(false);
   const [refreshingSkin, setRefreshingSkin] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -435,6 +446,7 @@ export const App: React.FC = () => {
   const anyModalOpen =
     settingsOpen ||
     logsOpen ||
+    perfReportOpen ||
     loginOpen ||
     miniGameOpen ||
     screenshotsOpen ||
@@ -783,6 +795,19 @@ export const App: React.FC = () => {
         </div>
 
         <div className="no-drag flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setPerfReportPreset({ category: 'low-fps', trigger: 'manual' });
+              setPerfReportOpen(true);
+            }}
+            title="Отправить БТ-отчёт о производительности / лагах"
+            aria-label="Отправить БТ-отчёт"
+            className="px-2 py-1 text-[11px] font-semibold text-[#8ad7a7] hover:text-white hover:bg-[#2f7d4e]/25 border border-[#64bd86]/30 inline-flex items-center gap-1 transition mr-0.5"
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span>Отчёт БТ</span>
+          </button>
           <button
             type="button"
             onClick={handleCheckUpdates}
@@ -1692,6 +1717,10 @@ export const App: React.FC = () => {
             onClose={() => setLogsOpen(false)}
             logs={logs}
             onExportDiagnostics={handleExportDiagnostics}
+            onOpenPerfReport={() => {
+              setPerfReportPreset({ category: 'low-fps', trigger: 'manual' });
+              setPerfReportOpen(true);
+            }}
             onToast={showToast}
           />
         </Suspense>
@@ -1703,9 +1732,30 @@ export const App: React.FC = () => {
             crash={state.lastCrash}
             onClose={handleClearCrash}
             onExportDiagnostics={handleExportDiagnostics}
+            onSendCrashReport={() => {
+              setPerfReportPreset({ category: 'crash', trigger: 'crash' });
+              setPerfReportOpen(true);
+            }}
             onRepair={handleRepairPack}
             onApplyQuickFix={handleApplyCrashQuickFix}
             onOpenLogs={() => setLogsOpen(true)}
+            onToast={showToast}
+          />
+        </Suspense>
+      )}
+
+      {perfReportOpen && (
+        <Suspense fallback={null}>
+          <PerfReportModal
+            open={perfReportOpen}
+            onClose={() => setPerfReportOpen(false)}
+            initialCategory={perfReportPreset.category}
+            initialTrigger={perfReportPreset.trigger}
+            autoSendEnabled={Boolean(state.settings.btTelemetryAutoSend)}
+            onToggleAutoSend={async (enabled) => {
+              await window.sredizemye.updateSettings({ btTelemetryAutoSend: enabled });
+            }}
+            onExportDiagnostics={handleExportDiagnostics}
             onToast={showToast}
           />
         </Suspense>

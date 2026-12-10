@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
   Ban,
@@ -44,8 +45,9 @@ import type {
 } from '../../shared/types';
 import { applyModSyncSelections } from '../../shared/admin-mod-plan';
 import { PlayerHeadAvatar } from './PlayerHeadAvatar';
+import { AdminDiagnosticsTab } from './AdminDiagnosticsTab';
 
-type AdminTab = 'players' | 'mods' | 'branding' | 'console' | 'setup';
+type AdminTab = 'players' | 'diagnostics' | 'mods' | 'branding' | 'console' | 'setup';
 type PlayerFilter = 'online' | 'all' | 'bans_wl';
 
 interface AdminPanelProps {
@@ -871,6 +873,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const tabItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
     { id: 'players', label: 'Игроки', icon: <Users className="w-3.5 h-3.5" /> },
+    { id: 'diagnostics', label: 'БТ-Диагностика', icon: <Activity className="w-3.5 h-3.5" /> },
     { id: 'mods', label: 'Сборка и моды', icon: <Package className="w-3.5 h-3.5" /> },
     { id: 'branding', label: 'Оформление', icon: <Palette className="w-3.5 h-3.5" /> },
     { id: 'console', label: 'Консоль и сервер', icon: <Terminal className="w-3.5 h-3.5" /> },
@@ -975,7 +978,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       </div>
 
       {/* Bridge Error Banner (server tabs) */}
-      {adminState.error && (tab === 'players' || tab === 'console') && (
+      {adminState.error && (tab === 'players' || tab === 'diagnostics' || tab === 'console') && (
         <div className="mx-4 mt-3 px-3 py-2 bg-amber-950/35 border border-amber-500/35 text-xs text-amber-200 flex items-center justify-between gap-2 shrink-0">
           <span className="truncate">{adminState.error}</span>
           <button
@@ -1007,6 +1010,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {/* Active Tab Content */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {/* ================= DIAGNOSTICS TAB ================= */}
+        {tab === 'diagnostics' && (
+          <AdminDiagnosticsTab
+            targetProfileId={targetServerProfileId}
+            bridgeConnected={adminState.status === 'connected'}
+            onToast={onToast}
+          />
+        )}
+
         {/* ================= PLAYERS TAB ================= */}
         {tab === 'players' && (
           <>

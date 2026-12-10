@@ -27,6 +27,7 @@ import type {
   AdminServerModEntry,
   ContentKind,
   CrashQuickFixId,
+  DiagSubmitRequest,
   GraphicsPreset,
   MapViewBounds,
   MapViewState,
@@ -776,6 +777,24 @@ if (!gotSingleLock) {
       }
     });
 
+    handleTrusted('launcher:getDiagnosticsPreview', async () => {
+      return orchestrator!.getDiagnosticsPreview();
+    });
+
+    handleTrusted('launcher:submitDiagnosticsReport', async (req) => {
+      try {
+        const r = (req ?? {}) as Partial<DiagSubmitRequest>;
+        return await orchestrator!.submitDiagnosticsReport({
+          category: r.category ?? 'other',
+          note: typeof r.note === 'string' ? r.note : '',
+          sparkUrl: typeof r.sparkUrl === 'string' ? r.sparkUrl : undefined,
+          trigger: r.trigger,
+        });
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
     handleTrusted('launcher:openExternal', async (url) => {
       const safeExternal = parseSafeExternalHttpUrl(url);
       if (safeExternal) {
@@ -1459,6 +1478,68 @@ if (!gotSingleLock) {
         await assertAdmin();
         const backup = await orchestrator!.pterodactyl.createBackup(typeof name === 'string' ? name : undefined);
         return { ok: true, backup };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminListDiagReports', async (limit, expectedProfileId) => {
+      try {
+        await assertAdmin();
+        const res = await orchestrator!.adminBridge.listDiagReports(
+          typeof limit === 'number' ? limit : 100,
+          optProfile(expectedProfileId),
+        );
+        return { ok: true, ...res };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminGetDiagReport', async (id, expectedProfileId) => {
+      try {
+        await assertAdmin();
+        const res = await orchestrator!.adminBridge.getDiagReport(
+          String(id ?? ''),
+          optProfile(expectedProfileId),
+        );
+        return { ok: true, ...res };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminDeleteDiagReport', async (id, expectedProfileId) => {
+      try {
+        await assertAdmin();
+        const res = await orchestrator!.adminBridge.deleteDiagReport(
+          String(id ?? ''),
+          optProfile(expectedProfileId),
+        );
+        return { ok: true, ...res };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    handleTrusted('launcher:adminSaveDiagFile', async (opts) => {
+      try {
+        await assertAdmin();
+        if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: 'Окно не найдено' };
+        const r = (opts ?? {}) as { filename?: string; content?: string; format?: 'md' | 'json' };
+        const ext = r.format === 'json' ? 'json' : 'md';
+        const safeName = (r.filename || `bt-report-${Date.now()}.${ext}`)
+          .replace(/[^A-Za-z0-9._-]+/g, '_')
+          .slice(0, 96);
+        const saveRes = await dialog.showSaveDialog(mainWindow, {
+          title: 'Сохранить БТ-отчёт производительности',
+          defaultPath: safeName.endsWith(`.${ext}`) ? safeName : `${safeName}.${ext}`,
+          filters: [
+            ext === 'json'
+              ? { name: 'JSON Report', extensions: ['json'] }
+              : { name: 'Markdown Report', extensions: ['md'] },
+          ],
+        });
+        if (saveRes.canceled || !saveRes.filePath) return { ok: false, canceled: true };
+        await fs.promises.writeFile(saveRes.filePath, String(r.content ?? ''), 'utf8');
+        shell.showItemInFolder(saveRes.filePath);
+        return { ok: true, path: saveRes.filePath };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }

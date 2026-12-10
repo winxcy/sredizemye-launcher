@@ -8,6 +8,7 @@ import type {
   ContentDownloadProgress,
   ContentKind,
   CrashQuickFixId,
+  DiagSubmitRequest,
   GraphicsPreset,
   LauncherSettings,
   LaunchProgress,
@@ -46,6 +47,9 @@ const api: SredizemyeApi = {
   repairPack: () => ipcRenderer.invoke('launcher:repairPack'),
   applyLauncherUpdate: () => ipcRenderer.invoke('launcher:applyLauncherUpdate'),
   exportDiagnostics: () => ipcRenderer.invoke('launcher:exportDiagnostics'),
+  getDiagnosticsPreview: () => ipcRenderer.invoke('launcher:getDiagnosticsPreview'),
+  submitDiagnosticsReport: (req: DiagSubmitRequest) =>
+    ipcRenderer.invoke('launcher:submitDiagnosticsReport', req),
   openExternal: (url: string) => ipcRenderer.invoke('launcher:openExternal', url),
   openInstanceFolder: () => ipcRenderer.invoke('launcher:openInstanceFolder'),
   openScreenshotsFolder: () => ipcRenderer.invoke('launcher:openScreenshotsFolder'),
@@ -127,6 +131,14 @@ const api: SredizemyeApi = {
     ipcRenderer.invoke('launcher:adminPteroPower', signal),
   adminPteroListBackups: () => ipcRenderer.invoke('launcher:adminPteroListBackups'),
   adminPteroCreateBackup: (name?: string) => ipcRenderer.invoke('launcher:adminPteroCreateBackup', name),
+  adminListDiagReports: (limit?: number, expectedProfileId?: string) =>
+    ipcRenderer.invoke('launcher:adminListDiagReports', limit, expectedProfileId),
+  adminGetDiagReport: (id: string, expectedProfileId?: string) =>
+    ipcRenderer.invoke('launcher:adminGetDiagReport', id, expectedProfileId),
+  adminDeleteDiagReport: (id: string, expectedProfileId?: string) =>
+    ipcRenderer.invoke('launcher:adminDeleteDiagReport', id, expectedProfileId),
+  adminSaveDiagFile: (opts: { filename: string; content: string; format: 'md' | 'json' }) =>
+    ipcRenderer.invoke('launcher:adminSaveDiagFile', opts),
   getRecentLogs: () => ipcRenderer.invoke('launcher:getRecentLogs'),
   windowMinimize: () => ipcRenderer.invoke('window:minimize'),
   windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),

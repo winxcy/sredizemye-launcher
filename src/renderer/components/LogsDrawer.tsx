@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X, Copy, FileArchive, Terminal, Check } from 'lucide-react';
+import { X, Copy, FileArchive, Terminal, Check, Activity } from 'lucide-react';
 import type { LogEntry } from '../../shared/types';
 import { useDialogA11y } from '../hooks/useDialogA11y';
 
@@ -8,6 +8,7 @@ interface Props {
   onClose: () => void;
   logs: LogEntry[];
   onExportDiagnostics: () => Promise<void>;
+  onOpenPerfReport?: () => void;
   onToast?: (msg: string) => void;
 }
 
@@ -49,7 +50,14 @@ function formatLocalTime(entry: LogEntry): string {
   return formatted;
 }
 
-export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagnostics, onToast }) => {
+export const LogsDrawer: React.FC<Props> = ({
+  open,
+  onClose,
+  logs,
+  onExportDiagnostics,
+  onOpenPerfReport,
+  onToast,
+}) => {
   const [filter, setFilter] = useState<LogFilter>('all');
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -182,6 +190,20 @@ export const LogsDrawer: React.FC<Props> = ({ open, onClose, logs, onExportDiagn
               {copied ? <Check className="w-3.5 h-3.5 text-[#64bd86]" /> : <Copy className="w-3.5 h-3.5 text-zinc-400" />}
               {copied ? 'Скопировано' : 'Копировать показанное'}
             </button>
+            {onOpenPerfReport && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenPerfReport();
+                }}
+                title="Отправить отчёт о производительности и логах разработчику (БТ)"
+                className="mc-btn-play px-2.5 py-1 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+              >
+                <Activity className="w-3.5 h-3.5" />
+                Отчёт БТ
+              </button>
+            )}
             <button
               type="button"
               disabled={exporting}

@@ -1,11 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import zlib from 'zlib';
 import type {
   AccountProfile,
   AdminBridgeState,
   AdminServerModEntry,
   AdminServerSnapshot,
+  DiagReportPayload,
+  DiagReportSummary,
 } from '../../shared/types';
 import { isAdminAccount } from '../../shared/constants';
 import type { ElyAuthService } from '../auth/ely-yggdrasil';
@@ -761,5 +764,44 @@ export class AdminBridgeClient {
       size: buf.length,
       mods: Array.isArray(commitResp.mods) ? (commitResp.mods as AdminServerModEntry[]) : [],
     };
+  }
+
+  async listDiagReports(
+    limit = 100,
+    expectedProfileId?: string,
+  ): Promise<{ reports: DiagReportSummary[]; totalCount: number }> {
+    const resp = await this.request({ type: 'diag_list', limit }, 15_000, expectedProfileId);
+    const reports = Array.isArray(resp.reports) ? (resp.reports as DiagReportSummary[]) : [];
+    const totalCount = typeof resp.totalCount === 'number' ? resp.totalCount : reports.length;
+    return { reports, totalCount };
+  }
+
+  async getDiagReport(
+    id: string,
+    expectedProfileId?: string,
+  ): Promise<{ summary?: DiagReportSummary; report: DiagReportPayload }> {
+    const resp = await this.request({ type: 'diag_get', id }, 20_000, expectedProfileId);
+    const b64 = typeof resp.reportGzipBase64 === 'string' ? resp.reportGzipBase64 : '';
+    if (!b64) {
+      throw new Error('Сервер вернул пустой файл отчёта');
+    }
+    const gzBuf = Buffer.from(b64, 'base64');
+    const plain = zlib.gunzipSync(gzBuf, { maxOutputLength: 2 * 1024 * 1024 });
+    const report = JSON.parse(plain.toString('utf8')) as DiagReportPayload;
+    const summary =
+      resp.summary && typeof resp.summary === 'object'
+        ? (resp.summary as DiagReportSummary)
+        : undefined;
+    return { summary, report };
+  }
+
+  async deleteDiagReport(
+    id: string,
+    expectedProfileId?: string,
+  ): Promise<{ reports: DiagReportSummary[]; totalCount: number }> {
+    const resp = await this.request({ type: 'diag_delete', id }, 12_000, expectedProfileId);
+    const reports = Array.isArray(resp.reports) ? (resp.reports as DiagReportSummary[]) : [];
+    const totalCount = typeof resp.totalCount === 'number' ? resp.totalCount : reports.length;
+    return { reports, totalCount };
   }
 }

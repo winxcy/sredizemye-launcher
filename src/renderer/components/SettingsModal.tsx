@@ -143,6 +143,9 @@ export const SettingsModal: React.FC<Props> = ({
   const [timeOfDayBackground, setTimeOfDayBackground] = useState(
     settings.timeOfDayBackground !== false,
   );
+  const [btTelemetryAutoSend, setBtTelemetryAutoSend] = useState(
+    Boolean(settings.btTelemetryAutoSend),
+  );
   const [graphicsPreset, setGraphicsPreset] = useState<GraphicsPresetSetting>(
     settings.graphicsPreset ?? 'balanced',
   );
@@ -219,6 +222,7 @@ export const SettingsModal: React.FC<Props> = ({
     hideToTrayOnLaunch !== Boolean(settings.hideToTrayOnLaunch) ||
     quickPlayOnLaunch !== Boolean(settings.quickPlayOnLaunch) ||
     timeOfDayBackground !== (settings.timeOfDayBackground !== false) ||
+    btTelemetryAutoSend !== Boolean(settings.btTelemetryAutoSend) ||
     graphicsPreset !== (settings.graphicsPreset ?? 'balanced') ||
     trimmedJvmArgs !== settings.customJvmArgs ||
     feedText.trim() !== settings.feedBaseUrls.join('\n').trim();
@@ -245,6 +249,7 @@ export const SettingsModal: React.FC<Props> = ({
     hideToTrayOnLaunch,
     quickPlayOnLaunch,
     timeOfDayBackground,
+    btTelemetryAutoSend,
     graphicsPreset,
     verifyBeforeLaunch: true,
     customJvmArgs: trimmedJvmArgs,
@@ -625,6 +630,17 @@ export const SettingsModal: React.FC<Props> = ({
                 className="accent-[#38945d] w-4 h-4 shrink-0"
               />
               Фон по времени суток (рассвет, день, закат и ночь)
+            </label>
+
+            <label htmlFor="settings-bt-telemetry" className="flex items-center gap-2.5 text-xs text-zinc-200 cursor-pointer">
+              <input
+                id="settings-bt-telemetry"
+                type="checkbox"
+                checked={btTelemetryAutoSend}
+                onChange={(e) => setBtTelemetryAutoSend(e.target.checked)}
+                className="accent-[#38945d] w-4 h-4 shrink-0"
+              />
+              БТ-телеметрия: автоматически отправлять сводку FPS и краш-логи после выхода из игры
             </label>
           </div>
 

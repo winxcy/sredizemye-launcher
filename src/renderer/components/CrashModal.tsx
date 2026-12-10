@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, FileArchive, Sparkles, Terminal, Wrench, X } from 'lucide-react';
+import { AlertTriangle, FileArchive, Send, Sparkles, Terminal, Wrench, X } from 'lucide-react';
 import type { CrashDiagnosis, CrashQuickFixId } from '../../shared/types';
 import { useDialogA11y } from '../hooks/useDialogA11y';
 
@@ -7,6 +7,7 @@ interface Props {
   crash: CrashDiagnosis;
   onClose: () => void;
   onExportDiagnostics: () => Promise<void>;
+  onSendCrashReport?: () => void;
   onRepair: () => Promise<void>;
   onApplyQuickFix?: (fixId: CrashQuickFixId, targetRamMb?: number) => Promise<void>;
   onOpenLogs: () => void;
@@ -17,6 +18,7 @@ export const CrashModal: React.FC<Props> = ({
   crash,
   onClose,
   onExportDiagnostics,
+  onSendCrashReport,
   onRepair,
   onApplyQuickFix,
   onOpenLogs,
@@ -144,18 +146,35 @@ export const CrashModal: React.FC<Props> = ({
             </button>
           )}
 
+          {onSendCrashReport && (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => {
+                onClose();
+                onSendCrashReport();
+              }}
+              className={`${
+                hasQuickFix ? 'mc-btn-matte text-zinc-100' : 'mc-btn-play text-white'
+              } w-full py-2.5 px-4 text-sm font-bold flex items-center justify-center gap-2`}
+            >
+              <Send className="w-4 h-4 shrink-0 text-[#64bd86]" />
+              Отправить краш-отчёт разработчику (БТ)
+            </button>
+          )}
+
           <button
             type="button"
             disabled={busy !== null}
             onClick={handleExport}
             className={`${
-              hasQuickFix ? 'mc-btn-matte text-zinc-100' : 'mc-btn-play text-white'
-            } w-full py-2.5 px-4 text-sm font-bold flex items-center justify-center gap-2`}
+              hasQuickFix || onSendCrashReport ? 'mc-btn-matte text-zinc-100' : 'mc-btn-play text-white'
+            } w-full py-2 px-4 text-xs font-semibold flex items-center justify-center gap-2`}
           >
             <FileArchive className="w-4 h-4 shrink-0" />
             {busy === 'export'
               ? 'Сохранение архива…'
-              : 'Сохранить диагностику для отправки (.zip)'}
+              : 'Сохранить диагностику локально (.zip)'}
           </button>
 
           <div className="grid grid-cols-2 gap-2">
