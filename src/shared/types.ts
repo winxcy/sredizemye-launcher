@@ -691,6 +691,57 @@ export interface DiagTimelinePoint {
   dimension: string;
 }
 
+export type DiagBottleneckKind =
+  | 'ram-swap'
+  | 'gpu'
+  | 'cpu-all-core'
+  | 'cpu-render-thread'
+  | 'gc'
+  | 'balanced'
+  | 'unknown';
+
+export interface DiagBackgroundApp {
+  name: string;
+  ramMb: number;
+  cpuPct?: number;
+}
+
+export interface DiagSystemLoadPoint {
+  tsMs: number;
+  sysCpuPct: number;
+  mcCpuPct: number;
+  gpuPct: number;
+  vramUsedMb: number;
+  sysRamUsedMb: number;
+  sysRamPct: number;
+  mcRssMb: number;
+}
+
+export interface DiagSystemLoadSnapshot {
+  schema: 1;
+  startedAtMs: number;
+  endedAtMs: number;
+  durationSec: number;
+  sampleCount: number;
+  sysCpuAvgPct: number;
+  sysCpuPeakPct: number;
+  mcCpuAvgPct: number;
+  mcCpuPeakPct: number;
+  gpuAvgPct: number;
+  gpuPeakPct: number;
+  gpuTempPeakC: number;
+  vramPeakMb: number;
+  sysRamTotalMb: number;
+  sysRamUsedAvgMb: number;
+  sysRamUsedPeakMb: number;
+  sysRamPeakPct: number;
+  sysRamMinFreeMb: number;
+  mcRssAvgMb: number;
+  mcRssPeakMb: number;
+  topBackgroundApps: DiagBackgroundApp[];
+  timeline: DiagSystemLoadPoint[];
+}
+
 export interface DiagPerformanceSnapshot {
   schema?: number;
   capturedAtMs?: number;
@@ -806,6 +857,7 @@ export interface DiagReportPayload {
   };
   hardware: DiagHardwareInfo;
   performance: DiagPerformanceSnapshot | null;
+  systemLoad?: DiagSystemLoadSnapshot | null;
   configs: Record<string, string>;
   crash: DiagCrashSnapshot;
   logs: DiagLogsSnapshot;
@@ -861,6 +913,11 @@ export interface DiagPreviewInfo {
   gpuRenderer: string | null;
   shaderPack: string | null;
   sparkUrl: string | null;
+  hasSystemLoad?: boolean;
+  sysCpuAvgPct?: number | null;
+  gpuAvgPct?: number | null;
+  mcRssPeakMb?: number | null;
+  sysRamPeakPct?: number | null;
   hasCrash: boolean;
   crashCause: string | null;
   errorCount: number;

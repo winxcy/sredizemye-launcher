@@ -14,6 +14,16 @@ import {
 } from '../src/main/diag/diagnostics-collector';
 import { deriveDiagBaseUrl, uploadDiagnosticsReport } from '../src/main/diag/diag-uploader';
 import {
+  computeCpuPercentDelta,
+  parseDarwinVmStatAvailableMb,
+  parseLinuxMemAvailableMb,
+  readSavedSystemLoad,
+  sanitizeProcessName,
+  SYSTEM_LOAD_FILENAME,
+  SystemLoadAggregator,
+} from '../src/main/diag/system-load-monitor';
+import {
+  detectBottleneck,
   detectHardwareRedFlags,
   formatBatchDiagSummaryForAi,
   formatDiagReportForAi,
@@ -395,5 +405,151 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     } finally {
       srv.close();
     }
+  });
+
+  it('aggregates PC system load samples, parses OS memory, detects all bottleneck types & formats AI output', async () => {
+    // 1. CPU delta & process name sanitization
+    expect(computeCpuPercentDelta({ idle: 100, total: 200 }, { idle: 120, total: 300 })).toBe(80);
+    expect(computeCpuPercentDelta({ idle: 100, total: 200 }, { idle: 100, total: 200 })).toBe(-1);
+    expect(sanitizeProcessName('C:\\Program Files\\Google\\Chrome\\chrome.exe')).toBe('chrome');
+    expect(sanitizeProcessName('/Applications/Discord.app/Contents/MacOS/Discord')).toBe('Discord');
+    expect(sanitizeProcessName('   ')).toBe('process');
+
+    // 2. Linux /proc/meminfo & macOS vm_stat parsers
+    const linuxMem = parseLinuxMemAvailableMb(
+      'MemTotal:       16384000 kB\nMemFree:         1024000 kB\nMemAvailable:    8192000 kB\n',
+    );
+    expect(linuxMem).toEqual({ totalMb: 16000, freeMb: 8000 });
+    const darwinAvail = parseDarwinVmStatAvailableMb(
+      'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 65536.\nPages inactive: 131072.\nPages speculative: 0.\nPages purgeable: 65536.\n',
+    );
+    expect(darwinAvail).toBe(4096);
+
+    // 3. SystemLoadAggregator rolling timeline & peak/avg calculations
+    const agg = new SystemLoadAggregator(1700000000000, 16384);
+    for (let i = 0; i < 45; i++) {
+      agg.record({
+        tsMs: 1700000000000 + i * 15_000,
+        sysCpuPct: 40 + (i % 20),
+        mcCpuPct: 25 + (i % 10),
+        gpuPct: 90,
+        gpuTempC: i === 10 ? 91 : 74,
+        vramUsedMb: 3200 + i * 10,
+        sysRamUsedMb: 12000 + (i === 5 ? 3200 : 0),
+        sysRamFreeMb: i === 5 ? 600 : 4384,
+        sysRamTotalMb: 16384,
+        mcRssMb: 6400,
+        topApps: [
+          { name: 'chrome', ramMb: 2100 },
+          { name: 'discord', ramMb: 650 },
+        ],
+      });
+    }
+    const snap = agg.buildSnapshot();
+    expect(snap.sampleCount).toBe(45);
+    expect(snap.timeline.length).toBe(40); // capped to latest 40 points
+    expect(snap.gpuAvgPct).toBe(90);
+    expect(snap.gpuTempPeakC).toBe(91);
+    expect(snap.vramPeakMb).toBe(3640);
+    expect(snap.sysRamMinFreeMb).toBe(600);
+    expect(snap.mcRssPeakMb).toBe(6400);
+    expect(snap.topBackgroundApps[0]).toEqual({ name: 'chrome', ramMb: 2100 });
+
+    // 4. Persistence & collector/preview integration
+    const gameDir = mkTmpDir('srz-sysload-');
+    const logsDir = mkTmpDir('srz-sysload-logs-');
+    fs.writeFileSync(path.join(gameDir, SYSTEM_LOAD_FILENAME), JSON.stringify(snap), 'utf8');
+    const loaded = readSavedSystemLoad(gameDir);
+    expect(loaded?.sampleCount).toBe(45);
+    expect(loaded?.gpuTempPeakC).toBe(91);
+
+    const settings = { ...createDefaultSettings(16384), ramMb: 4096 };
+    const preview = await buildDiagnosticsPreview({
+      gameDir,
+      settings,
+      lastCrash: null,
+      account: { type: 'ely', username: 't0nuki' },
+      hasServerEndpoint: true,
+    });
+    expect(preview.hasSystemLoad).toBe(true);
+    expect(preview.gpuAvgPct).toBe(90);
+    expect(preview.mcRssPeakMb).toBe(6400);
+
+    const logger = new LauncherLogger(logsDir);
+    const baseReport = await collectDiagnosticsReport({
+      gameDir,
+      logger,
+      appVersion: '1.3.1',
+      settings,
+      manifest: null,
+      lastCrash: null,
+      trigger: 'manual',
+      category: 'low-fps',
+      note: 'Проверка нагрузки',
+    });
+    expect(baseReport.systemLoad?.sampleCount).toBe(45);
+
+    // 5. Bottleneck verdicts across all kinds
+    const mkReport = (
+      loadPatch: Partial<NonNullable<DiagReportPayload['systemLoad']>> | null,
+      perfPatch: Partial<NonNullable<DiagReportPayload['performance']>> | null,
+    ): DiagReportPayload => ({
+      ...baseReport,
+      systemLoad: loadPatch
+        ? {
+            ...snap,
+            sysRamPeakPct: 65,
+            sysRamMinFreeMb: 4500,
+            gpuAvgPct: 50,
+            gpuPeakPct: 60,
+            sysCpuAvgPct: 45,
+            sysCpuPeakPct: 60,
+            gpuTempPeakC: 68,
+            ...loadPatch,
+          }
+        : null,
+      performance: perfPatch
+        ? {
+            avgFps: 65,
+            onePercentLowFps: 45,
+            p99FrameMs: 22,
+            stutter100msCount: 0,
+            gcPauseMs: 120,
+            peakHeapMb: 2500,
+            heapMaxMb: 4096,
+            gpuRenderer: 'RTX 3060',
+            renderDistance: 12,
+            shaderPack: 'off',
+            dimension: 'minecraft:overworld',
+            entityCount: 50,
+            particleCount: 100,
+            ...perfPatch,
+          }
+        : null,
+    });
+
+    expect(detectBottleneck(mkReport({ sysRamPeakPct: 95, sysRamMinFreeMb: 500 }, { avgFps: 30 })).kind).toBe('ram-swap');
+    expect(detectBottleneck(mkReport({}, { gcPauseMs: 2200, avgFps: 40 })).kind).toBe('gc');
+    expect(detectBottleneck(mkReport({ gpuAvgPct: 94, gpuPeakPct: 99 }, { avgFps: 35 })).kind).toBe('gpu');
+    expect(detectBottleneck(mkReport({ sysCpuAvgPct: 91, sysCpuPeakPct: 98, gpuAvgPct: 40 }, { avgFps: 35 })).kind).toBe('cpu-all-core');
+    expect(detectBottleneck(mkReport({ sysCpuAvgPct: 38, gpuAvgPct: 32 }, { avgFps: 28, onePercentLowFps: 14 })).kind).toBe('cpu-render-thread');
+    expect(detectBottleneck(mkReport({ sysCpuAvgPct: 45, gpuAvgPct: 55 }, { avgFps: 75 })).kind).toBe('balanced');
+    expect(detectBottleneck(mkReport(null, null)).kind).toBe('unknown');
+
+    // 6. Red flags & AI Markdown include systemLoad details + backward compatibility when systemLoad is omitted
+    const flags = detectHardwareRedFlags(baseReport);
+    expect(flags.some((f) => f.includes('давление на ОЗУ ПК'))).toBe(true);
+    expect(flags.some((f) => f.includes('реально занял 6400 МБ'))).toBe(true);
+    expect(flags.some((f) => f.includes('Перегрев видеокарты'))).toBe(true);
+    expect(flags.some((f) => f.includes('chrome (2100 МБ ОЗУ)'))).toBe(true);
+
+    const aiMd = formatDiagReportForAi(baseReport);
+    expect(aiMd).toContain('## Нагрузка на ПК во время игры (System Load)');
+    expect(aiMd).toContain('Упор в RAM / свопинг ОС');
+    expect(aiMd).toContain('chrome (2100 МБ)');
+    expect(aiMd).toContain('| Время | CPU ПК | CPU MC | GPU 3D | VRAM МБ | RAM ПК | MC RSS |');
+
+    const legacyMd = formatDiagReportForAi({ ...baseReport, systemLoad: undefined });
+    expect(legacyMd).toContain('Замеры нагрузки ПК отсутствуют');
   });
 });

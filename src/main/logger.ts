@@ -284,6 +284,16 @@ export class LauncherLogger {
       }
     }
 
+    const sysLoadFile = path.join(gameDir, 'sredizemye-sysload.json');
+    if (fs.existsSync(sysLoadFile)) {
+      try {
+        const raw = readTailUtf8(sysLoadFile, 512 * 1024);
+        zip.addFile('sredizemye-sysload.json', Buffer.from(redactSecrets(raw, secrets), 'utf8'));
+      } catch {
+        // ignore unreadable sysload
+      }
+    }
+
     const crashDir = path.join(gameDir, 'crash-reports');
     if (fs.existsSync(crashDir)) {
       const crashes = fs

@@ -90,6 +90,7 @@ export const BUILTIN_USER_PRESERVED: string[] = [
   'saves/**',
   'schematics/**',
   'sredizemye-perf-telemetry.json',
+  'sredizemye-sysload.json',
 ];
 
 export const NETWORK_TIMEOUTS = {

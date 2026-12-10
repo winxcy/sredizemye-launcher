@@ -283,6 +283,23 @@ export const PerfReportModal: React.FC<Props> = ({
                       , {preview.warnCount} предупр.
                       {preview.hasCrash ? ' · + краш' : ''}
                     </div>
+                    {preview.hasSystemLoad && (
+                      <div className="col-span-2 pt-0.5 text-zinc-300">
+                        <span className="text-zinc-500">Нагрузка ПК (сессия):</span>{' '}
+                        <span className="font-mono text-zinc-200">
+                          {[
+                            typeof preview.sysCpuAvgPct === 'number' ? `CPU ${preview.sysCpuAvgPct}%` : null,
+                            typeof preview.gpuAvgPct === 'number' ? `GPU ${preview.gpuAvgPct}%` : null,
+                            typeof preview.sysRamPeakPct === 'number' ? `ОЗУ пик ${preview.sysRamPeakPct}%` : null,
+                            typeof preview.mcRssPeakMb === 'number'
+                              ? `MC ${(preview.mcRssPeakMb / 1024).toFixed(1)} ГБ`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || 'записана'}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="text-[11px] text-zinc-400">
@@ -292,7 +309,7 @@ export const PerfReportModal: React.FC<Props> = ({
 
                 <div className="pt-1.5 border-t border-white/[0.06] flex items-center gap-1.5 text-[11px] text-zinc-400">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#64bd86] shrink-0" />
-                  Токены Ely.by, пароли и имя пользователя ОС автоматически вырезаются перед отправкой.
+                  Токены Ely.by, пароли и имя пользователя ОС вырезаются; из фона пишутся только имена программ и объём RAM.
                 </div>
               </div>
 

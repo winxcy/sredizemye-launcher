@@ -14,11 +14,13 @@ import type {
   DiagReportCategory,
   DiagReportPayload,
   DiagReportTrigger,
+  DiagSystemLoadSnapshot,
   LauncherSettings,
   PackManifest,
 } from '../../shared/types';
 import { redactSecrets, type LauncherLogger } from '../logger';
 import { readActiveShader } from '../content/game-content-config';
+import { readSavedSystemLoad } from './system-load-monitor';
 
 export const PERF_TELEMETRY_FILENAME = 'sredizemye-perf-telemetry.json';
 const SPARK_URL_RE = /https:\/\/spark\.lucko\.me\/[A-Za-z0-9_-]{4,64}/g;
@@ -631,6 +633,7 @@ export interface CollectReportContext {
   note: string;
   sparkUrlOverride?: string;
   extraSecrets?: Iterable<string>;
+  liveSystemLoad?: DiagSystemLoadSnapshot | null;
 }
 
 export async function collectDiagnosticsReport(
@@ -640,6 +643,7 @@ export async function collectDiagnosticsReport(
   const secrets = ctx.extraSecrets ?? [];
   const hardware = await collectHardwareInfo(ctx.settings.ramMb);
   const performance = readClientPerfTelemetry(ctx.gameDir);
+  const systemLoad = ctx.liveSystemLoad ?? readSavedSystemLoad(ctx.gameDir);
   const configs = collectPerformanceConfigs(ctx.gameDir, secrets);
   const crash = collectCrashSnapshot(ctx.gameDir, ctx.lastCrash, secrets);
 
@@ -691,6 +695,7 @@ export async function collectDiagnosticsReport(
     },
     hardware,
     performance,
+    systemLoad,
     configs,
     crash,
     logs,
@@ -703,9 +708,11 @@ export async function buildDiagnosticsPreview(params: {
   lastCrash: CrashDiagnosis | null;
   account: { type: 'ely' | 'offline'; username: string } | null;
   hasServerEndpoint: boolean;
+  liveSystemLoad?: DiagSystemLoadSnapshot | null;
 }): Promise<DiagPreviewInfo> {
   const hardware = await collectHardwareInfo(params.settings.ramMb);
   const perf = readClientPerfTelemetry(params.gameDir);
+  const sysLoad = params.liveSystemLoad ?? readSavedSystemLoad(params.gameDir);
   const mcLatestPath = path.join(params.gameDir, 'logs', 'latest.log');
   const rawMcLog = readTailText(mcLatestPath, 256 * 1024);
   const { logs, sparkUrlFromLog } = analyzeMinecraftLog(rawMcLog, '');
@@ -751,5 +758,10 @@ export async function buildDiagnosticsPreview(params: {
     crashCause: params.lastCrash?.probableCause ?? null,
     errorCount: logs.errorCount,
     warnCount: logs.warnCount,
+    hasSystemLoad: Boolean(sysLoad && sysLoad.sampleCount > 0),
+    sysCpuAvgPct: sysLoad && sysLoad.sysCpuAvgPct >= 0 ? sysLoad.sysCpuAvgPct : null,
+    gpuAvgPct: sysLoad && sysLoad.gpuAvgPct >= 0 ? sysLoad.gpuAvgPct : null,
+    mcRssPeakMb: sysLoad && sysLoad.mcRssPeakMb > 0 ? sysLoad.mcRssPeakMb : null,
+    sysRamPeakPct: sysLoad && sysLoad.sysRamPeakPct > 0 ? sysLoad.sysRamPeakPct : null,
   };
 }

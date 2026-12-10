@@ -8,13 +8,15 @@ import {
   Download,
   ExternalLink,
   Flame,
+  Gauge,
   RefreshCw,
   Search,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import type { DiagReportPayload, DiagReportSummary } from '../../shared/types';
+import type { DiagBottleneckKind, DiagReportPayload, DiagReportSummary } from '../../shared/types';
 import {
+  detectBottleneck,
   detectHardwareRedFlags,
   formatBatchDiagSummaryForAi,
   formatDiagCategory,
@@ -52,6 +54,30 @@ function fpsBadgeClass(fps: number): string {
   if (fps < 30) return 'bg-red-950/75 text-red-200 border-red-500/45';
   if (fps < 55) return 'bg-amber-950/70 text-amber-200 border-amber-500/45';
   return 'bg-[#2f7d4e]/25 text-[#8ad7a7] border-[#64bd86]/45';
+}
+
+function bottleneckBadgeClass(kind: DiagBottleneckKind): string {
+  if (kind === 'ram-swap' || kind === 'gc') {
+    return 'bg-red-950/45 border-red-500/45 text-red-200';
+  }
+  if (kind === 'gpu' || kind === 'cpu-all-core' || kind === 'cpu-render-thread') {
+    return 'bg-amber-950/45 border-amber-500/45 text-amber-200';
+  }
+  if (kind === 'balanced') {
+    return 'bg-[#2f7d4e]/20 border-[#64bd86]/45 text-[#8ad7a7]';
+  }
+  return 'bg-zinc-900/60 border-white/10 text-zinc-400';
+}
+
+function loadBarFillClass(pct: number): string {
+  if (pct >= 90) return 'bg-red-500';
+  if (pct >= 75) return 'bg-amber-400';
+  return 'bg-[#38945d]';
+}
+
+function fmtGbFromMb(mb: number): string {
+  if (!Number.isFinite(mb) || mb <= 0) return '—';
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} ГБ` : `${Math.round(mb)} МБ`;
 }
 
 export const AdminDiagnosticsTab: React.FC<Props> = ({
@@ -244,6 +270,11 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
 
   const redFlags = useMemo(
     () => (selectedDetail ? detectHardwareRedFlags(selectedDetail.report) : []),
+    [selectedDetail],
+  );
+
+  const bottleneck = useMemo(
+    () => (selectedDetail ? detectBottleneck(selectedDetail.report) : null),
     [selectedDetail],
   );
 
@@ -677,6 +708,18 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
                       </div>
                     )}
 
+                    {bottleneck && bottleneck.kind !== 'unknown' && (
+                      <div className={`border px-3 py-2 flex items-start gap-2 ${bottleneckBadgeClass(bottleneck.kind)}`}>
+                        <Gauge className="w-4 h-4 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold">
+                            Вердикт узкого места: {bottleneck.label}
+                          </div>
+                          <div className="text-[11px] opacity-90 mt-0.5">{bottleneck.detail}</div>
+                        </div>
+                      </div>
+                    )}
+
                     {redFlags.length > 0 && (
                       <div className="bg-amber-950/35 border border-amber-500/40 p-3 space-y-1">
                         <div className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
@@ -785,6 +828,163 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
                         )}
                       </div>
                     </div>
+
+                    {/* System Load Card (CPU / GPU / RAM / MC RSS / Background Apps) */}
+                    {selectedDetail.report.systemLoad &&
+                      selectedDetail.report.systemLoad.sampleCount > 0 && (() => {
+                        const sl = selectedDetail.report.systemLoad!;
+                        const mcRssPct =
+                          sl.mcRssPeakMb > 0 && sl.sysRamTotalMb > 0
+                            ? Math.min(100, Math.round((sl.mcRssPeakMb / sl.sysRamTotalMb) * 1000) / 10)
+                            : -1;
+                        const bars: Array<{ label: string; pct: number; valueText: string }> = [
+                          {
+                            label: 'CPU ПК',
+                            pct: sl.sysCpuAvgPct,
+                            valueText:
+                              sl.sysCpuAvgPct >= 0
+                                ? `средн. ${sl.sysCpuAvgPct}% · пик ${sl.sysCpuPeakPct}%`
+                                : 'нет данных',
+                          },
+                          {
+                            label: 'CPU Minecraft',
+                            pct: sl.mcCpuAvgPct,
+                            valueText:
+                              sl.mcCpuAvgPct >= 0
+                                ? `средн. ${sl.mcCpuAvgPct}% · пик ${sl.mcCpuPeakPct}%`
+                                : 'нет данных',
+                          },
+                          {
+                            label: 'GPU 3D',
+                            pct: sl.gpuAvgPct,
+                            valueText:
+                              sl.gpuAvgPct >= 0
+                                ? `средн. ${sl.gpuAvgPct}% · пик ${sl.gpuPeakPct}%`
+                                : 'датчик недоступен',
+                          },
+                          {
+                            label: 'ОЗУ ПК (пик)',
+                            pct: sl.sysRamPeakPct,
+                            valueText: `${fmtGbFromMb(sl.sysRamUsedPeakMb)} / ${fmtGbFromMb(sl.sysRamTotalMb)} (${sl.sysRamPeakPct}%) · мин. своб. ${sl.sysRamMinFreeMb} МБ`,
+                          },
+                          {
+                            label: 'Процесс MC (RSS)',
+                            pct: mcRssPct,
+                            valueText:
+                              sl.mcRssPeakMb > 0
+                                ? `средн. ${fmtGbFromMb(sl.mcRssAvgMb)} · пик ${fmtGbFromMb(sl.mcRssPeakMb)} (при -Xmx${selectedDetail.report.hardware.ramAllocatedMb}M)`
+                                : 'нет данных',
+                          },
+                        ];
+
+                        return (
+                          <div className="bg-[#0d1110] border border-white/[0.07] p-3 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-[11px] font-bold text-sky-300 flex items-center gap-1.5">
+                                <Gauge className="w-3.5 h-3.5" />
+                                Нагрузка ПК во время игры
+                                <span className="text-[10px] font-mono font-normal text-zinc-400">
+                                  ({sl.durationSec}с · {sl.sampleCount} зам.)
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                                {sl.vramPeakMb >= 0 && (
+                                  <span className="px-1.5 py-0.5 bg-white/[0.05] border border-white/10 text-zinc-200">
+                                    VRAM пик: {fmtGbFromMb(sl.vramPeakMb)}
+                                  </span>
+                                )}
+                                {sl.gpuTempPeakC > 0 && (
+                                  <span
+                                    className={`px-1.5 py-0.5 border ${
+                                      sl.gpuTempPeakC >= 88
+                                        ? 'bg-red-950/60 border-red-500/45 text-red-200'
+                                        : 'bg-white/[0.05] border-white/10 text-zinc-200'
+                                    }`}
+                                  >
+                                    GPU макс.: {sl.gpuTempPeakC}°C
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              {bars.map((b) => (
+                                <div key={b.label} className="space-y-0.5">
+                                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                                    <span className="text-zinc-400">{b.label}</span>
+                                    <span className="font-mono text-zinc-200 truncate">{b.valueText}</span>
+                                  </div>
+                                  <div className="h-1.5 w-full bg-white/[0.06] overflow-hidden">
+                                    {b.pct >= 0 && (
+                                      <div
+                                        className={`h-full transition-all ${loadBarFillClass(b.pct)}`}
+                                        style={{ width: `${Math.max(2, Math.min(100, b.pct))}%` }}
+                                      />
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+
+                            {sl.topBackgroundApps.length > 0 && (
+                              <div className="pt-1.5 border-t border-white/[0.06] space-y-1">
+                                <div className="text-[10px] text-zinc-400 font-semibold">
+                                  Топ фоновых программ по ОЗУ:
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {sl.topBackgroundApps.map((app, i) => (
+                                    <span
+                                      key={`${app.name}-${i}`}
+                                      className={`px-2 py-0.5 text-[10px] font-mono border ${
+                                        app.ramMb >= 1500
+                                          ? 'bg-amber-950/45 border-amber-500/40 text-amber-200'
+                                          : 'bg-white/[0.04] border-white/10 text-zinc-300'
+                                      }`}
+                                    >
+                                      {app.name}: {fmtGbFromMb(app.ramMb)}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {sl.timeline.length > 1 && (
+                              <div className="pt-1.5 border-t border-white/[0.06] space-y-1.5">
+                                <div className="text-[10px] text-zinc-400">
+                                  Таймлайн нагрузки (синий = CPU ПК, янтарь = GPU, зелёный/красный = RAM ПК)
+                                </div>
+                                <div className="flex items-end gap-1 h-16 pt-1">
+                                  {sl.timeline.slice(-24).map((pt, i) => {
+                                    const cpuH = pt.sysCpuPct >= 0 ? Math.max(4, Math.min(100, pt.sysCpuPct)) : 0;
+                                    const gpuH = pt.gpuPct >= 0 ? Math.max(4, Math.min(100, pt.gpuPct)) : 0;
+                                    const ramH = Math.max(4, Math.min(100, pt.sysRamPct));
+                                    return (
+                                      <div
+                                        key={i}
+                                        title={`${new Date(pt.tsMs).toLocaleTimeString('ru-RU')} · CPU ПК: ${pt.sysCpuPct >= 0 ? `${pt.sysCpuPct}%` : '—'} · MC CPU: ${pt.mcCpuPct >= 0 ? `${pt.mcCpuPct}%` : '—'} · GPU: ${pt.gpuPct >= 0 ? `${pt.gpuPct}%` : '—'} · VRAM: ${pt.vramUsedMb >= 0 ? `${pt.vramUsedMb} МБ` : '—'} · RAM ПК: ${pt.sysRamPct}% · MC RSS: ${pt.mcRssMb > 0 ? `${pt.mcRssMb} МБ` : '—'}`}
+                                        className="flex-1 h-full flex items-end justify-center gap-px min-w-[6px]"
+                                      >
+                                        <div
+                                          className="w-1/3 bg-sky-400/80"
+                                          style={{ height: `${cpuH}%` }}
+                                        />
+                                        <div
+                                          className="w-1/3 bg-amber-400/80"
+                                          style={{ height: `${gpuH}%` }}
+                                        />
+                                        <div
+                                          className={`w-1/3 ${pt.sysRamPct >= 90 ? 'bg-red-500/85' : 'bg-[#38945d]/80'}`}
+                                          style={{ height: `${ramH}%` }}
+                                        />
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                     {/* Visual FPS Timeline */}
                     {selectedDetail.report.performance?.timeline &&

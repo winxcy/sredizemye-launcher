@@ -1570,6 +1570,7 @@ if (!gotSingleLock) {
     orchestrator?.cancelLaunch().catch(() => {});
     orchestrator?.content.abortAndWaitAllInstalls().catch(() => {});
     orchestrator?.stopBackgroundPolling();
+    orchestrator?.systemLoadMonitor.stop();
     orchestrator?.logger.flushSync();
     destroyTray();
     localDevFeedServer?.close();
@@ -1579,6 +1580,7 @@ if (!gotSingleLock) {
     orchestrator?.cancelLaunch().catch(() => {});
     orchestrator?.content.abortAndWaitAllInstalls().catch(() => {});
     orchestrator?.stopBackgroundPolling();
+    orchestrator?.systemLoadMonitor.stop();
     destroyTray();
     localDevFeedServer?.close();
     app.quit();

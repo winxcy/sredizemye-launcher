@@ -1,4 +1,10 @@
-import type { DiagReportPayload, DiagReportSummary } from './types';
+import type { DiagBottleneckKind, DiagReportPayload, DiagReportSummary } from './types';
+
+export interface DiagBottleneckVerdict {
+  kind: DiagBottleneckKind;
+  label: string;
+  detail: string;
+}
 
 const CATEGORY_LABELS: Record<string, string> = {
   'low-fps': 'Низкий FPS',
@@ -21,6 +27,106 @@ export function formatDiagCategory(category?: string): string {
 
 export function formatDiagTrigger(trigger?: string): string {
   return TRIGGER_LABELS[trigger || 'manual'] ?? trigger ?? 'Ручная';
+}
+
+export function detectBottleneck(report: DiagReportPayload): DiagBottleneckVerdict {
+  const load = report.systemLoad && report.systemLoad.sampleCount > 0 ? report.systemLoad : null;
+  const perf = report.performance ?? null;
+
+  if (
+    load &&
+    (load.sysRamPeakPct >= 92 ||
+      (load.sysRamTotalMb > 0 && load.sysRamMinFreeMb > 0 && load.sysRamMinFreeMb < 750))
+  ) {
+    const mcPart = load.mcRssPeakMb > 0 ? `, процесс MC ${load.mcRssPeakMb} МБ` : '';
+    return {
+      kind: 'ram-swap',
+      label: 'Упор в RAM / свопинг ОС',
+      detail: `Пиковая загрузка ОЗУ ПК ${load.sysRamPeakPct}% (мин. свободно ${load.sysRamMinFreeMb} МБ${mcPart})`,
+    };
+  }
+
+  if (
+    perf &&
+    (perf.gcPauseMs >= 1500 ||
+      (perf.peakHeapMb > 0 &&
+        perf.heapMaxMb &&
+        perf.peakHeapMb >= perf.heapMaxMb * 0.92 &&
+        (perf.stutter100msCount >= 5 || perf.gcPauseMs >= 700)))
+  ) {
+    return {
+      kind: 'gc',
+      label: 'Упор в JVM Heap / паузы GC',
+      detail: `GC-паузы ${perf.gcPauseMs} мс (${perf.gcPauseCount ?? 0} шт.), пик Heap ${perf.peakHeapMb}/${perf.heapMaxMb ?? '?'} МБ`,
+    };
+  }
+
+  if (
+    load &&
+    (load.gpuAvgPct >= 88 ||
+      (load.gpuPeakPct >= 95 && (!perf || (perf.avgFps > 0 && perf.avgFps < 55))))
+  ) {
+    const extras = [
+      load.vramPeakMb > 0 ? `VRAM пик ${load.vramPeakMb} МБ` : '',
+      load.gpuTempPeakC > 0 ? `${load.gpuTempPeakC}°C` : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    return {
+      kind: 'gpu',
+      label: 'Упор в видеокарту (GPU)',
+      detail: `GPU в среднем ${load.gpuAvgPct}% (пик ${load.gpuPeakPct}%${extras ? `, ${extras}` : ''})`,
+    };
+  }
+
+  if (
+    load &&
+    load.sysCpuAvgPct >= 85 &&
+    (load.gpuAvgPct < 0 || load.gpuAvgPct < 78)
+  ) {
+    const mcPart = load.mcCpuAvgPct >= 0 ? `, Minecraft ${load.mcCpuAvgPct}%` : '';
+    return {
+      kind: 'cpu-all-core',
+      label: 'Упор в процессор (все ядра CPU)',
+      detail: `CPU ПК в среднем ${load.sysCpuAvgPct}% (пик ${load.sysCpuPeakPct}%${mcPart})`,
+    };
+  }
+
+  if (
+    perf &&
+    perf.avgFps > 0 &&
+    perf.avgFps < 50 &&
+    load &&
+    load.gpuAvgPct >= 0 &&
+    load.gpuAvgPct < 65 &&
+    load.sysCpuAvgPct >= 0 &&
+    load.sysCpuAvgPct < 80
+  ) {
+    return {
+      kind: 'cpu-render-thread',
+      label: 'Упор в 1 поток CPU / Render-thread',
+      detail: `FPS ${perf.avgFps} avg (${perf.onePercentLowFps} 1% low), но GPU загружена лишь на ${load.gpuAvgPct}% и CPU на ${load.sysCpuAvgPct}% — однопоточный упор модов (нужен Spark)`,
+    };
+  }
+
+  if (load || (perf && perf.avgFps >= 0)) {
+    const parts: string[] = [];
+    if (perf && perf.avgFps >= 0) parts.push(`FPS ${perf.avgFps}`);
+    if (load && load.sysCpuAvgPct >= 0) parts.push(`CPU ${load.sysCpuAvgPct}%`);
+    if (load && load.gpuAvgPct >= 0) parts.push(`GPU ${load.gpuAvgPct}%`);
+    if (load && load.sysRamPeakPct > 0) parts.push(`RAM пик ${load.sysRamPeakPct}%`);
+    return {
+      kind: 'balanced',
+      label: 'Сбалансированная нагрузка',
+      detail: parts.length > 0 ? parts.join(' · ') : 'Явных аппаратных перегрузок не зафиксировано',
+    };
+  }
+
+  return {
+    kind: 'unknown',
+    label: 'Недостаточно данных',
+    detail: 'Нет замеров нагрузки ПК и клиентской телеметрии FPS.',
+  };
 }
 
 export function detectHardwareRedFlags(
@@ -71,10 +177,48 @@ export function detectHardwareRedFlags(
     );
   }
 
-  if (hw.ramTotalMb > 0 && hw.ramFreeMb > 0 && hw.ramFreeMb < 1200) {
+  const load = report.systemLoad && report.systemLoad.sampleCount > 0 ? report.systemLoad : null;
+  const bottleneck = detectBottleneck(report);
+
+  if (
+    load &&
+    (load.sysRamPeakPct >= 90 ||
+      (load.sysRamTotalMb > 0 && load.sysRamMinFreeMb > 0 && load.sysRamMinFreeMb < 900))
+  ) {
+    flags.push(
+      `Высокое давление на ОЗУ ПК во время игры: пик ${load.sysRamPeakPct}% (${load.sysRamUsedPeakMb}/${load.sysRamTotalMb} МБ, мин. свободно ${load.sysRamMinFreeMb} МБ) — высокий риск свопинга и фризов.`,
+    );
+  } else if (hw.ramTotalMb > 0 && hw.ramFreeMb > 0 && hw.ramFreeMb < 1200) {
     flags.push(
       `Мало свободной системной RAM на момент отчёта (${hw.ramFreeMb} МБ свободно из ${hw.ramTotalMb} МБ) — возможен свопинг ОС.`,
     );
+  }
+
+  if (load && load.mcRssPeakMb > 0 && hw.ramAllocatedMb > 0 && load.mcRssPeakMb - hw.ramAllocatedMb >= 2000) {
+    flags.push(
+      `Процесс Minecraft реально занял ${load.mcRssPeakMb} МБ ОЗУ при выделенных -Xmx${hw.ramAllocatedMb}M (+${load.mcRssPeakMb - hw.ramAllocatedMb} МБ вне Heap: OpenGL/нативы/Direct Buffers).`,
+    );
+  }
+
+  if (load && load.gpuTempPeakC >= 88) {
+    flags.push(
+      `Перегрев видеокарты во время игры: пик ${load.gpuTempPeakC}°C — возможен троттлинг частот.`,
+    );
+  }
+
+  const heaviestBg = load?.topBackgroundApps?.[0];
+  if (load && heaviestBg && heaviestBg.ramMb >= 1500 && load.sysRamPeakPct >= 75) {
+    flags.push(
+      `Тяжёлое фоновое приложение во время игры: ${heaviestBg.name} (${heaviestBg.ramMb} МБ ОЗУ).`,
+    );
+  }
+
+  if (
+    bottleneck.kind === 'gpu' ||
+    bottleneck.kind === 'cpu-all-core' ||
+    bottleneck.kind === 'cpu-render-thread'
+  ) {
+    flags.push(`Узкое место: ${bottleneck.label} — ${bottleneck.detail}.`);
   }
 
   if (perf && perf.peakHeapMb > 0 && perf.heapMaxMb && perf.peakHeapMb >= perf.heapMaxMb * 0.92) {
@@ -195,6 +339,53 @@ export function formatDiagReportForAi(
     lines.push(
       `- **Java / GC / Моды:** Java ${perf.javaVersion || '?'} · GC: ${perf.gcNames || '?'} · Загружено модов: ${perf.loadedModCount ?? '?'} (Spark: ${perf.sparkLoaded ? 'да' : 'нет'})`,
     );
+  }
+
+  const load = report.systemLoad && report.systemLoad.sampleCount > 0 ? report.systemLoad : null;
+  const bottleneck = detectBottleneck(report);
+  lines.push('');
+  lines.push('## Нагрузка на ПК во время игры (System Load)');
+  lines.push(`- **Вердикт узкого места:** **${bottleneck.label}** — ${bottleneck.detail}`);
+  if (!load) {
+    lines.push('_Замеры нагрузки ПК отсутствуют (сессия короче 4 сек или отчёт из более старой версии лаунчера)._');
+  } else {
+    lines.push(`- **Окно замера:** ${load.durationSec} сек (${load.sampleCount} точек)`);
+    lines.push(
+      `- **CPU ПК:** средн. **${fmtNum(load.sysCpuAvgPct, '%')}** · пик **${fmtNum(load.sysCpuPeakPct, '%')}** · **Процесс Minecraft:** средн. ${fmtNum(load.mcCpuAvgPct, '%')} · пик ${fmtNum(load.mcCpuPeakPct, '%')}`,
+    );
+    const gpuExtras = [
+      load.vramPeakMb >= 0 ? `пик VRAM ${load.vramPeakMb} МБ` : '',
+      load.gpuTempPeakC > 0 ? `макс. темп. ${load.gpuTempPeakC}°C` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    lines.push(
+      `- **GPU 3D:** средн. **${fmtNum(load.gpuAvgPct, '%')}** · пик **${fmtNum(load.gpuPeakPct, '%')}**${gpuExtras ? ` · ${gpuExtras}` : ''}`,
+    );
+    lines.push(
+      `- **ОЗУ ПК во время игры:** средн. ${load.sysRamUsedAvgMb} / ${load.sysRamTotalMb} МБ · пик **${load.sysRamUsedPeakMb} МБ (${load.sysRamPeakPct}%)** · мин. свободно **${load.sysRamMinFreeMb} МБ**`,
+    );
+    lines.push(
+      `- **Реальная память процесса Minecraft (RSS/WorkingSet):** средн. ${fmtNum(load.mcRssAvgMb, ' МБ')} · пик **${fmtNum(load.mcRssPeakMb, ' МБ')}** (при \`-Xmx${hw.ramAllocatedMb}M\`)`,
+    );
+    if (load.topBackgroundApps.length > 0) {
+      lines.push(
+        `- **Топ фоновых программ по ОЗУ:** ${load.topBackgroundApps.map((a) => `${a.name} (${a.ramMb} МБ)`).join(', ')}`,
+      );
+    }
+    if (load.timeline.length > 0) {
+      lines.push('');
+      lines.push('### Таймлайн нагрузки ПК (последние точки)');
+      lines.push('| Время | CPU ПК | CPU MC | GPU 3D | VRAM МБ | RAM ПК | MC RSS |');
+      lines.push('|---|---:|---:|---:|---:|---:|---:|');
+      const tailPoints = load.timeline.slice(-20);
+      for (const pt of tailPoints) {
+        const t = new Date(pt.tsMs).toISOString().slice(11, 19);
+        lines.push(
+          `| ${t} | ${fmtNum(pt.sysCpuPct, '%')} | ${fmtNum(pt.mcCpuPct, '%')} | ${fmtNum(pt.gpuPct, '%')} | ${fmtNum(pt.vramUsedMb)} | ${pt.sysRamPct}% | ${fmtNum(pt.mcRssMb, ' МБ')} |`,
+        );
+      }
+    }
   }
 
   lines.push('');

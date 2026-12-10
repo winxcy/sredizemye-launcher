@@ -59,6 +59,7 @@ import {
   collectDiagnosticsReport,
 } from './diag/diagnostics-collector';
 import { uploadDiagnosticsReport } from './diag/diag-uploader';
+import { SystemLoadMonitor } from './diag/system-load-monitor';
 
 export interface OrchestratorOptions {
   dataDir: string;
@@ -224,6 +225,7 @@ export class LauncherOrchestrator {
   readonly adminBridge: AdminBridgeClient;
   readonly adminPublisher: AdminGitHubPublisher;
   readonly pterodactyl: PterodactylClient;
+  readonly systemLoadMonitor: SystemLoadMonitor;
 
   private settingsPath: string;
   private settings: LauncherSettings;
@@ -344,6 +346,7 @@ export class LauncherOrchestrator {
     );
     this.adminPublisher = new AdminGitHubPublisher(this.adminSecrets, this.logger);
     this.pterodactyl = new PterodactylClient(this.adminSecrets);
+    this.systemLoadMonitor = new SystemLoadMonitor();
 
     this.hydrateFromCache();
   }
@@ -1307,6 +1310,7 @@ export class LauncherOrchestrator {
           }
           const wasUserKill = this.userKilledGame;
           const startedAt = this.lastGameStartedAtMs;
+          this.systemLoadMonitor.stop();
           this.userKilledGame = false;
           this.currentGameProc = null;
           this.gameWindowReady = false;
@@ -1371,6 +1375,7 @@ export class LauncherOrchestrator {
 
       this.currentGameProc = proc;
       this.lastGameStartedAtMs = Date.now();
+      this.systemLoadMonitor.start(proc.pid, gameDir);
       this.launchAbort = null;
       this.emitProgress({
         stage: 'running',
@@ -1421,6 +1426,7 @@ export class LauncherOrchestrator {
       lastCrash: this.lastCrash,
       account: account ? { type: account.type, username: account.username } : null,
       hasServerEndpoint: Boolean(bluemapUrl),
+      liveSystemLoad: this.systemLoadMonitor.getLatestSnapshot(gameDir),
     });
   }
 
@@ -1440,6 +1446,7 @@ export class LauncherOrchestrator {
       note: req.note ?? '',
       sparkUrlOverride: req.sparkUrl,
       extraSecrets: token ? [token] : [],
+      liveSystemLoad: this.systemLoadMonitor.getLatestSnapshot(gameDir),
     });
     return uploadDiagnosticsReport({
       bluemapUrl,
