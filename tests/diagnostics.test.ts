@@ -664,7 +664,7 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     expect(fs.readFileSync(path.join(gameDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'), 'utf8')).toContain('biome_blending = false');
     expect(applyBaselineWeakPcTuningOnce(gameDir)).toBe(false);
 
-    // 2. Low preset tunes options.txt (keeping keybinds/lang) + Sodium + mods aggressively
+    // 2. Low preset tunes options.txt (keeping keybinds/lang + Fancy visuals) + Sodium + mods
     const lowRes = applyGraphicsPresetConfigs(gameDir, 'low');
     expect(lowRes.appliedAreas.length).toBeGreaterThanOrEqual(2);
     const optsAfterLow = fs.readFileSync(path.join(gameDir, 'options.txt'), 'utf8');
@@ -672,9 +672,11 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     expect(optsAfterLow).toContain('key_key.jump:key.keyboard.space');
     expect(optsAfterLow).toContain('enableVsync:false');
     expect(optsAfterLow).toContain('renderDistance:8');
-    expect(optsAfterLow).toContain('graphicsMode:0');
+    expect(optsAfterLow).toContain('graphicsMode:1');
+    expect(optsAfterLow).toContain('entityShadows:true');
+    expect(optsAfterLow).toContain('mipmapLevels:4');
     expect(JSON.parse(fs.readFileSync(path.join(gameDir, 'config', 'particlerain', 'config.json'), 'utf8')).perf.particleAmount).toBe(350);
-    expect(JSON.parse(fs.readFileSync(path.join(gameDir, 'config', 'sodium-options.json'), 'utf8')).quality.leaves_quality).toBe('FAST');
+    expect(JSON.parse(fs.readFileSync(path.join(gameDir, 'config', 'sodium-options.json'), 'utf8')).quality.leaves_quality).toBe('DEFAULT');
 
     // 3. Direct helper edge cases
     expect(patchOptionsTxt(gameDir, { maxFps: '90' }, false)).toBe(true);

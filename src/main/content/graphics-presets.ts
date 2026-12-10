@@ -410,26 +410,26 @@ export function applyGraphicsPresetConfigs(
         maxFps: '120',
         renderDistance: '8',
         simulationDistance: '6',
-        entityDistanceScaling: '0.75',
-        graphicsMode: '0',
-        renderClouds: '"fast"',
+        entityDistanceScaling: '0.8',
+        graphicsMode: '1',
+        renderClouds: '"true"',
         particles: '1',
-        entityShadows: 'false',
-        mipmapLevels: '2',
-        biomeBlendRadius: '1',
+        entityShadows: 'true',
+        mipmapLevels: '4',
+        biomeBlendRadius: '2',
       },
       true,
     );
-    appliedAreas.push('options.txt (RD=8, Fast, VSync выкл)');
+    appliedAreas.push('options.txt (RD=8, Fancy, VSync выкл)');
 
     patchJsonFile(
       gameDir,
       ['config', 'sodium-options.json'],
       {
         quality: {
-          weather_quality: 'FAST',
-          leaves_quality: 'FAST',
-          enable_vignette: false,
+          weather_quality: 'DEFAULT',
+          leaves_quality: 'DEFAULT',
+          enable_vignette: true,
         },
         advanced: {
           cpu_render_ahead_limit: 2,
@@ -443,7 +443,7 @@ export function applyGraphicsPresetConfigs(
       },
       true,
     );
-    appliedAreas.push('Sodium (Fast)');
+    appliedAreas.push('Sodium');
 
     patchTomlKeys(gameDir, ['config', 'lambdynlights.toml'], [
       { key: 'mode', value: '"fast"' },
@@ -540,19 +540,19 @@ export function applyGraphicsPresetConfigs(
       { spaced: true },
     );
     patchTomlKeys(gameDir, ['config', 'flywheel-client.toml'], [
-      { section: 'flw_backends', key: 'lightSmoothness', value: '"FLAT"' },
+      { section: 'flw_backends', key: 'lightSmoothness', value: '"TRI_LINEAR"' },
     ]);
     patchTomlKeys(gameDir, ['config', 'sable-client.toml'], [
       { key: 'sub_level_dynamic_shading', value: 'false' },
       { key: 'sub_level_water_occlusion', value: 'false' },
     ]);
     patchTomlKeys(gameDir, ['config', 'create-client.toml'], [
-      { section: 'client', key: 'fanParticleDensity', value: '0.2' },
+      { section: 'client', key: 'fanParticleDensity', value: '0.25' },
       { section: 'client', key: 'filterItemRenderDistance', value: '6.0' },
     ]);
     patchJsonFile(gameDir, ['config', 'entityculling.json'], {
       tracingDistance: 64,
-      solidLeaves: true,
+      solidLeaves: false,
     });
     appliedAreas.push('Xaero / Flywheel / Sable / EntityCulling / SubtleEffects');
   } else if (preset === 'balanced') {
