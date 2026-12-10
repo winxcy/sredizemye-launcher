@@ -23,6 +23,7 @@ profiles:
     wordmarkUrl: "https://winxcy.github.io/sredizemye-launcher/branding/wordmark-moss.png"
     announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Стройте дирижабли Create: Aeronautics, общайтесь в голосовом чате и исследуйте 3D-карту мира."
     changelog:
+      - "Компактный TAB в пропорциях ванильного списка (Sredizemye TAB & Groups 1.0.2): узкое окно у верхнего края без затемнения экрана, строки 14px, головы 10x10, ванильный пинг полосками (мс при наведении) и аккуратные фирменные акценты Средиземья"
       - "Фикс UI мода Sredizemye TAB & Groups 1.0.1: исправлено просвечивание текста заднего плана сквозь окно создания/настройки группы (ImmediatelyFast Z-слой) и выровнена сетка палитры цветов"
       - "Фирменный кастомный TAB и закрытые группы по приглашениям (Sredizemye TAB & Groups): зажмите Tab — сразу откроется интерфейс с курсором, карточками групп, цветовой подсветкой, аватарками, пингом и кнопками создания/приглашения/настройки (отпустите Tab — окно мгновенно закроется; также доступен тоггл на G)"
       - "Клиентская оптимизация FPS и разгрузка CPU/GPU: MoreCulling 1.0.11 (отсечение невидимых граней и рамок + вкладка в настройках Sodium), Cloth Config 15.0.140, BadOptimizations 2.4.1 (кэш освещения/неба/рендереров) и Dynamic FPS 3.11.4 (снижение нагрузки в свёрнутом окне)"
@@ -31,7 +32,7 @@ profiles:
       - "Шейдеры Iris 1.8.14 + Colorwheel 1.3.3 (Create/Sable), рюкзаки Backpacked, LambDynamicLights и WI Zoom"
     instanceId: sredizemye-s1-1.21.1
     copyUserPrefsFrom: null
-    version: "1.0.18"
+    version: "1.0.19"
     minecraft: "1.21.1"
     loader:
       type: neoforge      # neoforge | fabric | forge | vanilla
