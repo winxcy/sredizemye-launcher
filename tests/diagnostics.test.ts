@@ -34,6 +34,7 @@ import {
   applyBaselineWeakPcTuningOnce,
   applyGraphicsPresetConfigs,
   BASELINE_OPT_MARKER,
+  evaluateWeakPcHardware,
   patchJsonFile,
   patchOptionsTxt,
   patchTomlKeys,
@@ -696,5 +697,62 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     for (const rel of seedFiles) {
       expect(isUserPreservedPath(rel, BUILTIN_USER_PRESERVED)).toBe(false);
     }
+  });
+
+  it('auto-detects weak PCs / integrated GPUs accurately without false positives on Apple Silicon or discrete GPUs', () => {
+    // 1. t0nuki's exact laptop (Ryzen 5 5500U + AMD Radeon Graphics 512MB + Honor Virtual Display, 16GB RAM)
+    const t0nuki = evaluateWeakPcHardware({
+      platform: 'win32',
+      totalRamMb: 15706,
+      cpuCores: 12,
+      gpus: [
+        { name: 'AMD Radeon(TM) Graphics', vramMb: 512 },
+        { name: 'Honor Virtual Display Device' },
+      ],
+    });
+    expect(t0nuki?.recommendedPreset).toBe('low');
+    expect(t0nuki?.reason).toContain('Встроенная');
+    expect(t0nuki?.gpuName).toBe('AMD Radeon(TM) Graphics');
+
+    // 2. winxcy's exact MacBook (Apple M4 10 cores, 16GB RAM) -> must NOT trigger weak PC
+    const winxcy = evaluateWeakPcHardware({
+      platform: 'darwin',
+      totalRamMb: 16384,
+      cpuCores: 10,
+      gpus: [{ name: 'Apple M4 (10 cores)' }],
+    });
+    expect(winxcy).toBeNull();
+
+    // 3. Optimus gaming laptop (Intel UHD + RTX 3060, 16GB RAM) -> must NOT trigger weak PC
+    const gamingLaptop = evaluateWeakPcHardware({
+      platform: 'win32',
+      totalRamMb: 16384,
+      cpuCores: 12,
+      gpus: [
+        { name: 'Intel(R) UHD Graphics', vramMb: 128 },
+        { name: 'NVIDIA GeForce RTX 3060 Laptop GPU', vramMb: 6144 },
+      ],
+    });
+    expect(gamingLaptop).toBeNull();
+
+    // 4. 8 GB RAM PC even with GTX 1650 -> triggers low RAM advice
+    const lowRamPc = evaluateWeakPcHardware({
+      platform: 'win32',
+      totalRamMb: 8192,
+      cpuCores: 8,
+      gpus: [{ name: 'NVIDIA GeForce GTX 1650', vramMb: 4096 }],
+    });
+    expect(lowRamPc?.recommendedPreset).toBe('low');
+    expect(lowRamPc?.reason).toContain('8 ГБ');
+
+    // 5. Ultra-entry GT 730 office GPU on 16GB RAM -> triggers weak GPU advice
+    const gt730 = evaluateWeakPcHardware({
+      platform: 'win32',
+      totalRamMb: 16384,
+      cpuCores: 8,
+      gpus: [{ name: 'NVIDIA GeForce GT 730', vramMb: 2048 }],
+    });
+    expect(gt730?.recommendedPreset).toBe('low');
+    expect(gt730?.reason).toContain('Слабая видеокарта');
   });
 });

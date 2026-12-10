@@ -26,6 +26,7 @@ import type {
   PlayResult,
   RefreshSkinResult,
   ServerPingResult,
+  WeakPcAdvice,
 } from '../shared/types';
 import {
   createDefaultSettings,
@@ -53,6 +54,7 @@ import {
 import {
   applyBaselineWeakPcTuningOnce,
   applyGraphicsPresetConfigs,
+  evaluateWeakPcHardware,
 } from './content/graphics-presets';
 import { AdminSecretsStore } from './admin/admin-secrets';
 import { AdminBridgeClient } from './admin/admin-bridge-client';
@@ -61,6 +63,7 @@ import { PterodactylClient } from './admin/pterodactyl-client';
 import {
   buildDiagnosticsPreview,
   collectDiagnosticsReport,
+  detectPhysicalGpus,
 } from './diag/diagnostics-collector';
 import { uploadDiagnosticsReport } from './diag/diag-uploader';
 import { SystemLoadMonitor } from './diag/system-load-monitor';
@@ -243,6 +246,9 @@ export class LauncherOrchestrator {
   private offlineModeBanner: string | null = null;
   private displacedMods: string[] = [];
   private lastCrash: CrashDiagnosis | null = null;
+  private hadSavedSettingsOnBoot = false;
+  private detectedWeakPcAdvice: WeakPcAdvice | null = null;
+  private hardwareDetectStarted = false;
 
   private progress: LaunchProgress = {
     stage: 'idle',
@@ -384,6 +390,7 @@ export class LauncherOrchestrator {
 
     try {
       if (fs.existsSync(this.settingsPath)) {
+        this.hadSavedSettingsOnBoot = true;
         const saved = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) as Partial<LauncherSettings>;
         const cleanedSavedFeeds = Array.isArray(saved.feedBaseUrls)
           ? saved.feedBaseUrls.filter((u) => typeof u === 'string' && !this.isPlaceholderFeed(u))
@@ -432,6 +439,7 @@ export class LauncherOrchestrator {
       this.startPollTimer = null;
       this.checkForUpdates().catch(() => {});
       this.pingServer().catch(() => {});
+      this.detectWeakPcHardwareAsync().catch(() => {});
     }, 500);
 
     this.pollTimer = setInterval(() => {
@@ -518,6 +526,46 @@ export class LauncherOrchestrator {
     return this.getInstanceGameDir();
   }
 
+  private async detectWeakPcHardwareAsync(): Promise<void> {
+    if (this.hardwareDetectStarted) return;
+    this.hardwareDetectStarted = true;
+    try {
+      const gpus = await detectPhysicalGpus();
+      const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
+      const cpuCores = (os.cpus() || []).length;
+      const advice = evaluateWeakPcHardware({
+        platform: process.platform,
+        totalRamMb,
+        cpuCores,
+        gpus,
+      });
+      this.detectedWeakPcAdvice = advice;
+
+      if (advice) {
+        const gameDir = this.getInstanceGameDir();
+        const isFreshInstall =
+          !this.hadSavedSettingsOnBoot && !fs.existsSync(path.join(gameDir, 'options.txt'));
+        if (isFreshInstall && !this.isBusy && !this.currentGameProc) {
+          const res = await this.applyGraphicsPreset('low');
+          if (res.ok) {
+            this.logger.info(
+              'hardware',
+              `Автоопределение слабого ПК (${advice.reason}${advice.gpuName ? `: ${advice.gpuName}` : ''}) — применён пресет «Слабый ПК».`,
+            );
+          }
+          return;
+        }
+        this.logger.info(
+          'hardware',
+          `Обнаружен слабый ПК (${advice.reason}${advice.gpuName ? `: ${advice.gpuName}` : ''}) — показана рекомендация пресета «Слабый ПК».`,
+        );
+        this.emitState();
+      }
+    } catch {
+      // best effort
+    }
+  }
+
   getBootstrapState(): AppBootstrapState {
     const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
     const installed = this.activeManifest
@@ -545,6 +593,12 @@ export class LauncherOrchestrator {
       offlineModeBanner: this.offlineModeBanner,
       displacedMods: [...this.displacedMods],
       lastCrash: this.lastCrash,
+      weakPcAdvice:
+        this.detectedWeakPcAdvice &&
+        this.settings.graphicsPreset !== 'low' &&
+        !this.settings.weakPcAdviceDismissed
+          ? this.detectedWeakPcAdvice
+          : null,
     };
   }
 
@@ -705,6 +759,14 @@ export class LauncherOrchestrator {
     if (patch.timeOfDayBackground !== undefined) {
       if (typeof patch.timeOfDayBackground !== 'boolean') throw new Error('timeOfDayBackground должен быть boolean');
       next.timeOfDayBackground = patch.timeOfDayBackground;
+    }
+    if (patch.btTelemetryAutoSend !== undefined) {
+      if (typeof patch.btTelemetryAutoSend !== 'boolean') throw new Error('btTelemetryAutoSend должен быть boolean');
+      next.btTelemetryAutoSend = patch.btTelemetryAutoSend;
+    }
+    if (patch.weakPcAdviceDismissed !== undefined) {
+      if (typeof patch.weakPcAdviceDismissed !== 'boolean') throw new Error('weakPcAdviceDismissed должен быть boolean');
+      next.weakPcAdviceDismissed = patch.weakPcAdviceDismissed;
     }
     if (patch.graphicsPreset !== undefined) {
       const allowedPresets: GraphicsPresetSetting[] = ['low', 'balanced', 'shaders', 'custom'];

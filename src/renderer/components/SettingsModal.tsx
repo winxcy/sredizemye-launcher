@@ -19,6 +19,7 @@ import type {
   GraphicsPresetSetting,
   LauncherSettings,
   MirrorMode,
+  WeakPcAdvice,
 } from '../../shared/types';
 import { useDialogA11y } from '../hooks/useDialogA11y';
 
@@ -41,6 +42,7 @@ interface Props {
   totalRamMb: number;
   recommendedRamMb: number;
   isGameRunning?: boolean;
+  weakPcAdvice?: WeakPcAdvice | null;
   technicalInfo: SettingsTechnicalInfo;
   onSave: (patch: Partial<LauncherSettings>) => Promise<void>;
   onApplyGraphicsPreset: (preset: GraphicsPreset) => Promise<GraphicsPresetResult>;
@@ -113,6 +115,7 @@ export const SettingsModal: React.FC<Props> = ({
   totalRamMb,
   recommendedRamMb,
   isGameRunning = false,
+  weakPcAdvice = null,
   technicalInfo,
   onSave,
   onApplyGraphicsPreset,
@@ -488,7 +491,14 @@ export const SettingsModal: React.FC<Props> = ({
                     }`}
                   >
                     <div className="text-xs font-semibold flex items-center justify-between gap-1">
-                      <span>{busy ? 'Применение…' : opt.label}</span>
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        <span>{busy ? 'Применение…' : opt.label}</span>
+                        {weakPcAdvice?.recommendedPreset === opt.id && !selected && (
+                          <span className="px-1 py-0.2 text-[9px] font-bold uppercase tracking-wide bg-[#dfaa4c]/20 border border-[#dfaa4c]/50 text-[#f3cf7a]">
+                            Рек.
+                          </span>
+                        )}
+                      </span>
                       {selected && !busy && <Check className="w-3.5 h-3.5 text-[#64bd86] shrink-0" />}
                     </div>
                     <div className="text-[11px] text-zinc-400 mt-0.5 leading-snug">{opt.hint}</div>

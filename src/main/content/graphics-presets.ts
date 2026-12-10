@@ -1,11 +1,78 @@
 import fs from 'fs';
 import path from 'path';
-import type { GraphicsPreset } from '../../shared/types';
+import type { GraphicsPreset, WeakPcAdvice } from '../../shared/types';
 import { renameSyncWithRetry } from '../sync/mirror-net';
 import { assertNoSymlinkSegments } from './game-content-config';
 
 export const BASELINE_OPT_MARKER = '.srz-perf-opt-v1';
 export const XAERO_OPT_MARKER = '.srz-xaero-opt-v1';
+
+const VIRTUAL_GPU_RE =
+  /virtual display|parsec|spacedesk|citrix|remote display|indirect display|meta virtual|oray|luminon/i;
+const DISCRETE_GPU_RE =
+  /nvidia|geforce|\brtx\b|\bgtx\b|\bquadro\b|radeon\s+rx\b|radeon\s+pro\b|radeon\s+r[79]\b|intel.*arc\s+[ab]\d|apple\s+m\d/i;
+const WEAK_DISCRETE_GPU_RE =
+  /geforce\s+(?:gt\s*(?:2\d\d|4\d\d|5\d\d|6\d\d|7\d\d|1030)|mx\s*[1-3]\d\d|8\d\dm|9\d\dm)\b|radeon\s+r[45]\b|radeon\s+5[23]0\b/i;
+const INTEGRATED_GPU_RE =
+  /intel.*(?:uhd|hd graphics|iris|graphics)|amd radeon(?:\(tm\))? graphics|vega\s*(?:[3-9]|1[01])\b|radeon\s+vega|microsoft basic|llvmpipe|virgl/i;
+
+/**
+ * Pure hardware classifier for weak PCs / integrated GPUs.
+ * - Never flags Apple Silicon (M1/M2/M3/M4) or gaming systems with discrete GPUs (RTX/GTX/RX/Arc).
+ * - Flags <=8 GiB RAM hosts, integrated-only GPUs (AMD Radeon Vega / Intel UHD/HD/Iris),
+ *   and ultra-entry office GPUs (GT 710/730/1030, MX110-330).
+ */
+export function evaluateWeakPcHardware(params: {
+  platform: NodeJS.Platform;
+  totalRamMb: number;
+  cpuCores: number;
+  gpus: Array<{ name: string; vramMb?: number }>;
+}): WeakPcAdvice | null {
+  const realGpus = (params.gpus || []).filter(
+    (g) => g && typeof g.name === 'string' && g.name.trim() && !VIRTUAL_GPU_RE.test(g.name),
+  );
+
+  if (params.totalRamMb > 0 && params.totalRamMb <= 9216) {
+    return {
+      recommendedPreset: 'low',
+      reason: 'На ПК ≤ 8 ГБ ОЗУ',
+      gpuName: realGpus[0]?.name,
+      totalRamMb: params.totalRamMb,
+    };
+  }
+
+  const hasStrongDiscrete = realGpus.some(
+    (g) => DISCRETE_GPU_RE.test(g.name) && !WEAK_DISCRETE_GPU_RE.test(g.name),
+  );
+  if (hasStrongDiscrete) {
+    return null;
+  }
+
+  const weakGpu = realGpus.find(
+    (g) =>
+      INTEGRATED_GPU_RE.test(g.name) ||
+      WEAK_DISCRETE_GPU_RE.test(g.name) ||
+      (typeof g.vramMb === 'number' && g.vramMb > 0 && g.vramMb <= 1024),
+  );
+  if (weakGpu) {
+    return {
+      recommendedPreset: 'low',
+      reason: WEAK_DISCRETE_GPU_RE.test(weakGpu.name) ? 'Слабая видеокарта' : 'Встроенная видеокарта',
+      gpuName: weakGpu.name,
+      totalRamMb: params.totalRamMb,
+    };
+  }
+
+  if (realGpus.length === 0 && params.cpuCores > 0 && params.cpuCores <= 4) {
+    return {
+      recommendedPreset: 'low',
+      reason: 'Слабый процессор (≤ 4 потоков)',
+      totalRamMb: params.totalRamMb,
+    };
+  }
+
+  return null;
+}
 
 function writeAtomicUtf8(targetPath: string, content: string): void {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
@@ -429,13 +496,24 @@ export function applyGraphicsPresetConfigs(
     patchKeyEqualsFile(
       gameDir,
       ['config', 'xaero', 'world-map', 'client.cfg'],
-      { update_notifications: 'false', max_loaded_regions: '100' },
+      { update_notifications: 'false', max_loaded_regions: '50' },
       { spaced: true },
     );
     patchKeyEqualsFile(
       gameDir,
       ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
-      { biome_blending: 'false', map_writing_distance: '6', cave_mode_depth: '16', terrain_slopes: '0' },
+      {
+        biome_blending: 'false',
+        update_chunks: 'false',
+        cave_mode_allowed: 'false',
+        map_writing_distance: '4',
+        cave_mode_depth: '16',
+        terrain_slopes: '0',
+        footsteps: 'false',
+        adjust_height_for_short_blocks: 'false',
+        display_flowers: 'false',
+        display_stained_glass: 'false',
+      },
       { spaced: true },
     );
     patchKeyEqualsFile(
@@ -451,11 +529,32 @@ export function applyGraphicsPresetConfigs(
         minimap_biome_blending: 'false',
         minimap_anti_aliasing: 'false',
         radar_smooth_dots: 'false',
+        minimap_cave_mode_allowed: 'false',
         minimap_cave_mode_depth: '16',
+        minimap_terrain_slopes: '0',
+        minimap_display_flowers: 'false',
+        minimap_block_transparency: 'false',
+        minimap_display_stained_glass: 'false',
+        minimap_adjust_height_for_short_blocks: 'false',
       },
       { spaced: true },
     );
-    appliedAreas.push('SubtleEffects / Xaero / ParticleRain / SoundPhysics');
+    patchTomlKeys(gameDir, ['config', 'flywheel-client.toml'], [
+      { section: 'flw_backends', key: 'lightSmoothness', value: '"FLAT"' },
+    ]);
+    patchTomlKeys(gameDir, ['config', 'sable-client.toml'], [
+      { key: 'sub_level_dynamic_shading', value: 'false' },
+      { key: 'sub_level_water_occlusion', value: 'false' },
+    ]);
+    patchTomlKeys(gameDir, ['config', 'create-client.toml'], [
+      { section: 'client', key: 'fanParticleDensity', value: '0.2' },
+      { section: 'client', key: 'filterItemRenderDistance', value: '6.0' },
+    ]);
+    patchJsonFile(gameDir, ['config', 'entityculling.json'], {
+      tracingDistance: 64,
+      solidLeaves: true,
+    });
+    appliedAreas.push('Xaero / Flywheel / Sable / EntityCulling / SubtleEffects');
   } else if (preset === 'balanced') {
     patchOptionsTxt(
       gameDir,
@@ -547,7 +646,18 @@ export function applyGraphicsPresetConfigs(
     patchKeyEqualsFile(
       gameDir,
       ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
-      { biome_blending: 'false', map_writing_distance: '10', cave_mode_depth: '20', terrain_slopes: '2' },
+      {
+        biome_blending: 'false',
+        update_chunks: 'true',
+        cave_mode_allowed: 'true',
+        map_writing_distance: '10',
+        cave_mode_depth: '20',
+        terrain_slopes: '2',
+        footsteps: 'true',
+        adjust_height_for_short_blocks: 'true',
+        display_flowers: 'true',
+        display_stained_glass: 'true',
+      },
       { spaced: true },
     );
     patchKeyEqualsFile(
@@ -563,10 +673,31 @@ export function applyGraphicsPresetConfigs(
         minimap_biome_blending: 'false',
         minimap_anti_aliasing: 'true',
         radar_smooth_dots: 'true',
+        minimap_cave_mode_allowed: 'true',
         minimap_cave_mode_depth: '20',
+        minimap_terrain_slopes: '2',
+        minimap_display_flowers: 'true',
+        minimap_block_transparency: 'true',
+        minimap_display_stained_glass: 'true',
+        minimap_adjust_height_for_short_blocks: 'true',
       },
       { spaced: true },
     );
+    patchTomlKeys(gameDir, ['config', 'flywheel-client.toml'], [
+      { section: 'flw_backends', key: 'lightSmoothness', value: '"SMOOTH"' },
+    ]);
+    patchTomlKeys(gameDir, ['config', 'sable-client.toml'], [
+      { key: 'sub_level_dynamic_shading', value: 'true' },
+      { key: 'sub_level_water_occlusion', value: 'true' },
+    ]);
+    patchTomlKeys(gameDir, ['config', 'create-client.toml'], [
+      { section: 'client', key: 'fanParticleDensity', value: '0.5' },
+      { section: 'client', key: 'filterItemRenderDistance', value: '10.0' },
+    ]);
+    patchJsonFile(gameDir, ['config', 'entityculling.json'], {
+      tracingDistance: 128,
+      solidLeaves: false,
+    });
     appliedAreas.push('оптимизированные конфиги модов');
   } else {
     // shaders
@@ -628,9 +759,34 @@ export function applyGraphicsPresetConfigs(
     patchKeyEqualsFile(
       gameDir,
       ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
-      { biome_blending: 'false', map_writing_distance: '12', terrain_slopes: '2' },
+      {
+        biome_blending: 'false',
+        update_chunks: 'true',
+        cave_mode_allowed: 'true',
+        map_writing_distance: '12',
+        terrain_slopes: '2',
+        footsteps: 'true',
+        adjust_height_for_short_blocks: 'true',
+        display_flowers: 'true',
+        display_stained_glass: 'true',
+      },
       { spaced: true },
     );
+    patchTomlKeys(gameDir, ['config', 'flywheel-client.toml'], [
+      { section: 'flw_backends', key: 'lightSmoothness', value: '"SMOOTH"' },
+    ]);
+    patchTomlKeys(gameDir, ['config', 'sable-client.toml'], [
+      { key: 'sub_level_dynamic_shading', value: 'true' },
+      { key: 'sub_level_water_occlusion', value: 'true' },
+    ]);
+    patchTomlKeys(gameDir, ['config', 'create-client.toml'], [
+      { section: 'client', key: 'fanParticleDensity', value: '0.5' },
+      { section: 'client', key: 'filterItemRenderDistance', value: '10.0' },
+    ]);
+    patchJsonFile(gameDir, ['config', 'entityculling.json'], {
+      tracingDistance: 128,
+      solidLeaves: false,
+    });
     appliedAreas.push('options.txt (RD=12) + конфиги шейдеров');
   }
 

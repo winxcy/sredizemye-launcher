@@ -159,6 +159,14 @@ export interface LauncherSettings {
   graphicsPreset?: GraphicsPresetSetting;
   timeOfDayBackground?: boolean;
   btTelemetryAutoSend?: boolean;
+  weakPcAdviceDismissed?: boolean;
+}
+
+export interface WeakPcAdvice {
+  recommendedPreset: 'low';
+  reason: string;
+  gpuName?: string;
+  totalRamMb: number;
 }
 
 export type LaunchStage =
@@ -305,6 +313,7 @@ export interface AppBootstrapState {
   offlineModeBanner: string | null;
   displacedMods: string[];
   lastCrash?: CrashDiagnosis | null;
+  weakPcAdvice?: WeakPcAdvice | null;
 }
 
 export interface PlayResult {

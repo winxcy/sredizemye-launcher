@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Camera,
+  Cpu,
   Download,
   ExternalLink,
   FolderOpen,
@@ -188,6 +189,7 @@ export const App: React.FC = () => {
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [pingingServer, setPingingServer] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [applyingWeakPreset, setApplyingWeakPreset] = useState(false);
   const [confirmKill, setConfirmKill] = useState(false);
   const [displacedExpanded, setDisplacedExpanded] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -607,6 +609,34 @@ export const App: React.FC = () => {
     async (preset: GraphicsPreset) => window.sredizemye.applyGraphicsPreset(preset),
     [],
   );
+
+  const handleApplyWeakPcBanner = useCallback(async () => {
+    if (applyingWeakPreset || isBusy || state?.isGameRunning) return;
+    setApplyingWeakPreset(true);
+    try {
+      const res = await window.sredizemye.applyGraphicsPreset('low');
+      if (!mountedRef.current) return;
+      if (res.ok) {
+        showToast('Пресет «Слабый ПК» применён (4 ГБ RAM, RD 8, VSync выкл)');
+      } else {
+        showToast(res.error || 'Не удалось применить пресет «Слабый ПК»');
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : 'Ошибка применения пресета');
+      }
+    } finally {
+      if (mountedRef.current) setApplyingWeakPreset(false);
+    }
+  }, [applyingWeakPreset, isBusy, showToast, state?.isGameRunning]);
+
+  const handleDismissWeakPcBanner = useCallback(async () => {
+    try {
+      await window.sredizemye.updateSettings({ weakPcAdviceDismissed: true });
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const handleApplyLauncherUpdate = async () => {
     if (applyingUpdate || isBusy || state?.isGameRunning) return;
@@ -1336,6 +1366,42 @@ export const App: React.FC = () => {
                     </div>
                   )}
 
+                  {state.weakPcAdvice && !state.isGameRunning && (
+                    <div className="bg-[#181611]/92 backdrop-blur-md border-l-2 border-[#dfaa4c] px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-lg">
+                      <div className="flex items-start gap-2.5 min-w-0 text-xs text-zinc-100">
+                        <Cpu className="w-4 h-4 text-[#dfaa4c] shrink-0 mt-0.5" />
+                        <div className="min-w-0 leading-snug">
+                          <div className="font-semibold text-white">
+                            {state.weakPcAdvice.reason}
+                            {state.weakPcAdvice.gpuName ? ` (${state.weakPcAdvice.gpuName})` : ''}
+                          </div>
+                          <div className="text-[11px] text-zinc-300 mt-0.5">
+                            Рекомендуем пресет «Слабый ПК» — повысит FPS и уберёт фризы
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={applyingWeakPreset || operationsLocked}
+                          onClick={handleApplyWeakPcBanner}
+                          className="mc-btn-play px-3 py-1 text-xs font-bold text-white disabled:opacity-45"
+                        >
+                          {applyingWeakPreset ? 'Применение…' : 'Включить «Слабый ПК»'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDismissWeakPcBanner}
+                          aria-label="Скрыть рекомендацию"
+                          title="Скрыть рекомендацию"
+                          className="p-1 text-zinc-400 hover:text-white transition"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {state.offlineModeBanner && (
                     <div className="bg-[#141716]/88 backdrop-blur-md border-l-2 border-amber-400/80 px-3.5 py-2 flex items-center justify-between gap-3 text-xs text-zinc-200">
                       <div className="flex items-center gap-2 min-w-0">
@@ -1681,6 +1747,7 @@ export const App: React.FC = () => {
             totalRamMb={state.totalRamMb}
             recommendedRamMb={manifest?.recommendedRamMb ?? 6144}
             isGameRunning={state.isGameRunning}
+            weakPcAdvice={state.weakPcAdvice}
             technicalInfo={{
               profileName: manifest?.displayName ?? 'Средиземье',
               minecraft: manifest?.minecraft ?? '1.21.1',
