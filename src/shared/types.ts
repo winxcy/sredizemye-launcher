@@ -160,6 +160,7 @@ export interface LauncherSettings {
   timeOfDayBackground?: boolean;
   btTelemetryAutoSend?: boolean;
   weakPcAdviceDismissed?: boolean;
+  keepVoiceBridgeOnLaunch?: boolean;
 }
 
 export interface WeakPcAdvice {

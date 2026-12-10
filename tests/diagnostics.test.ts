@@ -36,6 +36,7 @@ import {
   applyUltraWeakMigrationOnce,
   BASELINE_OPT_MARKER,
   evaluateWeakPcHardware,
+  healSodiumRenderAheadLimit,
   patchJsonFile,
   patchOptionsTxt,
   patchTomlKeys,
@@ -768,7 +769,7 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     expect(gt730?.reason).toContain('Слабая видеокарта');
   });
 
-  it('adapts JVM GC, RAM defaults, and Sodium/Xaero low preset for <=8 GB RAM / <=4-thread CPUs without degrading 16 GB PCs', () => {
+  it('adapts JVM GC, RAM defaults, and Sodium/Xaero low preset for <=8 GB RAM / <=4-thread CPUs without degrading 16 GB PCs', async () => {
     // 1. Default RAM sizing prevents swapping on 8 GB Windows 11 laptops
     expect(createDefaultSettings(7885).ramMb).toBe(3072);
     expect(createDefaultSettings(12288).ramMb).toBe(4096);
@@ -849,10 +850,42 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     expect(ultraOpts).toContain('mipmapLevels:4');
     const ultraSodium = JSON.parse(fs.readFileSync(path.join(ultraDir, 'config', 'sodium-options.json'), 'utf8'));
     expect(ultraSodium.performance.chunk_builder_threads).toBe(1);
-    expect(ultraSodium.advanced.cpu_render_ahead_limit).toBe(1);
+    expect(ultraSodium.advanced.cpu_render_ahead_limit).toBe(2);
     expect(ultraSodium.quality.leaves_quality).toBe('DEFAULT');
     expect(fs.readFileSync(path.join(ultraDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'), 'utf8')).toContain('terrain_slopes = 2');
     expect(fs.readFileSync(path.join(ultraDir, 'config', 'xaero', 'minimap', 'profiles', 'default.cfg'), 'utf8')).toContain('minimap_anti_aliasing = false');
+
+    // healSodiumRenderAheadLimit heals 1 -> 2 and is idempotent
+    patchJsonFile(ultraDir, ['config', 'sodium-options.json'], { advanced: { cpu_render_ahead_limit: 1 } });
+    expect(healSodiumRenderAheadLimit(ultraDir)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(ultraDir, 'config', 'sodium-options.json'), 'utf8')).advanced.cpu_render_ahead_limit).toBe(2);
+    expect(healSodiumRenderAheadLimit(ultraDir)).toBe(false);
+
+    // 8 GB RAM red-flag logic: 3072 MB is optimal (no false low-RAM flag), >=4096 MB flags swapping risk
+    const diagLogsDir = mkTmpDir('srz-8gb-logs-');
+    const collected8gb = await collectDiagnosticsReport({
+      gameDir: ultraDir,
+      logger: new LauncherLogger(diagLogsDir),
+      appVersion: '1.3.7',
+      settings: { ...createDefaultSettings(7885), ramMb: 3072 },
+      manifest: null,
+      lastCrash: null,
+      trigger: 'manual',
+      category: 'low-fps',
+      note: '',
+    });
+    const report3gb: DiagReportPayload = {
+      ...collected8gb,
+      hardware: { ...collected8gb.hardware, ramTotalMb: 7885, ramFreeMb: 2000, ramAllocatedMb: 3072 },
+    };
+    const flags3gb = detectHardwareRedFlags(report3gb);
+    expect(flags3gb.some((f) => f.includes('Выделено мало RAM'))).toBe(false);
+    expect(flags3gb.some((f) => f.includes('Выделено слишком много RAM'))).toBe(false);
+    const flags5gb = detectHardwareRedFlags({
+      ...report3gb,
+      hardware: { ...report3gb.hardware, ramAllocatedMb: 5120 },
+    });
+    expect(flags5gb.some((f) => f.includes('≤8 ГБ ОЗУ'))).toBe(true);
 
     // Switching back to balanced resets chunk_builder_threads to 0
     applyGraphicsPresetConfigs(ultraDir, 'balanced', { totalRamMb: 7885, cpuThreads: 4 });

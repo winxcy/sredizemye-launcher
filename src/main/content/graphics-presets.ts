@@ -486,7 +486,7 @@ export function applyGraphicsPresetConfigs(
           enable_vignette: true,
         },
         advanced: {
-          cpu_render_ahead_limit: isLowThreadCpu ? 1 : 2,
+          cpu_render_ahead_limit: 2,
         },
         performance: {
           chunk_builder_threads: isLowThreadCpu ? 1 : 0,
@@ -890,4 +890,24 @@ export function applyUltraWeakMigrationOnce(
   }
   applyGraphicsPresetConfigs(gameDir, 'low', { totalRamMb, cpuThreads });
   return true;
+}
+
+/**
+ * Heals `advanced.cpu_render_ahead_limit = 1` back to `2` in Sodium config (v1.3.6 set 1 on <=4-thread
+ * CPUs, which caused ~12% GL32C.nglClientWaitSync stall on Intel UHD iGPUs).
+ */
+export function healSodiumRenderAheadLimit(gameDir: string): boolean {
+  const filePath = assertNoSymlinkSegments(gameDir, ['config', 'sodium-options.json']);
+  if (!fs.existsSync(filePath)) return false;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (parsed && typeof parsed === 'object' && parsed.advanced?.cpu_render_ahead_limit === 1) {
+      return patchJsonFile(gameDir, ['config', 'sodium-options.json'], {
+        advanced: { cpu_render_ahead_limit: 2 },
+      });
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return false;
 }

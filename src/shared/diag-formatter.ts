@@ -167,11 +167,17 @@ export function detectHardwareRedFlags(
     );
   }
 
+  const isTightRamHost = hw.ramTotalMb > 0 && hw.ramTotalMb <= 9500;
+  const minExpectedRamMb = isTightRamHost ? 2560 : 4096;
   if (hw.ramAllocatedMb > 8192) {
     flags.push(
       `Выделено слишком много RAM (${hw.ramAllocatedMb} МБ) — возможно увеличение пауз GC.`,
     );
-  } else if (hw.ramAllocatedMb > 0 && hw.ramAllocatedMb < 4096) {
+  } else if (isTightRamHost && hw.ramAllocatedMb >= 4096) {
+    flags.push(
+      `Выделено слишком много RAM (${hw.ramAllocatedMb} МБ) для ПК с ≤8 ГБ ОЗУ — высокий риск свопинга Windows; рекомендуется 3072 МБ.`,
+    );
+  } else if (hw.ramAllocatedMb > 0 && hw.ramAllocatedMb < minExpectedRamMb) {
     flags.push(
       `Выделено мало RAM (${hw.ramAllocatedMb} МБ) для сборки Create: Aeronautics — риск GC-фризов и OOM.`,
     );
@@ -241,7 +247,7 @@ export function detectHardwareRedFlags(
 
   if (perf && perf.particleCount >= 500) {
     flags.push(
-      `Высокое количество активных частиц (${perf.particleCount}) — проверить SubtleEffects / ParticleRain.`,
+      `Высокое количество активных частиц (${perf.particleCount}) — проверить ParticleRain / погоду / фермы Create.`,
     );
   }
 

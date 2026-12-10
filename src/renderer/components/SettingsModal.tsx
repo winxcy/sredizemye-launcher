@@ -149,6 +149,9 @@ export const SettingsModal: React.FC<Props> = ({
   const [btTelemetryAutoSend, setBtTelemetryAutoSend] = useState(
     Boolean(settings.btTelemetryAutoSend),
   );
+  const [keepVoiceBridgeOnLaunch, setKeepVoiceBridgeOnLaunch] = useState(
+    Boolean(settings.keepVoiceBridgeOnLaunch),
+  );
   const [graphicsPreset, setGraphicsPreset] = useState<GraphicsPresetSetting>(
     settings.graphicsPreset ?? 'balanced',
   );
@@ -184,12 +187,17 @@ export const SettingsModal: React.FC<Props> = ({
 
   const clampedRamMb = Math.min(ramMb, maxRamMb);
   const ramGb = Math.round(clampedRamMb / 1024);
-  const recommendedGb = Math.round(recommendedRamMb / 1024);
+  const isTightRamPc = totalRamMb > 0 && totalRamMb <= 9500;
+  const effectiveRecommendedMb = isTightRamPc ? Math.min(recommendedRamMb, 3072) : recommendedRamMb;
+  const recommendedGb = Math.round(effectiveRecommendedMb / 1024);
   const maxRamGb = Math.round(maxRamMb / 1024);
-  const ramTooHigh = clampedRamMb > Math.max(8192, recommendedRamMb);
+  const ramTooHigh = isTightRamPc
+    ? clampedRamMb >= 4096
+    : clampedRamMb > Math.max(8192, recommendedRamMb);
 
-  const optimalRamText =
-    recommendedRamMb <= maxRamMb
+  const optimalRamText = isTightRamPc
+    ? `Оптимально для 8 ГБ ПК: ${recommendedGb} ГБ`
+    : recommendedRamMb <= maxRamMb
       ? recommendedGb < 8
         ? `Оптимально: ${recommendedGb}–8 ГБ`
         : `Оптимально: ${recommendedGb} ГБ`
@@ -253,6 +261,7 @@ export const SettingsModal: React.FC<Props> = ({
     quickPlayOnLaunch,
     timeOfDayBackground,
     btTelemetryAutoSend,
+    keepVoiceBridgeOnLaunch,
     graphicsPreset,
     verifyBeforeLaunch: true,
     customJvmArgs: trimmedJvmArgs,
@@ -553,7 +562,9 @@ export const SettingsModal: React.FC<Props> = ({
               <div className="flex items-start gap-2 bg-amber-950/55 border-l-2 border-amber-400 px-3 py-2 text-xs text-amber-200">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                 <span>
-                  Больше 8 ГБ в Minecraft обычно только вредит (микрофризы из-за длинных пауз памяти). Оптимально: 6–8 ГБ.
+                  {isTightRamPc
+                    ? 'На ПК с 8 ГБ ОЗУ выделение 4–5 ГБ вызывает свопинг Windows и жёсткие фризы — оставьте 3 ГБ (или нажмите «Слабый ПК»).'
+                    : 'Больше 8 ГБ в Minecraft обычно только вредит (микрофризы из-за длинных пауз памяти). Оптимально: 6–8 ГБ.'}
                 </span>
               </div>
             )}
@@ -651,6 +662,17 @@ export const SettingsModal: React.FC<Props> = ({
                 className="accent-[#38945d] w-4 h-4 shrink-0"
               />
               БТ-телеметрия: автоматически отправлять сводку FPS и краш-логи после выхода из игры
+            </label>
+
+            <label htmlFor="settings-keep-voice-bridge" className="flex items-center gap-2.5 text-xs text-zinc-200 cursor-pointer">
+              <input
+                id="settings-keep-voice-bridge"
+                type="checkbox"
+                checked={keepVoiceBridgeOnLaunch}
+                onChange={(e) => setKeepVoiceBridgeOnLaunch(e.target.checked)}
+                className="accent-[#38945d] w-4 h-4 shrink-0"
+              />
+              Не отключать войс лаунчера при запуске игры (TCP-резерв, если VPN/сеть режет UDP)
             </label>
           </div>
 

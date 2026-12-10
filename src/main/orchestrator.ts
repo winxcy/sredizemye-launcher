@@ -56,6 +56,7 @@ import {
   applyGraphicsPresetConfigs,
   applyUltraWeakMigrationOnce,
   evaluateWeakPcHardware,
+  healSodiumRenderAheadLimit,
   isUltraWeakHardware,
 } from './content/graphics-presets';
 import { AdminSecretsStore } from './admin/admin-secrets';
@@ -770,6 +771,12 @@ export class LauncherOrchestrator {
       if (typeof patch.weakPcAdviceDismissed !== 'boolean') throw new Error('weakPcAdviceDismissed должен быть boolean');
       next.weakPcAdviceDismissed = patch.weakPcAdviceDismissed;
     }
+    if (patch.keepVoiceBridgeOnLaunch !== undefined) {
+      if (typeof patch.keepVoiceBridgeOnLaunch !== 'boolean') {
+        throw new Error('keepVoiceBridgeOnLaunch должен быть boolean');
+      }
+      next.keepVoiceBridgeOnLaunch = patch.keepVoiceBridgeOnLaunch;
+    }
     if (patch.graphicsPreset !== undefined) {
       const allowedPresets: GraphicsPresetSetting[] = ['low', 'balanced', 'shaders', 'custom'];
       if (!allowedPresets.includes(patch.graphicsPreset)) {
@@ -1302,6 +1309,9 @@ export class LauncherOrchestrator {
               `Применена авто-оптимизация для слабого ПК (${totalRamMb} МиБ RAM, ${cpuThreads} потоков): RAM=${this.settings.ramMb} МиБ, RD=6, Sodium chunk_builder_threads=${ultra.isLowThreadCpu ? 1 : 0}.`,
             );
           }
+          if (healSodiumRenderAheadLimit(gameDir)) {
+            this.logger.info('sync', 'Sodium cpu_render_ahead_limit скорректирован 1 -> 2 (убирает glClientWaitSync на встройках Intel).');
+          }
         } catch (err) {
           this.logger.warn(
             'sync',
@@ -1378,7 +1388,11 @@ export class LauncherOrchestrator {
       }
 
       // 8. Spawn Minecraft JVM (never leak Ely token in offline-server / offline modes!)
-      this.voiceBridge.disconnect();
+      if (!this.settings.keepVoiceBridgeOnLaunch) {
+        this.voiceBridge.disconnect();
+      } else {
+        this.logger.info('voice', 'Голосовой мост лаунчера оставлен подключённым на время игры (TCP-режим).');
+      }
       this.userKilledGame = false;
       this.emitProgress({
         stage: 'launching',
