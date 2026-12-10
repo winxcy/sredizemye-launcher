@@ -5,7 +5,7 @@ import { renameSyncWithRetry } from '../sync/mirror-net';
 import { assertNoSymlinkSegments } from './game-content-config';
 
 export const BASELINE_OPT_MARKER = '.srz-perf-opt-v1';
-export const XAERO_OPT_MARKER = '.srz-xaero-opt-v1';
+export const XAERO_OPT_MARKER = '.srz-xaero-opt-v2';
 
 const VIRTUAL_GPU_RE =
   /virtual display|parsec|spacedesk|citrix|remote display|indirect display|meta virtual|oray|luminon/i;
@@ -342,7 +342,9 @@ export function applyBaselineWeakPcTuningOnce(gameDir: string): boolean {
     writeAtomicUtf8(markerPath, `appliedAt=${new Date().toISOString()}\n`);
   }
 
-  // Patch Xaero World Map / Minimap once their configs have been created by the mod
+  // Patch Xaero World Map / Minimap once their configs have been created by the mod.
+  // NEVER change visual rendering flags (terrain_slopes, biome_blending, flowers, etc.) — changing them
+  // invalidates Xaero's cached regions and forces heavy glMapBuffer re-uploads + flat map visuals!
   const xaeroMarkerPath = assertNoSymlinkSegments(gameDir, [XAERO_OPT_MARKER]);
   if (!fs.existsSync(xaeroMarkerPath)) {
     const wmProfile = assertNoSymlinkSegments(gameDir, [
@@ -369,7 +371,18 @@ export function applyBaselineWeakPcTuningOnce(gameDir: string): boolean {
       patchKeyEqualsFile(
         gameDir,
         ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
-        { biome_blending: 'false', map_writing_distance: '10', cave_mode_depth: '20' },
+        {
+          biome_blending: 'true',
+          terrain_slopes: '2',
+          update_chunks: 'true',
+          cave_mode_allowed: 'true',
+          footsteps: 'true',
+          adjust_height_for_short_blocks: 'true',
+          display_flowers: 'true',
+          display_stained_glass: 'true',
+          map_writing_distance: '10',
+          cave_mode_depth: '20',
+        },
         { spaced: true },
       );
       patchKeyEqualsFile(
@@ -381,7 +394,18 @@ export function applyBaselineWeakPcTuningOnce(gameDir: string): boolean {
       patchKeyEqualsFile(
         gameDir,
         ['config', 'xaero', 'minimap', 'profiles', 'default.cfg'],
-        { minimap_biome_blending: 'false', minimap_cave_mode_depth: '20' },
+        {
+          minimap_biome_blending: 'true',
+          minimap_terrain_slopes: '2',
+          minimap_anti_aliasing: 'true',
+          radar_smooth_dots: 'true',
+          minimap_cave_mode_allowed: 'true',
+          minimap_cave_mode_depth: '20',
+          minimap_display_flowers: 'true',
+          minimap_block_transparency: 'true',
+          minimap_display_stained_glass: 'true',
+          minimap_adjust_height_for_short_blocks: 'true',
+        },
         { spaced: true },
       );
       writeAtomicUtf8(xaeroMarkerPath, `appliedAt=${new Date().toISOString()}\n`);
@@ -496,23 +520,23 @@ export function applyGraphicsPresetConfigs(
     patchKeyEqualsFile(
       gameDir,
       ['config', 'xaero', 'world-map', 'client.cfg'],
-      { update_notifications: 'false', max_loaded_regions: '50' },
+      { update_notifications: 'false', max_loaded_regions: '100' },
       { spaced: true },
     );
     patchKeyEqualsFile(
       gameDir,
       ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
       {
-        biome_blending: 'false',
-        update_chunks: 'false',
-        cave_mode_allowed: 'false',
-        map_writing_distance: '4',
-        cave_mode_depth: '16',
-        terrain_slopes: '0',
-        footsteps: 'false',
-        adjust_height_for_short_blocks: 'false',
-        display_flowers: 'false',
-        display_stained_glass: 'false',
+        biome_blending: 'true',
+        update_chunks: 'true',
+        cave_mode_allowed: 'true',
+        map_writing_distance: '8',
+        cave_mode_depth: '20',
+        terrain_slopes: '2',
+        footsteps: 'true',
+        adjust_height_for_short_blocks: 'true',
+        display_flowers: 'true',
+        display_stained_glass: 'true',
       },
       { spaced: true },
     );
@@ -526,16 +550,16 @@ export function applyGraphicsPresetConfigs(
       gameDir,
       ['config', 'xaero', 'minimap', 'profiles', 'default.cfg'],
       {
-        minimap_biome_blending: 'false',
-        minimap_anti_aliasing: 'false',
-        radar_smooth_dots: 'false',
-        minimap_cave_mode_allowed: 'false',
-        minimap_cave_mode_depth: '16',
-        minimap_terrain_slopes: '0',
-        minimap_display_flowers: 'false',
-        minimap_block_transparency: 'false',
-        minimap_display_stained_glass: 'false',
-        minimap_adjust_height_for_short_blocks: 'false',
+        minimap_biome_blending: 'true',
+        minimap_anti_aliasing: 'true',
+        radar_smooth_dots: 'true',
+        minimap_cave_mode_allowed: 'true',
+        minimap_cave_mode_depth: '20',
+        minimap_terrain_slopes: '2',
+        minimap_display_flowers: 'true',
+        minimap_block_transparency: 'true',
+        minimap_display_stained_glass: 'true',
+        minimap_adjust_height_for_short_blocks: 'true',
       },
       { spaced: true },
     );
@@ -647,7 +671,7 @@ export function applyGraphicsPresetConfigs(
       gameDir,
       ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
       {
-        biome_blending: 'false',
+        biome_blending: 'true',
         update_chunks: 'true',
         cave_mode_allowed: 'true',
         map_writing_distance: '10',
@@ -670,7 +694,7 @@ export function applyGraphicsPresetConfigs(
       gameDir,
       ['config', 'xaero', 'minimap', 'profiles', 'default.cfg'],
       {
-        minimap_biome_blending: 'false',
+        minimap_biome_blending: 'true',
         minimap_anti_aliasing: 'true',
         radar_smooth_dots: 'true',
         minimap_cave_mode_allowed: 'true',
@@ -760,7 +784,7 @@ export function applyGraphicsPresetConfigs(
       gameDir,
       ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
       {
-        biome_blending: 'false',
+        biome_blending: 'true',
         update_chunks: 'true',
         cave_mode_allowed: 'true',
         map_writing_distance: '12',

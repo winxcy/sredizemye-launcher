@@ -661,7 +661,8 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     );
     expect(applyBaselineWeakPcTuningOnce(gameDir)).toBe(true);
     expect(fs.existsSync(path.join(gameDir, XAERO_OPT_MARKER))).toBe(true);
-    expect(fs.readFileSync(path.join(gameDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'), 'utf8')).toContain('biome_blending = false');
+    expect(fs.readFileSync(path.join(gameDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'), 'utf8')).toContain('terrain_slopes = 2');
+    expect(fs.readFileSync(path.join(gameDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'), 'utf8')).toContain('biome_blending = true');
     expect(applyBaselineWeakPcTuningOnce(gameDir)).toBe(false);
 
     // 2. Low preset tunes options.txt (keeping keybinds/lang + Fancy visuals) + Sodium + mods

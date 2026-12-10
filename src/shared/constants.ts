@@ -94,6 +94,7 @@ export const BUILTIN_USER_PRESERVED: string[] = [
   'sredizemye-sysload.json',
   '.srz-perf-opt-v1',
   '.srz-xaero-opt-v1',
+  '.srz-xaero-opt-v2',
 ];
 
 export const NETWORK_TIMEOUTS = {
