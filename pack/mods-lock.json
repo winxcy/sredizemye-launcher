@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-10T05:34:20.719Z",
+  "generatedAt": "2026-12-10T07:50:58.458Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -92,6 +92,26 @@
         "sha1": "33c67a1602e84f23fc9e54786738b2110df93d27",
         "urls": [
           "https://cdn.modrinth.com/data/jImqv1M5/versions/MQNJGin9/climbable_ropes-2.2.3.jar"
+        ]
+      },
+      {
+        "path": "mods/colorwheel-neoforge-1.3.3+mc1.21.1.jar",
+        "policy": "managed",
+        "size": 514652,
+        "sha256": "41674df89ec29fed6ec5518a8a9029c88a2ecd6cfbd82193772146dd7cd6259a",
+        "sha1": "e23a8b2ca78420b438d48a945c9e9e5ae4351f65",
+        "urls": [
+          "https://cdn.modrinth.com/data/BzHgFoGz/versions/jDPIQMH7/colorwheel-neoforge-1.3.3%2Bmc1.21.1.jar"
+        ]
+      },
+      {
+        "path": "mods/colorwheel_patcher-neoforge-1.0.5+mc1.21.1.jar",
+        "policy": "managed",
+        "size": 210569,
+        "sha256": "2285a5154739d2e9889d979e3bdf54104b56d7966dac8d43367305e5aaedcce8",
+        "sha1": "0e63780e5b8af294bf58609ac866b9866ab9537b",
+        "urls": [
+          "https://cdn.modrinth.com/data/KPsw5jDu/versions/dQqV3sci/colorwheel_patcher-neoforge-1.0.5%2Bmc1.21.1.jar"
         ]
       },
       {
@@ -203,6 +223,16 @@
         "sha1": "56a92ca535021e7ebcc55c51617500d708416ca0",
         "urls": [
           "https://cdn.modrinth.com/data/8BmcQJ2H/versions/k7D9pAsm/geckolib-neoforge-1.21.1-4.9.6.jar"
+        ]
+      },
+      {
+        "path": "mods/iris-neoforge-1.8.14-beta.1+mc1.21.1.jar",
+        "policy": "managed",
+        "size": 2540723,
+        "sha256": "60d5f8bf52f25e9986440f4a4270a6bd986d9cff994510e1108ac1547063b314",
+        "sha1": "1bd129cf7bce65d6b1c0543045f0620c98a0f885",
+        "urls": [
+          "https://cdn.modrinth.com/data/YL57xq9U/versions/KduFYu4t/iris-neoforge-1.8.14-beta.1%2Bmc1.21.1.jar"
         ]
       },
       {

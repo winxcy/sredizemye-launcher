@@ -23,13 +23,13 @@ profiles:
     wordmarkUrl: "https://winxcy.github.io/sredizemye-launcher/branding/wordmark-moss.png"
     announcement: "Добро пожаловать в СРЕДИЗЕМЬЕ! Стройте дирижабли Create: Aeronautics, общайтесь в голосовом чате и исследуйте 3D-карту мира."
     changelog:
-      - "Добавлены рюкзаки Backpacked (3.0.5 + Framework) с синхронизацией на сервере"
-      - "Добавлено динамическое освещение LambDynamicLights (совместимо с Sodium 0.8)"
-      - "Добавлен плавный зум WI Zoom (колесо мыши; клавишу можно переназначить в управлении)"
+      - "Добавлена поддержка шейдеров: Iris 1.8.14 (Sodium 0.8.13) + Colorwheel 1.3.3 (совместимость Create/Sable) + Colorwheel Patcher"
+      - "По умолчанию шейдеры выключены — можно установить и включить в 1 клик во вкладке «Шейдеры и текстуры»"
+      - "Добавлены рюкзаки Backpacked (3.0.5 + Framework), динамическое освещение LambDynamicLights и плавный зум WI Zoom"
       - "Оптимизация SSRD (48 чанков прорисовки дирижаблей) и серверный Anti-Xray"
     instanceId: sredizemye-s1-1.21.1
     copyUserPrefsFrom: null
-    version: "1.0.13"
+    version: "1.0.14"
     minecraft: "1.21.1"
     loader:
       type: neoforge      # neoforge | fabric | forge | vanilla
