@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import defaultBgImg from '../../../pack/branding/fortress.jpg';
 import defaultBgVideo from '../../../pack/branding/fortress-loop.webm';
+import { HeroVideoUpscaler } from '../utils/hero-video-upscaler';
 
 export type TimeOfDayPhase = 'dawn' | 'day' | 'sunset' | 'night';
 
@@ -14,7 +15,12 @@ interface HeroBackgroundProps {
 }
 
 const HERO_MEDIA_CLASS =
-  'absolute inset-0 w-full h-full object-cover object-center scale-[1.01]';
+  'absolute inset-0 w-full h-full object-cover object-center';
+
+type VideoWithFrameCallback = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: () => void) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
 
 function getLocalTimePhase(now = new Date()): TimeOfDayPhase {
   const hour = now.getHours();
@@ -36,6 +42,20 @@ function isDefaultFortressVideo(url?: string): boolean {
   return Boolean(url && /\/fortress-loop\.(webm|mp4)(\?.*|#.*)?$/i.test(url.trim()));
 }
 
+function isTimeOfDayVideoUrl(url: string): boolean {
+  return /\/branding\/time-of-day\/(dawn|day|sunset|night)\.webm(\?.*|#.*)?$/i.test(url);
+}
+
+function isCrossOriginHttpUrl(url: string | null): boolean {
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  if (typeof window === 'undefined' || !window.location?.origin) return true;
+  try {
+    return new URL(url, window.location.href).origin !== window.location.origin;
+  } catch {
+    return true;
+  }
+}
+
 function buildTimeOfDayVideoUrl(feedBaseUrl: string | undefined, phase: TimeOfDayPhase): string | null {
   const cleanBase = feedBaseUrl?.trim().replace(/\/+$/, '');
   if (!cleanBase || !/^https?:\/\//i.test(cleanBase)) return null;
@@ -51,6 +71,9 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
   unmountVideo = false,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const upscalerRef = useRef<HeroVideoUpscaler | null>(null);
+
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -104,7 +127,15 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
 
   const [activeVideoSrc, setActiveVideoSrc] = useState<string | null>(desiredVideoSrc);
   const [videoReady, setVideoReady] = useState(false);
+  const [canvasReady, setCanvasReady] = useState(false);
+  const [webglEnabled, setWebglEnabled] = useState(true);
+  const [corsDisabled, setCorsDisabled] = useState(false);
   const [hideStaticImg, setHideStaticImg] = useState(false);
+
+  const shouldMountVideo = !reducedMotion && !unmountVideo && Boolean(activeVideoSrc);
+  const useWebglCanvas = shouldMountVideo && webglEnabled && !corsDisabled;
+  const needsCrossOrigin = isCrossOriginHttpUrl(activeVideoSrc) && !corsDisabled;
+  const mediaReady = useWebglCanvas ? canvasReady : videoReady;
 
   useEffect(() => {
     setImgSrc(desiredImageSrc);
@@ -113,22 +144,25 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
   useEffect(() => {
     setActiveVideoSrc(desiredVideoSrc);
     setVideoReady(false);
+    setCanvasReady(false);
+    setCorsDisabled(false);
     setHideStaticImg(false);
   }, [desiredVideoSrc]);
 
-  // Once opaque video fade-in completes, unmount static fallback image to avoid double compositing
+  // Once opaque video/canvas fade-in completes, unmount static fallback image to avoid double compositing
   useEffect(() => {
-    if (!videoReady || reducedMotion || !activeVideoSrc || unmountVideo) {
+    if (!mediaReady || reducedMotion || !activeVideoSrc || unmountVideo) {
       setHideStaticImg(false);
       return;
     }
     const id = setTimeout(() => setHideStaticImg(true), 550);
     return () => clearTimeout(id);
-  }, [videoReady, reducedMotion, activeVideoSrc, unmountVideo]);
+  }, [mediaReady, reducedMotion, activeVideoSrc, unmountVideo]);
 
   useEffect(() => {
     if (unmountVideo) {
       setVideoReady(false);
+      setCanvasReady(false);
       setHideStaticImg(false);
     }
   }, [unmountVideo]);
@@ -158,9 +192,80 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
 
   const shouldPause = paused || docHidden || winBlurred || reducedMotion || unmountVideo;
 
+  const renderVideoFrame = useCallback(() => {
+    const upscaler = upscalerRef.current;
+    const video = videoRef.current;
+    if (!upscaler || !video) return;
+
+    const status = upscaler.renderFrame(video);
+    if (status === 'ok') {
+      setCanvasReady((prev) => (prev ? prev : true));
+    } else if (status === 'fatal') {
+      upscaler.dispose(false);
+      upscalerRef.current = null;
+      setCanvasReady(false);
+      setWebglEnabled(false);
+    }
+  }, []);
+
+  // Initialize / dispose WebGL FSR 1.0 upscaler lifecycle alongside the mounted canvas
+  useEffect(() => {
+    if (!useWebglCanvas) {
+      if (upscalerRef.current) {
+        upscalerRef.current.dispose(true);
+        upscalerRef.current = null;
+      }
+      setCanvasReady(false);
+      return;
+    }
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const upscaler = HeroVideoUpscaler.create(canvas);
+    if (!upscaler) {
+      setWebglEnabled(false);
+      return;
+    }
+    upscalerRef.current = upscaler;
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      upscaler.dispose(false);
+      upscalerRef.current = null;
+      setCanvasReady(false);
+      setWebglEnabled(false);
+    };
+    canvas.addEventListener('webglcontextlost', onContextLost);
+
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            renderVideoFrame();
+          })
+        : null;
+    ro?.observe(canvas);
+    window.addEventListener('resize', renderVideoFrame);
+
+    // If video already had decoded data ready (e.g. cached), render immediately
+    renderVideoFrame();
+
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', renderVideoFrame);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      // Delete FBO, textures, buffers & shader programs without poisoning StrictMode canvas reuse
+      upscaler.dispose(false);
+      if (upscalerRef.current === upscaler) {
+        upscalerRef.current = null;
+      }
+    };
+  }, [useWebglCanvas, renderVideoFrame]);
+
+  // Play/pause control on underlying <video>
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !activeVideoSrc || reducedMotion) return;
+    if (!el || !activeVideoSrc || reducedMotion || unmountVideo) return;
     if (shouldPause) {
       el.pause();
     } else {
@@ -168,24 +273,92 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
         // Autoplay may still be pending initial load; onLoadedData will retry.
       });
     }
-  }, [shouldPause, activeVideoSrc, reducedMotion]);
+  }, [shouldPause, activeVideoSrc, reducedMotion, unmountVideo, corsDisabled]);
+
+  // Frame-synced WebGL render pump (24 fps via requestVideoFrameCallback; 0 fps while paused/blurred/hidden)
+  useEffect(() => {
+    if (!useWebglCanvas) return;
+    const video = videoRef.current as VideoWithFrameCallback | null;
+    if (!video) return;
+
+    if (shouldPause) {
+      // Refresh static paused frame once if needed, then stay completely idle
+      renderVideoFrame();
+      return;
+    }
+
+    let cancelled = false;
+    let vfcHandle: number | null = null;
+    let rafHandle: number | null = null;
+    let lastTime = -1;
+
+    renderVideoFrame();
+
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      const onFrame = () => {
+        if (cancelled) return;
+        renderVideoFrame();
+        if (!cancelled && typeof video.requestVideoFrameCallback === 'function') {
+          vfcHandle = video.requestVideoFrameCallback(onFrame);
+        }
+      };
+      vfcHandle = video.requestVideoFrameCallback(onFrame);
+    } else {
+      const onRaf = () => {
+        if (cancelled) return;
+        if (video.currentTime !== lastTime) {
+          lastTime = video.currentTime;
+          renderVideoFrame();
+        }
+        rafHandle = requestAnimationFrame(onRaf);
+      };
+      rafHandle = requestAnimationFrame(onRaf);
+    }
+
+    return () => {
+      cancelled = true;
+      if (vfcHandle !== null && typeof video.cancelVideoFrameCallback === 'function') {
+        video.cancelVideoFrameCallback(vfcHandle);
+      }
+      if (rafHandle !== null) {
+        cancelAnimationFrame(rafHandle);
+      }
+    };
+  }, [useWebglCanvas, shouldPause, activeVideoSrc, renderVideoFrame]);
 
   const handleVideoError = () => {
+    // If a custom cross-origin video failed with CORS enabled, retry once without CORS (native <video> fallback)
+    if (
+      activeVideoSrc &&
+      needsCrossOrigin &&
+      !isTimeOfDayVideoUrl(activeVideoSrc) &&
+      !isDefaultFortressVideo(activeVideoSrc)
+    ) {
+      setVideoReady(false);
+      setCanvasReady(false);
+      setHideStaticImg(false);
+      setCorsDisabled(true);
+      return;
+    }
+
     // If remote/time-of-day video failed (offline / 404), fall back cleanly to bundled fortress loop
     if (
       activeVideoSrc &&
       activeVideoSrc !== defaultBgVideo &&
       (isDefaultFortressImage(imageUrl) ||
         isDefaultFortressVideo(videoUrl) ||
-        /\/branding\/time-of-day\/(dawn|day|sunset|night)\.webm/i.test(activeVideoSrc) ||
-        /fortress-loop\.(webm|mp4)/i.test(activeVideoSrc))
+        isTimeOfDayVideoUrl(activeVideoSrc) ||
+        isDefaultFortressVideo(activeVideoSrc))
     ) {
       setVideoReady(false);
+      setCanvasReady(false);
+      setCorsDisabled(false);
       setHideStaticImg(false);
       setActiveVideoSrc(defaultBgVideo);
       return;
     }
     setVideoReady(false);
+    setCanvasReady(false);
     setHideStaticImg(false);
     setActiveVideoSrc(null);
   };
@@ -204,32 +377,58 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
         />
       )}
 
-      {!reducedMotion && !unmountVideo && activeVideoSrc && (
-        <video
-          ref={videoRef}
-          key={activeVideoSrc}
-          src={activeVideoSrc}
-          poster={imgSrc}
-          autoPlay={!shouldPause}
-          loop
-          muted
-          playsInline
-          preload="auto"
-          disablePictureInPicture
-          disableRemotePlayback
-          aria-hidden="true"
-          tabIndex={-1}
-          onLoadedData={() => {
-            setVideoReady(true);
-            if (!shouldPause) {
-              videoRef.current?.play().catch(() => {});
+      {shouldMountVideo && activeVideoSrc && (
+        <>
+          <video
+            ref={videoRef}
+            key={`${activeVideoSrc}:${corsDisabled ? 'nocors' : 'cors'}`}
+            src={activeVideoSrc}
+            crossOrigin={needsCrossOrigin ? 'anonymous' : undefined}
+            poster={useWebglCanvas ? undefined : imgSrc}
+            autoPlay={!shouldPause}
+            loop
+            muted
+            playsInline
+            preload="auto"
+            disablePictureInPicture
+            disableRemotePlayback
+            aria-hidden="true"
+            tabIndex={-1}
+            onLoadedData={() => {
+              setVideoReady(true);
+              if (useWebglCanvas) {
+                renderVideoFrame();
+              }
+              if (!shouldPause) {
+                videoRef.current?.play().catch(() => {});
+              }
+            }}
+            onSeeked={() => {
+              if (useWebglCanvas) {
+                renderVideoFrame();
+              }
+            }}
+            onError={handleVideoError}
+            className={
+              useWebglCanvas
+                ? 'absolute top-0 left-0 w-px h-px opacity-0 pointer-events-none'
+                : `${HERO_MEDIA_CLASS} pointer-events-none transition-opacity duration-500 ${
+                    videoReady ? 'opacity-100' : 'opacity-0'
+                  }`
             }
-          }}
-          onError={handleVideoError}
-          className={`${HERO_MEDIA_CLASS} pointer-events-none transition-opacity duration-500 ${
-            videoReady ? 'opacity-100' : 'opacity-0'
-          }`}
-        />
+          />
+
+          {useWebglCanvas && (
+            <canvas
+              ref={canvasRef}
+              aria-hidden="true"
+              tabIndex={-1}
+              className={`absolute inset-0 w-full h-full pointer-events-none transition-opacity duration-500 ${
+                canvasReady ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          )}
+        </>
       )}
     </>
   );

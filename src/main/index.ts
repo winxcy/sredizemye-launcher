@@ -351,6 +351,7 @@ async function maybeStartLocalDistPackServer(): Promise<string | null> {
                 : abs.endsWith('.png')
                   ? 'image/png'
                   : 'application/octet-stream';
+      const corsHeaders = { 'Access-Control-Allow-Origin': '*' };
       const totalSize = fs.statSync(abs).size;
       const rangeHeader = req.headers.range;
       if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
@@ -358,11 +359,12 @@ async function maybeStartLocalDistPackServer(): Promise<string | null> {
         const start = startStr ? parseInt(startStr, 10) : 0;
         const end = endStr ? Math.min(parseInt(endStr, 10), totalSize - 1) : totalSize - 1;
         if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= totalSize) {
-          res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+          res.writeHead(416, { ...corsHeaders, 'Content-Range': `bytes */${totalSize}` });
           res.end();
           return;
         }
         res.writeHead(206, {
+          ...corsHeaders,
           'Content-Type': ct,
           'Accept-Ranges': 'bytes',
           'Content-Range': `bytes ${start}-${end}/${totalSize}`,
@@ -372,6 +374,7 @@ async function maybeStartLocalDistPackServer(): Promise<string | null> {
         return;
       }
       res.writeHead(200, {
+        ...corsHeaders,
         'Content-Type': ct,
         'Accept-Ranges': 'bytes',
         'Content-Length': String(totalSize),

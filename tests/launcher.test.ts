@@ -66,6 +66,11 @@ import {
   sampleAverageHex,
   shadeHexColor,
 } from '../src/renderer/utils/minecraft-skin-sprites';
+import {
+  computeCanvasBackingSize,
+  computeCoverUvTransform,
+  computeRcasParams,
+} from '../src/renderer/utils/hero-video-upscaler';
 import { AdminSecretsStore } from '../src/main/admin/admin-secrets';
 import {
   AdminBridgeClient,
@@ -1822,5 +1827,69 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     expect(secrets.getStatus().pterodactylUrl).toBe('https://panel.incloudgame.ru');
     expect(secrets.getResolved().pterodactylApiKey).toBe('ptlc_MockPanelKey12345');
     expect(client).toBeDefined();
+  });
+});
+
+describe('HeroVideoUpscaler math & adaptive RCAS tuning', () => {
+  it('computes exact object-cover center UV crop for narrower, wider, and matching aspect ratios', () => {
+    // Typical launcher hero pane (~900x660, aspect 1.36) displaying 16:9 (1920x1080)
+    const narrow = computeCoverUvTransform(1920, 1080, 900, 660);
+    expect(narrow.uvScaleY).toBe(1);
+    expect(narrow.uvOffsetY).toBe(0);
+    expect(narrow.uvScaleX).toBeCloseTo((900 / 660) / (1920 / 1080), 6);
+    expect(narrow.uvOffsetX).toBeCloseTo((1 - narrow.uvScaleX) * 0.5, 6);
+    expect(narrow.scaleRatio).toBeCloseTo(660 / 1080, 6);
+
+    // Ultrawide pane (2560x900) displaying 16:9 (1024x576)
+    const wide = computeCoverUvTransform(1024, 576, 2560, 900);
+    expect(wide.uvScaleX).toBe(1);
+    expect(wide.uvOffsetX).toBe(0);
+    expect(wide.uvScaleY).toBeCloseTo((1024 / 576) / (2560 / 900), 6);
+    expect(wide.uvOffsetY).toBeCloseTo((1 - wide.uvScaleY) * 0.5, 6);
+    expect(wide.scaleRatio).toBeCloseTo(2560 / 1024, 6);
+
+    // Exact 16:9 match has zero crop
+    const exact = computeCoverUvTransform(1920, 1080, 1920, 1080);
+    expect(exact).toEqual({
+      uvScaleX: 1,
+      uvScaleY: 1,
+      uvOffsetX: 0,
+      uvOffsetY: 0,
+      scaleRatio: 1,
+    });
+  });
+
+  it('caps backing-store pixel size while clamping DPR to [1, 2] and preserving aspect ratio', () => {
+    // 2x Retina default hero pane stays native 1800x1320
+    expect(computeCanvasBackingSize(900, 660, 2)).toEqual({ width: 1800, height: 1320 });
+    // 3x DPR clamps to 2x
+    expect(computeCanvasBackingSize(900, 660, 3)).toEqual({ width: 1800, height: 1320 });
+    // 5K maximized window caps to <= 2560x1440 while preserving exact aspect ratio
+    const capped = computeCanvasBackingSize(2200, 1400, 2);
+    expect(capped.width).toBeLessThanOrEqual(2560);
+    expect(capped.height).toBeLessThanOrEqual(1440);
+    expect(capped.width / capped.height).toBeCloseTo(2200 / 1400, 2);
+  });
+
+  it('switches between EASU + dual-radius RCAS for upscaling and smooth downscale for high-res sources', () => {
+    // Downscaling 1080p/4K into smaller 1x window
+    const down = computeRcasParams(0.62);
+    expect(down.useEasu).toBe(false);
+    expect(down.medBlend).toBe(0);
+    expect(down.sharpFine).toBeGreaterThan(0.2);
+    expect(down.sharpFine).toBeLessThan(0.6);
+
+    // Moderate upscaling (1080p -> Retina 1336p / 1440p)
+    const mild = computeRcasParams(1.24);
+    expect(mild.useEasu).toBe(true);
+    expect(mild.medBlend).toBeGreaterThan(0);
+    expect(mild.medBlend).toBeLessThan(0.3);
+
+    // Heavy upscaling (e.g. 576p custom video -> 1080p/Retina)
+    const heavy = computeRcasParams(2.2);
+    expect(heavy.useEasu).toBe(true);
+    expect(heavy.medBlend).toBe(1);
+    expect(heavy.medStepPx).toBeGreaterThan(1.8);
+    expect(heavy.sharpMed).toBeGreaterThan(0.5);
   });
 });
