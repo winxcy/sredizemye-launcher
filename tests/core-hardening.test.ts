@@ -1331,7 +1331,7 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
     const keys = generateEd25519KeyPair();
     const logger = new LauncherLogger();
     const netClient = new MirrorNetworkClient(logger, 'auto');
-    const exeBytes = Buffer.from('MZ-fake-nsis-installer-bytes-v1.3.9');
+    const exeBytes = Buffer.from('test-nsis-installer-payload-v1.3.9');
 
     const spawned: Array<{ cmd: string; args: readonly string[] }> = [];
     const fakeSpawn = ((cmd: string, args?: readonly string[]) => {
