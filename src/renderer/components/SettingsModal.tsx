@@ -61,9 +61,9 @@ const MIRROR_OPTIONS: Array<{ id: MirrorMode; label: string; hint: string }> = [
 ];
 
 const PRESET_OPTIONS: Array<{ id: GraphicsPreset; label: string; hint: string }> = [
-  { id: 'low', label: 'Слабый ПК', hint: 'Макс. FPS · адаптивно под RAM/CPU · без VSync/шейдеров' },
-  { id: 'balanced', label: 'Баланс', hint: 'Оптимум · RD 10 · без VSync · SSRD 48 · оптимиз. моды' },
-  { id: 'shaders', label: 'Шейдеры', hint: 'Больше RAM · RD 12 · шейдеры Iris' },
+  { id: 'low', label: 'Слабый ПК', hint: 'FPS по герцовке экрана · адаптивно под RAM/CPU · без VSync/шейдеров' },
+  { id: 'balanced', label: 'Баланс', hint: 'Оптимум · RD 10 · FPS по экрану · SSRD 48 · оптимиз. моды' },
+  { id: 'shaders', label: 'Шейдеры', hint: 'Больше RAM · RD 12 · FPS по экрану · шейдеры Iris' },
 ];
 
 const DANGEROUS_JVM_FLAG_RE =
@@ -234,6 +234,7 @@ export const SettingsModal: React.FC<Props> = ({
     quickPlayOnLaunch !== Boolean(settings.quickPlayOnLaunch) ||
     timeOfDayBackground !== (settings.timeOfDayBackground !== false) ||
     btTelemetryAutoSend !== Boolean(settings.btTelemetryAutoSend) ||
+    keepVoiceBridgeOnLaunch !== Boolean(settings.keepVoiceBridgeOnLaunch) ||
     graphicsPreset !== (settings.graphicsPreset ?? 'balanced') ||
     trimmedJvmArgs !== settings.customJvmArgs ||
     feedText.trim() !== settings.feedBaseUrls.join('\n').trim();
@@ -301,6 +302,7 @@ export const SettingsModal: React.FC<Props> = ({
         const details = [
           `RAM ${Math.round(res.ramMb / 1024)} ГБ`,
           `SSRD ${res.ssrdDistance} чанков`,
+          res.maxFps ? `лимит ${res.maxFps} FPS` : null,
           res.shadersChanged,
         ]
           .filter(Boolean)

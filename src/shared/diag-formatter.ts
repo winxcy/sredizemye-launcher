@@ -1,4 +1,61 @@
-import type { DiagBottleneckKind, DiagReportPayload, DiagReportSummary } from './types';
+import type {
+  DiagBottleneckKind,
+  DiagPerformanceSnapshot,
+  DiagReportPayload,
+  DiagReportSummary,
+} from './types';
+
+function evaluateGcPressure(perf: DiagPerformanceSnapshot): {
+  isSevere: boolean;
+  gcTimePct: number | null;
+  avgPauseMs: number | null;
+} {
+  const durationSec =
+    perf.sessionDurationSec && perf.sessionDurationSec > 0 ? perf.sessionDurationSec : 0;
+  const pauseCount = perf.gcPauseCount && perf.gcPauseCount > 0 ? perf.gcPauseCount : 0;
+  const gcTimePct = durationSec > 0 ? (perf.gcPauseMs / (durationSec * 1000)) * 100 : null;
+  const avgPauseMs = pauseCount > 0 ? perf.gcPauseMs / pauseCount : null;
+
+  if (durationSec >= 120) {
+    // Normalize by session duration so multi-hour healthy sessions (e.g. 0.3% GC time, 12ms avg pause)
+    // are not falsely flagged as GC bottlenecks.
+    const highShare = gcTimePct !== null && gcTimePct >= 2.0 && perf.gcPauseMs >= 2000;
+    const heavyPauses =
+      avgPauseMs !== null && avgPauseMs >= 50 && pauseCount >= 10 && perf.gcPauseMs >= 1500;
+    return { isSevere: highShare || heavyPauses, gcTimePct, avgPauseMs };
+  }
+
+  // Short session (<2 min) or legacy snapshot without duration
+  const isSevere =
+    perf.gcPauseMs >= 1500 &&
+    (avgPauseMs === null || avgPauseMs >= 25 || (gcTimePct !== null && gcTimePct >= 2.0));
+  return { isSevere, gcTimePct, avgPauseMs };
+}
+
+function evaluateStutterPressure(perf: DiagPerformanceSnapshot): {
+  isSevere: boolean;
+  perMinute: number | null;
+  framePct: number | null;
+} {
+  const durationSec =
+    perf.sessionDurationSec && perf.sessionDurationSec > 0 ? perf.sessionDurationSec : 0;
+  const totalFrames = perf.totalFrames && perf.totalFrames > 0 ? perf.totalFrames : 0;
+  const perMinute = durationSec >= 30 ? (perf.stutter100msCount / durationSec) * 60 : null;
+  const framePct = totalFrames >= 100 ? (perf.stutter100msCount / totalFrames) * 100 : null;
+
+  if (durationSec >= 120) {
+    // Long session: flag only when stutters actually disrupt gameplay (>=3/min or >=0.25% frames)
+    const highRate = perMinute !== null && perMinute >= 3.0 && perf.stutter100msCount >= 10;
+    const highFrameShare = framePct !== null && framePct >= 0.25 && perf.stutter100msCount >= 10;
+    return { isSevere: highRate || highFrameShare, perMinute, framePct };
+  }
+
+  return {
+    isSevere: perf.stutter100msCount >= 10,
+    perMinute,
+    framePct,
+  };
+}
 
 export interface DiagBottleneckVerdict {
   kind: DiagBottleneckKind;
@@ -46,18 +103,28 @@ export function detectBottleneck(report: DiagReportPayload): DiagBottleneckVerdi
     };
   }
 
+  const gcEval = perf ? evaluateGcPressure(perf) : null;
+  const stutterEval = perf ? evaluateStutterPressure(perf) : null;
+  const durationSec =
+    perf?.sessionDurationSec && perf.sessionDurationSec > 0 ? perf.sessionDurationSec : 0;
+
   if (
     perf &&
-    (perf.gcPauseMs >= 1500 ||
+    (gcEval?.isSevere ||
       (perf.peakHeapMb > 0 &&
         perf.heapMaxMb &&
         perf.peakHeapMb >= perf.heapMaxMb * 0.92 &&
-        (perf.stutter100msCount >= 5 || perf.gcPauseMs >= 700)))
+        (stutterEval?.isSevere ||
+          (durationSec < 120 && (perf.stutter100msCount >= 5 || perf.gcPauseMs >= 700)))))
   ) {
+    const sharePart =
+      gcEval?.gcTimePct !== null && gcEval?.gcTimePct !== undefined
+        ? `, ${gcEval.gcTimePct.toFixed(1)}% сессии`
+        : '';
     return {
       kind: 'gc',
       label: 'Упор в JVM Heap / паузы GC',
-      detail: `GC-паузы ${perf.gcPauseMs} мс (${perf.gcPauseCount ?? 0} шт.), пик Heap ${perf.peakHeapMb}/${perf.heapMaxMb ?? '?'} МБ`,
+      detail: `GC-паузы ${perf.gcPauseMs} мс (${perf.gcPauseCount ?? 0} шт.${sharePart}), пик Heap ${perf.peakHeapMb}/${perf.heapMaxMb ?? '?'} МБ`,
     };
   }
 
@@ -233,15 +300,25 @@ export function detectHardwareRedFlags(
     );
   }
 
-  if (perf && perf.gcPauseMs >= 1500) {
-    flags.push(
-      `Высокое суммарное время пауз GC за сессию: ${perf.gcPauseMs} мс (${perf.gcPauseCount ?? 0} пауз, ${perf.gcNames || 'GC'}).`,
-    );
+  const gcEval = perf ? evaluateGcPressure(perf) : null;
+  if (perf && gcEval?.isSevere) {
+    const extras = [
+      gcEval.gcTimePct !== null ? `${gcEval.gcTimePct.toFixed(1)}% сессии` : '',
+      `${perf.gcPauseCount ?? 0} пауз`,
+      gcEval.avgPauseMs !== null ? `ср. ${Math.round(gcEval.avgPauseMs)} мс` : '',
+      perf.gcNames || 'GC',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    flags.push(`Высокое суммарное время пауз GC за сессию: ${perf.gcPauseMs} мс (${extras}).`);
   }
 
-  if (perf && perf.stutter100msCount >= 10) {
+  const stutterEval = perf ? evaluateStutterPressure(perf) : null;
+  if (perf && stutterEval?.isSevere) {
+    const ratePart =
+      stutterEval.perMinute !== null ? `${stutterEval.perMinute.toFixed(1)}/мин, ` : '';
     flags.push(
-      `Частые жёсткие статтеры: ${perf.stutter100msCount} кадров >100мс (из них ${perf.stutter250msCount ?? 0} >250мс, макс. кадр ${perf.maxFrameMs ?? '?'} мс).`,
+      `Частые жёсткие статтеры: ${perf.stutter100msCount} кадров >100мс (${ratePart}из них ${perf.stutter250msCount ?? 0} >250мс, макс. кадр ${perf.maxFrameMs ?? '?'} мс).`,
     );
   }
 
@@ -331,6 +408,9 @@ export function formatDiagReportForAi(
     lines.push(
       `- **Реальный OpenGL GPU (Minecraft):** ${perf.gpuRenderer}${perf.gpuVendor ? ` · ${perf.gpuVendor}` : ''}${perf.openGlVersion ? ` · OpenGL ${perf.openGlVersion}` : ''}`,
     );
+  }
+  if (hw.displayRefreshHz && hw.displayRefreshHz > 0) {
+    lines.push(`- **Монитор (частота обновления):** ${hw.displayRefreshHz} Гц`);
   }
   lines.push(
     `- **RAM:** всего ${hw.ramTotalMb} МБ · свободно ${hw.ramFreeMb} МБ · выделено игре \`-Xmx${hw.ramAllocatedMb}M\``,

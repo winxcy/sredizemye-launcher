@@ -96,6 +96,7 @@ export const BUILTIN_USER_PRESERVED: string[] = [
   '.srz-xaero-opt-v1',
   '.srz-xaero-opt-v2',
   '.srz-ultra-weak-v1',
+  '.srz-display-fps-v1',
 ];
 
 export const NETWORK_TIMEOUTS = {

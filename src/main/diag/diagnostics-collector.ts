@@ -250,12 +250,22 @@ export async function detectPhysicalGpus(): Promise<DiagHardwareGpu[]> {
   return inflightGpuDetect;
 }
 
-export async function collectHardwareInfo(ramAllocatedMb: number): Promise<DiagHardwareInfo> {
+export async function collectHardwareInfo(
+  ramAllocatedMb: number,
+  displayRefreshHz?: number,
+): Promise<DiagHardwareInfo> {
   const cpus = os.cpus() || [];
   const firstCpu = cpus[0];
   const gpus = await detectPhysicalGpus();
   const ramTotalMb = Math.floor(os.totalmem() / (1024 * 1024));
   const ramFreeMb = Math.floor(os.freemem() / (1024 * 1024));
+  const validRefreshHz =
+    typeof displayRefreshHz === 'number' &&
+    Number.isFinite(displayRefreshHz) &&
+    displayRefreshHz >= 30 &&
+    displayRefreshHz <= 480
+      ? Math.round(displayRefreshHz)
+      : undefined;
 
   return {
     platform: process.platform,
@@ -270,6 +280,7 @@ export async function collectHardwareInfo(ramAllocatedMb: number): Promise<DiagH
     gpus,
     primaryGpu: gpus[0]?.name || '',
     physicalGpusSummary: gpus.map((g) => g.name).join(' + '),
+    ...(validRefreshHz !== undefined ? { displayRefreshHz: validRefreshHz } : {}),
   };
 }
 
@@ -636,6 +647,7 @@ export interface CollectReportContext {
   sparkUrlOverride?: string;
   extraSecrets?: Iterable<string>;
   liveSystemLoad?: DiagSystemLoadSnapshot | null;
+  displayRefreshHz?: number;
 }
 
 export async function collectDiagnosticsReport(
@@ -643,7 +655,7 @@ export async function collectDiagnosticsReport(
 ): Promise<DiagReportPayload> {
   ctx.logger.flushSync();
   const secrets = ctx.extraSecrets ?? [];
-  const hardware = await collectHardwareInfo(ctx.settings.ramMb);
+  const hardware = await collectHardwareInfo(ctx.settings.ramMb, ctx.displayRefreshHz);
   const performance = readClientPerfTelemetry(ctx.gameDir);
   const systemLoad = ctx.liveSystemLoad ?? readSavedSystemLoad(ctx.gameDir);
   const configs = collectPerformanceConfigs(ctx.gameDir, secrets);
@@ -711,8 +723,9 @@ export async function buildDiagnosticsPreview(params: {
   account: { type: 'ely' | 'offline'; username: string } | null;
   hasServerEndpoint: boolean;
   liveSystemLoad?: DiagSystemLoadSnapshot | null;
+  displayRefreshHz?: number;
 }): Promise<DiagPreviewInfo> {
-  const hardware = await collectHardwareInfo(params.settings.ramMb);
+  const hardware = await collectHardwareInfo(params.settings.ramMb, params.displayRefreshHz);
   const perf = readClientPerfTelemetry(params.gameDir);
   const sysLoad = params.liveSystemLoad ?? readSavedSystemLoad(params.gameDir);
   const mcLatestPath = path.join(params.gameDir, 'logs', 'latest.log');

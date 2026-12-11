@@ -53,6 +53,7 @@ import {
 } from './content/game-content-config';
 import {
   applyBaselineWeakPcTuningOnce,
+  applyDisplayFpsCapOnce,
   applyGraphicsPresetConfigs,
   applyUltraWeakMigrationOnce,
   evaluateWeakPcHardware,
@@ -85,6 +86,7 @@ export interface OrchestratorOptions {
   onGameStarted?: (settings: LauncherSettings) => void;
   onGameExited?: () => void;
   getWindowMaximized?: () => boolean;
+  getDisplayRefreshRateHz?: () => number | undefined;
 }
 
 export function presetSsrdDistance(preset: GraphicsPreset): number {
@@ -366,6 +368,18 @@ export class LauncherOrchestrator {
 
   private isPlaceholderFeed(url: string): boolean {
     return /https?:\/\/OWNER\.github\.io\b/i.test(url.trim());
+  }
+
+  private getDisplayRefreshRateHz(): number | undefined {
+    try {
+      const hz = this.opts.getDisplayRefreshRateHz?.();
+      if (typeof hz === 'number' && Number.isFinite(hz) && hz >= 30 && hz <= 480) {
+        return Math.round(hz);
+      }
+    } catch {
+      // ignore
+    }
+    return undefined;
   }
 
   private getEffectiveFeeds(): string[] {
@@ -874,8 +888,13 @@ export class LauncherOrchestrator {
         this.syncer.migrateUserPrefsIfNewInstance(prevDir, gameDir);
       }
 
+      const displayRefreshHz = this.getDisplayRefreshRateHz();
       writeSsrdDistance(gameDir, ssrdDistance);
-      const presetPatch = applyGraphicsPresetConfigs(gameDir, preset, { totalRamMb, cpuThreads });
+      const presetPatch = applyGraphicsPresetConfigs(gameDir, preset, {
+        totalRamMb,
+        cpuThreads,
+        displayRefreshHz,
+      });
 
       let shadersChanged: string | undefined;
       if (preset === 'low' || preset === 'balanced') {
@@ -911,9 +930,9 @@ export class LauncherOrchestrator {
       this.emitState();
       this.logger.info(
         'settings',
-        `Применён пресет графики «${preset}»: RAM=${ramMb} МиБ, SSRD=${ssrdDistance}${shadersChanged ? `, шейдеры=${shadersChanged}` : ''}${presetPatch.appliedAreas.length > 0 ? `, конфиги=${presetPatch.appliedAreas.join('; ')}` : ''}`,
+        `Применён пресет графики «${preset}»: RAM=${ramMb} МиБ, SSRD=${ssrdDistance}, maxFps=${presetPatch.maxFps}${displayRefreshHz ? ` (монитор ${displayRefreshHz} Гц)` : ''}${shadersChanged ? `, шейдеры=${shadersChanged}` : ''}${presetPatch.appliedAreas.length > 0 ? `, конфиги=${presetPatch.appliedAreas.join('; ')}` : ''}`,
       );
-      return { ok: true, ramMb, ssrdDistance, shadersChanged };
+      return { ok: true, ramMb, ssrdDistance, maxFps: presetPatch.maxFps, shadersChanged };
     } catch (err) {
       return {
         ok: false,
@@ -1296,8 +1315,12 @@ export class LauncherOrchestrator {
         try {
           const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
           const cpuThreads = Math.max(1, (os.cpus() || []).length);
+          const displayRefreshHz = this.getDisplayRefreshRateHz();
           const ultra = isUltraWeakHardware({ totalRamMb, cpuThreads });
-          if (ultra.isUltraWeak && applyUltraWeakMigrationOnce(gameDir, { totalRamMb, cpuThreads })) {
+          if (
+            ultra.isUltraWeak &&
+            applyUltraWeakMigrationOnce(gameDir, { totalRamMb, cpuThreads, displayRefreshHz })
+          ) {
             setActiveShader(gameDir, null);
             if (ultra.isTightRam && this.settings.ramMb >= 4096) {
               this.settings = { ...this.settings, ramMb: 3072 };
@@ -1307,6 +1330,13 @@ export class LauncherOrchestrator {
             this.logger.info(
               'sync',
               `Применена авто-оптимизация для слабого ПК (${totalRamMb} МиБ RAM, ${cpuThreads} потоков): RAM=${this.settings.ramMb} МиБ, RD=6, Sodium chunk_builder_threads=${ultra.isLowThreadCpu ? 1 : 0}.`,
+            );
+          }
+          const fpsCapRes = applyDisplayFpsCapOnce(gameDir, displayRefreshHz);
+          if (fpsCapRes.applied) {
+            this.logger.info(
+              'sync',
+              `Авто-лимит FPS по герцовке экрана (${displayRefreshHz} Гц): maxFps ${fpsCapRes.previousMaxFps ?? 'default'} -> ${fpsCapRes.targetMaxFps}.`,
             );
           }
           if (healSodiumRenderAheadLimit(gameDir)) {
@@ -1557,6 +1587,7 @@ export class LauncherOrchestrator {
       account: account ? { type: account.type, username: account.username } : null,
       hasServerEndpoint: Boolean(bluemapUrl),
       liveSystemLoad: this.systemLoadMonitor.getLatestSnapshot(gameDir),
+      displayRefreshHz: this.getDisplayRefreshRateHz(),
     });
   }
 
@@ -1577,6 +1608,7 @@ export class LauncherOrchestrator {
       sparkUrlOverride: req.sparkUrl,
       extraSecrets: token ? [token] : [],
       liveSystemLoad: this.systemLoadMonitor.getLatestSnapshot(gameDir),
+      displayRefreshHz: this.getDisplayRefreshRateHz(),
     });
     return uploadDiagnosticsReport({
       bluemapUrl,

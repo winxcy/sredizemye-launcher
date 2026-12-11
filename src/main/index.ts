@@ -13,6 +13,7 @@ import {
   nativeImage,
   net,
   protocol,
+  screen,
   session,
   shell,
   systemPreferences,
@@ -604,6 +605,25 @@ if (!gotSingleLock) {
       defaultFeedOverride: feedOverride,
       launcherManifestUrls: feedConfig.launcherManifestUrls,
       getWindowMaximized: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()),
+      getDisplayRefreshRateHz: () => {
+        try {
+          const targetDisplay =
+            mainWindow && !mainWindow.isDestroyed()
+              ? screen.getDisplayMatching(mainWindow.getBounds())
+              : screen.getPrimaryDisplay();
+          const hz = targetDisplay?.displayFrequency;
+          if (typeof hz === 'number' && Number.isFinite(hz) && hz >= 30 && hz <= 480) {
+            return Math.round(hz);
+          }
+          const primaryHz = screen.getPrimaryDisplay()?.displayFrequency;
+          if (typeof primaryHz === 'number' && Number.isFinite(primaryHz) && primaryHz >= 30 && primaryHz <= 480) {
+            return Math.round(primaryHz);
+          }
+        } catch {
+          // ignore if display info unavailable
+        }
+        return undefined;
+      },
       onCloseForLaunch: () => {
         mainWindow?.minimize();
       },

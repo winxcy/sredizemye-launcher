@@ -32,9 +32,12 @@ import { createDefaultSettings, BUILTIN_USER_PRESERVED } from '../src/shared/con
 import { isUserPreservedPath } from '../src/main/sync/manifest';
 import {
   applyBaselineWeakPcTuningOnce,
+  applyDisplayFpsCapOnce,
   applyGraphicsPresetConfigs,
   applyUltraWeakMigrationOnce,
   BASELINE_OPT_MARKER,
+  computeTargetMaxFps,
+  DISPLAY_FPS_CAP_MARKER,
   evaluateWeakPcHardware,
   healSodiumRenderAheadLimit,
   patchJsonFile,
@@ -899,5 +902,174 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     expect(fs.readFileSync(path.join(tonukiDir, 'options.txt'), 'utf8')).toContain('renderDistance:8');
     const tonukiSodium = JSON.parse(fs.readFileSync(path.join(tonukiDir, 'config', 'sodium-options.json'), 'utf8'));
     expect(tonukiSodium.performance.chunk_builder_threads).toBe(0);
+  });
+
+  it('auto-caps maxFps from display refresh rate and normalizes multi-hour GC/stutter diagnostics', async () => {
+    // 1. computeTargetMaxFps maps common monitor refresh rates to Minecraft 10-FPS slider steps
+    expect(computeTargetMaxFps(59)).toBe(60);
+    expect(computeTargetMaxFps(59.94)).toBe(60);
+    expect(computeTargetMaxFps(60)).toBe(60);
+    expect(computeTargetMaxFps(75)).toBe(80);
+    expect(computeTargetMaxFps(90)).toBe(90);
+    expect(computeTargetMaxFps(119.88)).toBe(120);
+    expect(computeTargetMaxFps(120)).toBe(120);
+    expect(computeTargetMaxFps(143.98)).toBe(150);
+    expect(computeTargetMaxFps(144)).toBe(150);
+    expect(computeTargetMaxFps(165)).toBe(170);
+    expect(computeTargetMaxFps(240)).toBe(240);
+    expect(computeTargetMaxFps(360)).toBe(240);
+    expect(computeTargetMaxFps(48)).toBe(60);
+    expect(computeTargetMaxFps(undefined)).toBe(120);
+    expect(computeTargetMaxFps(0)).toBe(120);
+
+    // Marker is protected from PackSyncer deletion
+    expect(isUserPreservedPath(DISPLAY_FPS_CAP_MARKER, BUILTIN_USER_PRESERVED)).toBe(true);
+
+    // 2. Presets apply refresh-rate-matched maxFps
+    const dir60 = mkTmpDir('srz-hz60-');
+    const res60 = applyGraphicsPresetConfigs(dir60, 'low', {
+      totalRamMb: 15706,
+      cpuThreads: 12,
+      displayRefreshHz: 60,
+    });
+    expect(res60.maxFps).toBe(60);
+    expect(fs.readFileSync(path.join(dir60, 'options.txt'), 'utf8')).toContain('maxFps:60');
+    expect(fs.existsSync(path.join(dir60, DISPLAY_FPS_CAP_MARKER))).toBe(true);
+
+    const dir144 = mkTmpDir('srz-hz144-');
+    const res144 = applyGraphicsPresetConfigs(dir144, 'balanced', {
+      totalRamMb: 16384,
+      cpuThreads: 12,
+      displayRefreshHz: 144,
+    });
+    expect(res144.maxFps).toBe(150);
+    expect(fs.readFileSync(path.join(dir144, 'options.txt'), 'utf8')).toContain('maxFps:150');
+
+    // 3. One-time migration updates old hardcoded maxFps:120 -> 60 on 60 Hz display without touching RD
+    const existingDir = mkTmpDir('srz-fps-mig-');
+    fs.writeFileSync(path.join(existingDir, 'options.txt'), 'renderDistance:12\nmaxFps:120\n', 'utf8');
+    // Invalid Hz does not write marker so it can retry later
+    expect(applyDisplayFpsCapOnce(existingDir, undefined).applied).toBe(false);
+    expect(fs.existsSync(path.join(existingDir, DISPLAY_FPS_CAP_MARKER))).toBe(false);
+    // Valid 60 Hz updates 120 -> 60 and keeps renderDistance:12
+    const mig = applyDisplayFpsCapOnce(existingDir, 60);
+    expect(mig).toMatchObject({ applied: true, targetMaxFps: 60, previousMaxFps: 120 });
+    const migOpts = fs.readFileSync(path.join(existingDir, 'options.txt'), 'utf8');
+    expect(migOpts).toContain('maxFps:60');
+    expect(migOpts).toContain('renderDistance:12');
+    // Idempotent on subsequent launches
+    expect(applyDisplayFpsCapOnce(existingDir, 60).applied).toBe(false);
+
+    // 4. Custom user maxFps (e.g. 80) is preserved by one-time migration
+    const customDir = mkTmpDir('srz-fps-custom-');
+    fs.writeFileSync(path.join(customDir, 'options.txt'), 'maxFps:80\n', 'utf8');
+    expect(applyDisplayFpsCapOnce(customDir, 60).applied).toBe(false);
+    expect(fs.readFileSync(path.join(customDir, 'options.txt'), 'utf8')).toContain('maxFps:80');
+    expect(fs.existsSync(path.join(customDir, DISPLAY_FPS_CAP_MARKER))).toBe(true);
+
+    // 5. Unlimited (260) on 60 Hz is capped to 60
+    const unlimDir = mkTmpDir('srz-fps-unlim-');
+    fs.writeFileSync(path.join(unlimDir, 'options.txt'), 'maxFps:260\n', 'utf8');
+    expect(applyDisplayFpsCapOnce(unlimDir, 60)).toMatchObject({
+      applied: true,
+      targetMaxFps: 60,
+      previousMaxFps: 260,
+    });
+
+    // 6. Diagnostics report records displayRefreshHz and normalizes multi-hour GC & stutter metrics
+    const logsDir = mkTmpDir('srz-long-logs-');
+    const baseLong = await collectDiagnosticsReport({
+      gameDir: existingDir,
+      logger: new LauncherLogger(logsDir),
+      appVersion: '1.3.8',
+      settings: { ...createDefaultSettings(15706), ramMb: 4096, graphicsPreset: 'low' },
+      manifest: null,
+      lastCrash: null,
+      trigger: 'auto-session',
+      category: 'other',
+      note: '',
+      displayRefreshHz: 60,
+    });
+    expect(baseLong.hardware.displayRefreshHz).toBe(60);
+
+    // 4.5-hour clean t0nuki session: 46.6s total GC over 4.5h (0.28%, 12ms avg) & 41 stutters / 1.4M frames (0.003%)
+    const longClean: DiagReportPayload = {
+      ...baseLong,
+      hardware: {
+        ...baseLong.hardware,
+        ramTotalMb: 15706,
+        ramFreeMb: 9000,
+        ramAllocatedMb: 4096,
+      },
+      systemLoad: {
+        schema: 1,
+        startedAtMs: 0,
+        endedAtMs: 16_488_000,
+        durationSec: 16488,
+        sampleCount: 966,
+        sysCpuAvgPct: 30.9,
+        sysCpuPeakPct: 51.4,
+        mcCpuAvgPct: 20.9,
+        mcCpuPeakPct: 48,
+        gpuAvgPct: 86.4,
+        gpuPeakPct: 100,
+        gpuTempPeakC: 0,
+        vramPeakMb: 489,
+        sysRamTotalMb: 15706,
+        sysRamUsedAvgMb: 9297,
+        sysRamUsedPeakMb: 10564,
+        sysRamPeakPct: 67.3,
+        sysRamMinFreeMb: 5142,
+        mcRssAvgMb: 3269,
+        mcRssPeakMb: 4371,
+        topBackgroundApps: [],
+        timeline: [],
+      },
+      performance: {
+        sessionDurationSec: 16464,
+        totalFrames: 1_395_036,
+        avgFps: 94.7,
+        onePercentLowFps: 58.1,
+        p99FrameMs: 17.2,
+        stutter100msCount: 41,
+        stutter250msCount: 9,
+        gcPauseCount: 3837,
+        gcPauseMs: 46628,
+        peakHeapMb: 1868,
+        heapMaxMb: 4096,
+        gpuRenderer: 'AMD Radeon(TM) Graphics',
+        renderDistance: 12,
+        shaderPack: 'off',
+        dimension: 'minecraft:overworld',
+        entityCount: 120,
+        particleCount: 150,
+      },
+    };
+    expect(detectBottleneck(longClean).kind).toBe('balanced');
+    const cleanFlags = detectHardwareRedFlags(longClean);
+    expect(cleanFlags.some((f) => f.includes('пауз GC'))).toBe(false);
+    expect(cleanFlags.some((f) => f.includes('статтеры'))).toBe(false);
+
+    const longMd = formatDiagReportForAi(longClean);
+    expect(longMd).toContain('Монитор (частота обновления):** 60 Гц');
+
+    // Genuine severe GC thrashing & frequent stutters in a 20-minute session MUST still trigger
+    const longBad: DiagReportPayload = {
+      ...longClean,
+      performance: {
+        ...longClean.performance!,
+        sessionDurationSec: 1200,
+        totalFrames: 45_000,
+        avgFps: 37.5,
+        gcPauseCount: 240,
+        gcPauseMs: 32_000,
+        stutter100msCount: 120,
+        stutter250msCount: 35,
+      },
+    };
+    expect(detectBottleneck(longBad).kind).toBe('gc');
+    const badFlags = detectHardwareRedFlags(longBad);
+    expect(badFlags.some((f) => f.includes('пауз GC'))).toBe(true);
+    expect(badFlags.some((f) => f.includes('статтеры'))).toBe(true);
   });
 });

@@ -8,10 +8,32 @@ import { assertNoSymlinkSegments } from './game-content-config';
 export const BASELINE_OPT_MARKER = '.srz-perf-opt-v1';
 export const XAERO_OPT_MARKER = '.srz-xaero-opt-v2';
 export const ULTRA_WEAK_OPT_MARKER = '.srz-ultra-weak-v1';
+export const DISPLAY_FPS_CAP_MARKER = '.srz-display-fps-v1';
 
 export interface PresetHardwareHints {
   totalRamMb?: number;
   cpuThreads?: number;
+  displayRefreshHz?: number;
+}
+
+/**
+ * Computes an optimal Minecraft `maxFps` slider step (multiples of 10, clamped 60..240)
+ * from the detected display refresh rate in Hz. Avoids wasting laptop GPU/TDP headroom
+ * rendering 90–120 FPS on 60 Hz screens while allowing 120/150/170/240 FPS on high-Hz displays.
+ * Falls back to 120 when refresh rate is unknown/invalid.
+ */
+export function computeTargetMaxFps(displayRefreshHz?: number): number {
+  if (
+    typeof displayRefreshHz !== 'number' ||
+    !Number.isFinite(displayRefreshHz) ||
+    displayRefreshHz < 30 ||
+    displayRefreshHz > 480
+  ) {
+    return 120;
+  }
+  const hz = Math.round(displayRefreshHz);
+  const stepped = Math.ceil(hz / 10) * 10;
+  return Math.min(240, Math.max(60, stepped));
 }
 
 export function isUltraWeakHardware(hw: { totalRamMb: number; cpuThreads: number }): {
@@ -445,11 +467,12 @@ export function applyGraphicsPresetConfigs(
   gameDir: string,
   preset: GraphicsPreset,
   hw?: PresetHardwareHints,
-): { appliedAreas: string[] } {
+): { appliedAreas: string[]; maxFps: number } {
   const appliedAreas: string[] = [];
   const totalRamMb = hw?.totalRamMb ?? Math.floor(os.totalmem() / (1024 * 1024));
   const cpuThreads = hw?.cpuThreads ?? Math.max(1, (os.cpus() || []).length);
   const { isUltraWeak, isLowThreadCpu } = isUltraWeakHardware({ totalRamMb, cpuThreads });
+  const targetMaxFps = computeTargetMaxFps(hw?.displayRefreshHz);
 
   if (preset === 'low') {
     const targetRd = isUltraWeak ? '6' : '8';
@@ -459,7 +482,7 @@ export function applyGraphicsPresetConfigs(
       gameDir,
       {
         enableVsync: 'false',
-        maxFps: '120',
+        maxFps: String(targetMaxFps),
         renderDistance: targetRd,
         simulationDistance: targetSim,
         entityDistanceScaling: targetEntityDist,
@@ -473,7 +496,7 @@ export function applyGraphicsPresetConfigs(
       true,
     );
     appliedAreas.push(
-      `options.txt (RD=${targetRd}, Fancy, VSync выкл${isUltraWeak ? ', ультра-слабый ПК' : ''})`,
+      `options.txt (RD=${targetRd}, ${targetMaxFps} FPS, Fancy, VSync выкл${isUltraWeak ? ', ультра-слабый ПК' : ''})`,
     );
 
     patchJsonFile(
@@ -615,7 +638,7 @@ export function applyGraphicsPresetConfigs(
       gameDir,
       {
         enableVsync: 'false',
-        maxFps: '120',
+        maxFps: String(targetMaxFps),
         renderDistance: '10',
         simulationDistance: '8',
         entityDistanceScaling: '1.0',
@@ -628,7 +651,7 @@ export function applyGraphicsPresetConfigs(
       },
       true,
     );
-    appliedAreas.push('options.txt (RD=10, VSync выкл)');
+    appliedAreas.push(`options.txt (RD=10, ${targetMaxFps} FPS, VSync выкл)`);
 
     patchJsonFile(
       gameDir,
@@ -763,7 +786,7 @@ export function applyGraphicsPresetConfigs(
       gameDir,
       {
         enableVsync: 'false',
-        maxFps: '120',
+        maxFps: String(targetMaxFps),
         renderDistance: '12',
         simulationDistance: '8',
         graphicsMode: '1',
@@ -848,7 +871,7 @@ export function applyGraphicsPresetConfigs(
       tracingDistance: 128,
       solidLeaves: false,
     });
-    appliedAreas.push('options.txt (RD=12) + конфиги шейдеров');
+    appliedAreas.push(`options.txt (RD=12, ${targetMaxFps} FPS) + конфиги шейдеров`);
   }
 
   // Mark baseline migration done so launch won't overwrite the chosen preset
@@ -866,8 +889,20 @@ export function applyGraphicsPresetConfigs(
       `preset=low\ntotalRamMb=${totalRamMb}\ncpuThreads=${cpuThreads}\nappliedAt=${new Date().toISOString()}\n`,
     );
   }
+  if (
+    typeof hw?.displayRefreshHz === 'number' &&
+    Number.isFinite(hw.displayRefreshHz) &&
+    hw.displayRefreshHz >= 30 &&
+    hw.displayRefreshHz <= 480
+  ) {
+    const displayFpsMarkerPath = assertNoSymlinkSegments(gameDir, [DISPLAY_FPS_CAP_MARKER]);
+    writeAtomicUtf8(
+      displayFpsMarkerPath,
+      `preset=${preset}\ndisplayRefreshHz=${Math.round(hw.displayRefreshHz)}\nmaxFps=${targetMaxFps}\nappliedAt=${new Date().toISOString()}\n`,
+    );
+  }
 
-  return { appliedAreas };
+  return { appliedAreas, maxFps: targetMaxFps };
 }
 
 /**
@@ -888,8 +923,77 @@ export function applyUltraWeakMigrationOnce(
   if (fs.existsSync(markerPath)) {
     return false;
   }
-  applyGraphicsPresetConfigs(gameDir, 'low', { totalRamMb, cpuThreads });
+  applyGraphicsPresetConfigs(gameDir, 'low', {
+    totalRamMb,
+    cpuThreads,
+    displayRefreshHz: hw?.displayRefreshHz,
+  });
   return true;
+}
+
+/**
+ * One-time automatic FPS cap alignment for existing `low` preset users upgrading from v1.3.7 and
+ * earlier (which hardcoded `maxFps:120`). If the display is <120 Hz (e.g. 60/75/90 Hz laptop)
+ * and `options.txt` still has the old default `maxFps:120` (or unlimited >=260 / unset), updates
+ * only `maxFps` to match the display refresh rate — cutting wasted iGPU load & heat without
+ * touching any other user settings or overriding custom user FPS caps.
+ */
+export function applyDisplayFpsCapOnce(
+  gameDir: string,
+  displayRefreshHz?: number,
+): { applied: boolean; targetMaxFps?: number; previousMaxFps?: number } {
+  if (
+    typeof displayRefreshHz !== 'number' ||
+    !Number.isFinite(displayRefreshHz) ||
+    displayRefreshHz < 30 ||
+    displayRefreshHz > 480
+  ) {
+    return { applied: false };
+  }
+
+  const markerPath = assertNoSymlinkSegments(gameDir, [DISPLAY_FPS_CAP_MARKER]);
+  if (fs.existsSync(markerPath)) {
+    return { applied: false };
+  }
+
+  const targetMaxFps = computeTargetMaxFps(displayRefreshHz);
+  const optionsPath = assertNoSymlinkSegments(gameDir, ['options.txt']);
+  let previousMaxFps: number | undefined;
+  let shouldPatch = false;
+
+  if (targetMaxFps < 120) {
+    if (!fs.existsSync(optionsPath)) {
+      shouldPatch = true;
+    } else {
+      try {
+        const raw = fs.readFileSync(optionsPath, 'utf8');
+        const m = raw.match(/^maxFps:(\d+)\s*$/m);
+        if (!m) {
+          shouldPatch = true;
+        } else {
+          const parsed = Number(m[1]);
+          previousMaxFps = Number.isFinite(parsed) ? parsed : undefined;
+          // Only adjust old hardcoded launcher default (120) or Unlimited (>=260); preserve custom user caps
+          if (previousMaxFps === 120 || (previousMaxFps !== undefined && previousMaxFps >= 260)) {
+            shouldPatch = true;
+          }
+        }
+      } catch {
+        // leave options.txt untouched on read error
+      }
+    }
+  }
+
+  if (shouldPatch) {
+    patchOptionsTxt(gameDir, { maxFps: String(targetMaxFps) }, true);
+  }
+
+  writeAtomicUtf8(
+    markerPath,
+    `displayRefreshHz=${Math.round(displayRefreshHz)}\ntargetMaxFps=${targetMaxFps}\napplied=${shouldPatch}\nappliedAt=${new Date().toISOString()}\n`,
+  );
+
+  return shouldPatch ? { applied: true, targetMaxFps, previousMaxFps } : { applied: false };
 }
 
 /**

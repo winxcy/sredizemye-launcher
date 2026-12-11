@@ -236,6 +236,7 @@ export interface GraphicsPresetResult {
   ok: boolean;
   ramMb: number;
   ssrdDistance: number;
+  maxFps?: number;
   shadersChanged?: string;
   error?: string;
 }
@@ -688,6 +689,7 @@ export interface DiagHardwareInfo {
   gpus: DiagHardwareGpu[];
   primaryGpu: string;
   physicalGpusSummary: string;
+  displayRefreshHz?: number;
 }
 
 export interface DiagTimelinePoint {
