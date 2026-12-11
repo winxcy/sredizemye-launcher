@@ -457,6 +457,14 @@ export class LauncherOrchestrator {
       this.checkForUpdates().catch(() => {});
       this.pingServer().catch(() => {});
       this.detectWeakPcHardwareAsync().catch(() => {});
+      // Clean up already-installed launcher .exe/.dmg leftovers after installer exits
+      setTimeout(() => {
+        try {
+          this.updater.cleanupOldInstallers();
+        } catch {
+          // ignore
+        }
+      }, 4_500).unref();
     }, 500);
 
     this.pollTimer = setInterval(() => {
@@ -1014,6 +1022,15 @@ export class LauncherOrchestrator {
           });
         },
         confirmMacQuitFn,
+        (message, detail) => {
+          this.emitProgress({
+            stage: 'checking-update',
+            message,
+            detail,
+            percent: 100,
+            cancellable: false,
+          });
+        },
       );
       if (!res.ok) {
         this.emitProgress({

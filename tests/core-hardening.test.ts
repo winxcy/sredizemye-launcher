@@ -26,7 +26,17 @@ import { PackSyncer } from '../src/main/sync/pack-syncer';
 import { buildServersDat, ensureServerEntryName, readServerEntriesFromBuffer } from '../src/main/sync/servers-dat';
 import { TokenStore, type SecretCipher } from '../src/main/auth/token-store';
 import { ElyAuthService, resolveSafeTextureUrl } from '../src/main/auth/ely-yggdrasil';
-import { Ed25519LauncherUpdater, currentPlatformKey } from '../src/main/updater/ed25519-updater';
+import { EventEmitter } from 'events';
+import type { ChildProcess, spawn } from 'child_process';
+import {
+  Ed25519LauncherUpdater,
+  MAC_ATOMIC_SWAP_SCRIPT,
+  buildWindowsNsisUpdateArgs,
+  cleanupOldInstallers,
+  currentPlatformKey,
+  parseHdiutilMountPoints,
+  resolveMacUpdateTarget,
+} from '../src/main/updater/ed25519-updater';
 import { pingMinecraftServer } from '../src/main/network/server-ping';
 import {
   diagnoseMinecraftCrash,
@@ -1266,6 +1276,305 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
         '/nonexistent/java',
       );
       expect(resolvedSecond.id).toBe('neoforge-21.1.268');
+    } finally {
+      srv.closeAllConnections();
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+
+  it('parses hdiutil plist mount points, resolves macOS update targets, and cleans up old installers', () => {
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>system-entities</key><array>
+  <dict><key>content-hint</key><string>GUID_partition_scheme</string></dict>
+  <dict><key>mount-point</key><string>/Volumes/СРЕДИЗЕМЬЕ 1 &amp; Fix</string></dict>
+</array></dict></plist>`;
+    expect(parseHdiutilMountPoints(plist)).toEqual(['/Volumes/СРЕДИЗЕМЬЕ 1 & Fix']);
+
+    expect(
+      resolveMacUpdateTarget('/Applications/СРЕДИЗЕМЬЕ.app/Contents/MacOS/СРЕДИЗЕМЬЕ', 'СРЕДИЗЕМЬЕ.app'),
+    ).toBe('/Applications/СРЕДИЗЕМЬЕ.app');
+    expect(
+      resolveMacUpdateTarget('/Users/alex/Applications/СРЕДИЗЕМЬЕ.app/Contents/MacOS/СРЕДИЗЕМЬЕ', 'СРЕДИЗЕМЬЕ.app'),
+    ).toBe('/Users/alex/Applications/СРЕДИЗЕМЬЕ.app');
+    expect(
+      resolveMacUpdateTarget('/Volumes/СРЕДИЗЕМЬЕ/СРЕДИЗЕМЬЕ.app/Contents/MacOS/СРЕДИЗЕМЬЕ', 'СРЕДИЗЕМЬЕ.app'),
+    ).toBe('/Applications/СРЕДИЗЕМЬЕ.app');
+    expect(
+      resolveMacUpdateTarget(
+        '/private/var/folders/xx/AppTranslocation/ABC/d/СРЕДИЗЕМЬЕ.app/Contents/MacOS/СРЕДИЗЕМЬЕ',
+        'СРЕДИЗЕМЬЕ.app',
+      ),
+    ).toBe('/Applications/СРЕДИЗЕМЬЕ.app');
+    expect(
+      resolveMacUpdateTarget('/repo/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron', 'СРЕДИЗЕМЬЕ.app'),
+    ).toBeNull();
+
+    expect(buildWindowsNsisUpdateArgs()).toEqual(['--updated', '/S', '--force-run']);
+
+    const updDir = mkTempDir('srz-cleanup-upd-');
+    fs.writeFileSync(path.join(updDir, 'Sredizemye-Launcher-1.3.7-win32-x64.exe'), 'old');
+    fs.writeFileSync(path.join(updDir, 'Sredizemye-Launcher-1.3.9-darwin-arm64.dmg'), 'current');
+    fs.writeFileSync(path.join(updDir, 'Sredizemye-Launcher-1.3.9-darwin-arm64.dmg.resume'), 'current-resume');
+    fs.writeFileSync(path.join(updDir, 'Sredizemye-Launcher-1.4.0-darwin-arm64.dmg.resume'), 'newer-resume');
+    fs.writeFileSync(path.join(updDir, 'keep-me.txt'), 'unrelated');
+
+    const removed = cleanupOldInstallers(updDir, '1.3.9');
+    expect(removed).toBe(3);
+    expect(fs.existsSync(path.join(updDir, 'Sredizemye-Launcher-1.3.7-win32-x64.exe'))).toBe(false);
+    expect(fs.existsSync(path.join(updDir, 'Sredizemye-Launcher-1.3.9-darwin-arm64.dmg'))).toBe(false);
+    expect(fs.existsSync(path.join(updDir, 'Sredizemye-Launcher-1.4.0-darwin-arm64.dmg.resume'))).toBe(true);
+    expect(fs.existsSync(path.join(updDir, 'keep-me.txt'))).toBe(true);
+  });
+
+  it('runs silent 1-click Windows NSIS update (--updated /S --force-run) and quits cleanly', async () => {
+    const tmp = mkTempDir('srz-win-upd-');
+    const keys = generateEd25519KeyPair();
+    const logger = new LauncherLogger();
+    const netClient = new MirrorNetworkClient(logger, 'auto');
+    const exeBytes = Buffer.from('MZ-fake-nsis-installer-bytes-v1.3.9');
+
+    const spawned: Array<{ cmd: string; args: readonly string[] }> = [];
+    const fakeSpawn = ((cmd: string, args?: readonly string[]) => {
+      spawned.push({ cmd, args: args ?? [] });
+      const ee = new EventEmitter() as ChildProcess;
+      ee.unref = () => ee;
+      queueMicrotask(() => ee.emit('spawn'));
+      return ee;
+    }) as unknown as typeof spawn;
+
+    const updater = new Ed25519LauncherUpdater(
+      '1.3.8',
+      keys.publicKeyPem,
+      netClient,
+      logger,
+      true,
+      path.join(tmp, 'updates'),
+      { platform: 'win32', arch: 'x64', spawnProc: fakeSpawn },
+    );
+
+    let baseUrl = '';
+    const fixedPublishedAt = '2026-12-11T14:00:00.000Z';
+    const srv = http.createServer((req, res) => {
+      const rel: LauncherReleaseManifest = {
+        schema: 1,
+        version: '1.3.9',
+        publishedAt: fixedPublishedAt,
+        notes: 'Silent Win update',
+        platforms: {
+          'win32-x64': {
+            url: `${baseUrl}/installer.exe`,
+            size: exeBytes.length,
+            sha256: sha256Buffer(exeBytes),
+            installerType: 'nsis',
+          },
+        },
+      };
+      if (req.url === '/installer.exe') {
+        res.writeHead(200, { 'Content-Length': String(exeBytes.length) });
+        res.end(exeBytes);
+        return;
+      }
+      if (req.url === '/launcher/latest.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(rel));
+        return;
+      }
+      if (req.url === '/launcher/latest.json.sig') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end(signEd25519(canonicalJson(rel), keys.privateKeyPem));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    baseUrl = `http://127.0.0.1:${(srv.address() as net.AddressInfo).port}`;
+
+    try {
+      const info = await updater.checkForUpdate([baseUrl]);
+      expect(info.available).toBe(true);
+      let quitCalled = false;
+      const stageMessages: string[] = [];
+      const res = await updater.downloadAndApplyUpdate(
+        async () => {
+          throw new Error('Must not call openPath on Windows NSIS');
+        },
+        () => {
+          quitCalled = true;
+        },
+        undefined,
+        undefined,
+        (msg) => stageMessages.push(msg),
+      );
+      expect(res.ok).toBe(true);
+      expect(quitCalled).toBe(true);
+      expect(stageMessages.length).toBeGreaterThan(0);
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].cmd).toMatch(/Sredizemye-Launcher-1\.3\.9-win32-x64\.exe$/);
+      expect(spawned[0].args).toEqual(['--updated', '/S', '--force-run']);
+    } finally {
+      srv.closeAllConnections();
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+
+  it('runs 1-click macOS DMG in-place swap, ejects DMG before quitting, and falls back to Finder when unwritable', async () => {
+    const tmp = mkTempDir('srz-mac-upd-');
+    const appsDir = path.join(tmp, 'Applications');
+    const targetApp = path.join(appsDir, 'СРЕДИЗЕМЬЕ.app');
+    const fakeMount = path.join(tmp, 'fake-mount');
+    const dmgApp = path.join(fakeMount, 'СРЕДИЗЕМЬЕ.app');
+    fs.mkdirSync(path.join(targetApp, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(targetApp, 'Contents', 'Info.plist'), 'v1.3.8');
+    fs.mkdirSync(path.join(dmgApp, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(dmgApp, 'Contents', 'Info.plist'), 'v1.3.9');
+
+    const keys = generateEd25519KeyPair();
+    const logger = new LauncherLogger();
+    const netClient = new MirrorNetworkClient(logger, 'auto');
+    const dmgBytes = Buffer.from('DMG-fake-bytes-v1.3.9');
+    const fixedPublishedAt = '2026-12-11T14:00:00.000Z';
+
+    let baseUrl = '';
+    const srv = http.createServer((req, res) => {
+      const rel: LauncherReleaseManifest = {
+        schema: 1,
+        version: '1.3.9',
+        publishedAt: fixedPublishedAt,
+        notes: 'Mac 1-click update',
+        platforms: {
+          'darwin-arm64': {
+            url: `${baseUrl}/installer.dmg`,
+            size: dmgBytes.length,
+            sha256: sha256Buffer(dmgBytes),
+            installerType: 'dmg',
+          },
+        },
+      };
+      if (req.url === '/installer.dmg') {
+        res.writeHead(200, { 'Content-Length': String(dmgBytes.length) });
+        res.end(dmgBytes);
+        return;
+      }
+      if (req.url === '/launcher/latest.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(rel));
+        return;
+      }
+      if (req.url === '/launcher/latest.json.sig') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end(signEd25519(canonicalJson(rel), keys.privateKeyPem));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    baseUrl = `http://127.0.0.1:${(srv.address() as net.AddressInfo).port}`;
+
+    try {
+      const events: string[] = [];
+      const spawned: Array<{ cmd: string; args: readonly string[] }> = [];
+      const fakeSpawn = ((cmd: string, args?: readonly string[]) => {
+        events.push('spawn');
+        spawned.push({ cmd, args: args ?? [] });
+        const ee = new EventEmitter() as ChildProcess;
+        ee.unref = () => ee;
+        queueMicrotask(() => ee.emit('spawn'));
+        return ee;
+      }) as unknown as typeof spawn;
+
+      const updater = new Ed25519LauncherUpdater(
+        '1.3.8',
+        keys.publicKeyPem,
+        netClient,
+        logger,
+        true,
+        path.join(tmp, 'updates'),
+        {
+          platform: 'darwin',
+          arch: 'arm64',
+          pid: 42424,
+          execPath: path.join(targetApp, 'Contents', 'MacOS', 'СРЕДИЗЕМЬЕ'),
+          spawnProc: fakeSpawn,
+          attachMacDmg: async () => {
+            events.push('attach');
+            return [fakeMount];
+          },
+          copyMacApp: async (src, dst) => {
+            events.push('copy');
+            fs.cpSync(src, dst, { recursive: true });
+          },
+          clearMacQuarantine: async () => {
+            events.push('xattr');
+          },
+          ejectMacVolume: async (mp) => {
+            events.push(`eject:${mp}`);
+          },
+        },
+      );
+
+      expect((await updater.checkForUpdate([baseUrl])).available).toBe(true);
+      let quitCalled = false;
+      const res = await updater.downloadAndApplyUpdate(
+        async () => {
+          throw new Error('Should not open Finder when in-place swap succeeds');
+        },
+        () => {
+          events.push('quit');
+          quitCalled = true;
+        },
+      );
+      expect(res.ok).toBe(true);
+      expect(quitCalled).toBe(true);
+      // DMG must be ejected BEFORE spawning swap helper and quitting
+      expect(events).toEqual(['attach', 'copy', 'xattr', `eject:${fakeMount}`, 'spawn', 'quit']);
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].cmd).toBe('/bin/sh');
+      expect(spawned[0].args[0]).toBe('-c');
+      expect(spawned[0].args[1]).toBe(MAC_ATOMIC_SWAP_SCRIPT);
+      expect(spawned[0].args[3]).toBe('42424');
+      expect(spawned[0].args[4]).toBe(targetApp);
+      // Staged sibling must be hidden (starts with .) and NOT end with .app
+      const stagedArg = spawned[0].args[5];
+      expect(path.basename(stagedArg)).toMatch(/^\..*\.tmp$/);
+      expect(stagedArg.endsWith('.app')).toBe(false);
+      expect(fs.existsSync(path.join(stagedArg, 'Contents', 'Info.plist'))).toBe(true);
+
+      // Fallback case: running in dev mode (`node_modules/electron`) must eject DMG cleanly & open Finder
+      const fallbackEvents: string[] = [];
+      const devUpdater = new Ed25519LauncherUpdater(
+        '1.3.8',
+        keys.publicKeyPem,
+        netClient,
+        logger,
+        true,
+        path.join(tmp, 'updates-dev'),
+        {
+          platform: 'darwin',
+          arch: 'arm64',
+          execPath: '/repo/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',
+          attachMacDmg: async () => [fakeMount],
+          ejectMacVolume: async () => {
+            fallbackEvents.push('ejected');
+          },
+        },
+      );
+      expect((await devUpdater.checkForUpdate([baseUrl])).available).toBe(true);
+      const fbRes = await devUpdater.downloadAndApplyUpdate(
+        async (p) => {
+          fallbackEvents.push(`open:${path.basename(p)}`);
+          return '';
+        },
+        () => {
+          fallbackEvents.push('quit');
+        },
+        undefined,
+        async () => false,
+      );
+      expect(fbRes.ok).toBe(true);
+      expect(fallbackEvents).toEqual(['ejected', 'open:Sredizemye-Launcher-1.3.9-darwin-arm64.dmg']);
     } finally {
       srv.closeAllConnections();
       await new Promise<void>((r) => srv.close(() => r()));
