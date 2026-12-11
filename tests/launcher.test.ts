@@ -69,7 +69,10 @@ import {
 import {
   computeCanvasBackingSize,
   computeCoverUvTransform,
+  computeCubicBSplineWeights,
   computeRcasParams,
+  stepPllDisplayPos,
+  type PllClockState,
 } from '../src/renderer/utils/hero-video-upscaler';
 import { AdminSecretsStore } from '../src/main/admin/admin-secrets';
 import {
@@ -1891,5 +1894,51 @@ describe('HeroVideoUpscaler math & adaptive RCAS tuning', () => {
     expect(heavy.medBlend).toBe(1);
     expect(heavy.medStepPx).toBeGreaterThan(1.8);
     expect(heavy.sharpMed).toBeGreaterThan(0.5);
+  });
+
+  it('computes C2-continuous Uniform Cubic B-Spline weights summing to 1 with exact boundary handoff', () => {
+    for (const t of [0, 0.2, 0.5, 0.75, 1]) {
+      const w = computeCubicBSplineWeights(t);
+      expect(w.every((v) => v >= 0)).toBe(true);
+      expect(w[0] + w[1] + w[2] + w[3]).toBeCloseTo(1, 6);
+    }
+    // Exact boundary continuity: B(1) on [f0, f1, f2, f3] === B(0) on [f1, f2, f3, f4]
+    const wEnd = computeCubicBSplineWeights(1);
+    const wStart = computeCubicBSplineWeights(0);
+    expect(wEnd[0]).toBeCloseTo(0, 6);
+    expect(wEnd[1]).toBeCloseTo(wStart[0], 6);
+    expect(wEnd[2]).toBeCloseTo(wStart[1], 6);
+    expect(wEnd[3]).toBeCloseTo(wStart[2], 6);
+    expect(wStart[3]).toBeCloseTo(0, 6);
+  });
+
+  it('keeps PLL displayPos monotonically smooth inside [-1, +1] despite ±12ms vfc arrival jitter', () => {
+    const pll: PllClockState = { displayPos: 0, initialized: false };
+    const frameDur = 1 / 24;
+    const vsyncDt = 1 / 120; // 120 Hz ProMotion (5 display frames per 24fps frame)
+    let pushCount = 1;
+    let lastPushTime = 0;
+    let prevPos: number | null = null;
+    const jitterPattern = [0.0, 0.011, -0.009, 0.012, -0.01, 0.004]; // ±12ms vfc jitter
+
+    for (let step = 0; step < 30; step++) {
+      const now = step * vsyncDt;
+      const expectedPushIdx = Math.floor(now / frameDur) + 1;
+      const jitteredThreshold = (pushCount) * frameDur + jitterPattern[pushCount % jitterPattern.length];
+      if (now >= jitteredThreshold && expectedPushIdx >= pushCount) {
+        pushCount++;
+        lastPushTime = now;
+      }
+      const rel = stepPllDisplayPos(pll, vsyncDt, pushCount, Math.max(0, now - lastPushTime), frameDur);
+      expect(rel).toBeGreaterThanOrEqual(-1);
+      expect(rel).toBeLessThanOrEqual(1);
+      if (prevPos !== null) {
+        const dPos = pll.displayPos - prevPos;
+        // Every 120Hz VSync advances smoothly near 0.20 frames with zero stalls or backward jumps
+        expect(dPos).toBeGreaterThan(0.15);
+        expect(dPos).toBeLessThan(0.25);
+      }
+      prevPos = pll.displayPos;
+    }
   });
 });

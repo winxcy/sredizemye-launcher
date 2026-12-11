@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import defaultBgImg from '../../../pack/branding/fortress.jpg';
 import defaultBgVideo from '../../../pack/branding/fortress-loop.webm';
-import { HeroVideoUpscaler } from '../utils/hero-video-upscaler';
+import {
+  HeroVideoUpscaler,
+  stepPllDisplayPos,
+  type PllClockState,
+} from '../utils/hero-video-upscaler';
 
 export type TimeOfDayPhase = 'dawn' | 'day' | 'sunset' | 'night';
 
@@ -17,8 +21,13 @@ interface HeroBackgroundProps {
 const HERO_MEDIA_CLASS =
   'absolute inset-0 w-full h-full object-cover object-center';
 
+interface VideoFrameCallbackMeta {
+  mediaTime: number;
+  presentedFrames?: number;
+}
+
 type VideoWithFrameCallback = HTMLVideoElement & {
-  requestVideoFrameCallback?: (cb: () => void) => number;
+  requestVideoFrameCallback?: (cb: (now: number, meta: VideoFrameCallbackMeta) => void) => number;
   cancelVideoFrameCallback?: (handle: number) => void;
 };
 
@@ -147,6 +156,7 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
     setCanvasReady(false);
     setCorsDisabled(false);
     setHideStaticImg(false);
+    upscalerRef.current?.resetTemporalHistory();
   }, [desiredVideoSrc]);
 
   // Once opaque video/canvas fade-in completes, unmount static fallback image to avoid double compositing
@@ -192,7 +202,16 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
 
   const shouldPause = paused || docHidden || winBlurred || reducedMotion || unmountVideo;
 
-  const renderVideoFrame = useCallback(() => {
+  const failWebglFallback = useCallback(() => {
+    if (upscalerRef.current) {
+      upscalerRef.current.dispose(false);
+      upscalerRef.current = null;
+    }
+    setCanvasReady(false);
+    setWebglEnabled(false);
+  }, []);
+
+  const renderSingleFrame = useCallback(() => {
     const upscaler = upscalerRef.current;
     const video = videoRef.current;
     if (!upscaler || !video) return;
@@ -201,18 +220,15 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
     if (status === 'ok') {
       setCanvasReady((prev) => (prev ? prev : true));
     } else if (status === 'fatal') {
-      upscaler.dispose(false);
-      upscalerRef.current = null;
-      setCanvasReady(false);
-      setWebglEnabled(false);
+      failWebglFallback();
     }
-  }, []);
+  }, [failWebglFallback]);
 
-  // Initialize / dispose WebGL FSR 1.0 upscaler lifecycle alongside the mounted canvas
+  // Initialize / dispose WebGL FSR 1.0 + Cubic B-Spline upscaler lifecycle alongside the mounted canvas
   useEffect(() => {
     if (!useWebglCanvas) {
       if (upscalerRef.current) {
-        upscalerRef.current.dispose(true);
+        upscalerRef.current.dispose(false);
         upscalerRef.current = null;
       }
       setCanvasReady(false);
@@ -231,36 +247,36 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
-      upscaler.dispose(false);
-      upscalerRef.current = null;
-      setCanvasReady(false);
-      setWebglEnabled(false);
+      failWebglFallback();
     };
     canvas.addEventListener('webglcontextlost', onContextLost);
 
+    const onResize = () => {
+      renderSingleFrame();
+    };
     const ro =
       typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => {
-            renderVideoFrame();
+            onResize();
           })
         : null;
     ro?.observe(canvas);
-    window.addEventListener('resize', renderVideoFrame);
+    window.addEventListener('resize', onResize);
 
     // If video already had decoded data ready (e.g. cached), render immediately
-    renderVideoFrame();
+    renderSingleFrame();
 
     return () => {
       ro?.disconnect();
-      window.removeEventListener('resize', renderVideoFrame);
+      window.removeEventListener('resize', onResize);
       canvas.removeEventListener('webglcontextlost', onContextLost);
-      // Delete FBO, textures, buffers & shader programs without poisoning StrictMode canvas reuse
+      // Delete FBOs, textures, buffers & shader programs without poisoning StrictMode canvas reuse
       upscaler.dispose(false);
       if (upscalerRef.current === upscaler) {
         upscalerRef.current = null;
       }
     };
-  }, [useWebglCanvas, renderVideoFrame]);
+  }, [useWebglCanvas, renderSingleFrame, failWebglFallback]);
 
   // Play/pause control on underlying <video>
   useEffect(() => {
@@ -275,45 +291,109 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
     }
   }, [shouldPause, activeVideoSrc, reducedMotion, unmountVideo, corsDisabled]);
 
-  // Frame-synced WebGL render pump (24 fps via requestVideoFrameCallback; 0 fps while paused/blurred/hidden)
+  // Decoupled 2-clock render pump:
+  //   1) Video-frame clock (`requestVideoFrameCallback`, e.g. 24 fps): uploads new frame & runs EASU + RCAS into 5-frame ring
+  //   2) Display-VSync clock (`requestAnimationFrame`, 60/120/144 Hz): advances centered PLL & presents C² Cubic B-Spline (~0.04 ms GPU)
+  // Both clocks stop completely when paused/blurred/hidden (0% GPU/CPU).
   useEffect(() => {
     if (!useWebglCanvas) return;
     const video = videoRef.current as VideoWithFrameCallback | null;
     if (!video) return;
 
     if (shouldPause) {
-      // Refresh static paused frame once if needed, then stay completely idle
-      renderVideoFrame();
+      renderSingleFrame();
       return;
     }
 
     let cancelled = false;
     let vfcHandle: number | null = null;
     let rafHandle: number | null = null;
-    let lastTime = -1;
 
-    renderVideoFrame();
+    let lastMediaTime = -1;
+    let frameDurationSec = 1 / 24;
+    let hasVfcTiming = false;
+    let pushCount = 0;
+    let lastPushTs = typeof performance !== 'undefined' ? performance.now() : 0;
+    let lastRafTs: number | null = null;
+    const pll: PllClockState = { displayPos: 0, initialized: false };
+
+    const pushDecodedFrame = (mediaTime: number, nowTs: number) => {
+      const upscaler = upscalerRef.current;
+      if (!upscaler) return;
+      const status = upscaler.pushVideoFrame(video);
+      if (status === 'ok') {
+        setCanvasReady((prev) => (prev ? prev : true));
+        lastMediaTime = mediaTime;
+        pushCount++;
+        lastPushTs = nowTs;
+      } else if (status === 'fatal') {
+        cancelled = true;
+        failWebglFallback();
+      }
+    };
+
+    // Prime initial frame immediately if video is already decoded
+    if (video.readyState >= 2 && !upscalerRef.current?.hasPrimedFrame()) {
+      renderSingleFrame();
+    }
 
     if (typeof video.requestVideoFrameCallback === 'function') {
-      const onFrame = () => {
+      const onVideoFrame = (now: number, meta: VideoFrameCallbackMeta) => {
         if (cancelled) return;
-        renderVideoFrame();
+        const m = meta.mediaTime;
+        const delta = m - lastMediaTime;
+        const isNewFrame = !hasVfcTiming || Math.abs(delta) > 1e-4;
+
+        if (isNewFrame) {
+          if (hasVfcTiming && delta > 0.008 && delta < 0.12) {
+            frameDurationSec = frameDurationSec * 0.8 + delta * 0.2;
+          }
+          hasVfcTiming = true;
+          pushDecodedFrame(m, now);
+        }
+
         if (!cancelled && typeof video.requestVideoFrameCallback === 'function') {
-          vfcHandle = video.requestVideoFrameCallback(onFrame);
+          vfcHandle = video.requestVideoFrameCallback(onVideoFrame);
         }
       };
-      vfcHandle = video.requestVideoFrameCallback(onFrame);
-    } else {
-      const onRaf = () => {
-        if (cancelled) return;
-        if (video.currentTime !== lastTime) {
-          lastTime = video.currentTime;
-          renderVideoFrame();
-        }
-        rafHandle = requestAnimationFrame(onRaf);
-      };
-      rafHandle = requestAnimationFrame(onRaf);
+      vfcHandle = video.requestVideoFrameCallback(onVideoFrame);
     }
+
+    const onDisplayVsync = (ts: number) => {
+      if (cancelled) return;
+      const upscaler = upscalerRef.current;
+      if (upscaler) {
+        // Fallback path if requestVideoFrameCallback is unavailable
+        if (typeof video.requestVideoFrameCallback !== 'function' && video.readyState >= 2) {
+          const ct = video.currentTime;
+          if (Math.abs(ct - lastMediaTime) > 1e-4) {
+            pushDecodedFrame(ct, ts);
+          }
+        }
+
+        if (upscaler.hasPrimedFrame()) {
+          // Disable temporal interpolation automatically if source is already >= 48 fps
+          const enableInterp = hasVfcTiming && pushCount > 0 && frameDurationSec > 1 / 48;
+          let relPos = 1;
+          if (enableInterp) {
+            const dtSec = lastRafTs !== null ? (ts - lastRafTs) / 1000 : 0;
+            const elapsedSincePushSec = (ts - lastPushTs) / 1000;
+            relPos = stepPllDisplayPos(pll, dtSec, pushCount, elapsedSincePushSec, frameDurationSec);
+          }
+          lastRafTs = ts;
+          const status = upscaler.present(relPos, enableInterp);
+          if (status === 'fatal') {
+            cancelled = true;
+            failWebglFallback();
+            return;
+          }
+        }
+      }
+      if (!cancelled) {
+        rafHandle = requestAnimationFrame(onDisplayVsync);
+      }
+    };
+    rafHandle = requestAnimationFrame(onDisplayVsync);
 
     return () => {
       cancelled = true;
@@ -324,7 +404,7 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
         cancelAnimationFrame(rafHandle);
       }
     };
-  }, [useWebglCanvas, shouldPause, activeVideoSrc, renderVideoFrame]);
+  }, [useWebglCanvas, shouldPause, activeVideoSrc, renderSingleFrame, failWebglFallback]);
 
   const handleVideoError = () => {
     // If a custom cross-origin video failed with CORS enabled, retry once without CORS (native <video> fallback)
@@ -397,7 +477,8 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
             onLoadedData={() => {
               setVideoReady(true);
               if (useWebglCanvas) {
-                renderVideoFrame();
+                upscalerRef.current?.resetTemporalHistory();
+                renderSingleFrame();
               }
               if (!shouldPause) {
                 videoRef.current?.play().catch(() => {});
@@ -405,13 +486,14 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
             }}
             onSeeked={() => {
               if (useWebglCanvas) {
-                renderVideoFrame();
+                upscalerRef.current?.resetTemporalHistory();
+                renderSingleFrame();
               }
             }}
             onError={handleVideoError}
             className={
               useWebglCanvas
-                ? 'absolute top-0 left-0 w-px h-px opacity-0 pointer-events-none'
+                ? `${HERO_MEDIA_CLASS} opacity-0 pointer-events-none`
                 : `${HERO_MEDIA_CLASS} pointer-events-none transition-opacity duration-500 ${
                     videoReady ? 'opacity-100' : 'opacity-0'
                   }`
