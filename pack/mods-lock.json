@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-10T20:05:56.685Z",
+  "generatedAt": "2026-12-11T00:12:43.305Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -483,6 +483,16 @@
         "sha1": "9430cc2ab64ff89d698be593769fb9f9ee4efae6",
         "urls": [
           "https://cdn.modrinth.com/data/l6YH9Als/versions/v5qtqRQi/spark-1.10.124-neoforge.jar"
+        ]
+      },
+      {
+        "path": "mods/sredizemye-ru-1.0.0.jar",
+        "policy": "managed",
+        "size": 103994,
+        "sha256": "841846b92c223c381dc1a26eceb1ee79ea1bdf0d3a2c0c072748eddd6ad14517",
+        "sha1": "81f67f4684e163ae7024e0bbe9d4e6d2f0ad0c78",
+        "urls": [
+          "https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/sredizemye-ru-1.0.0.jar"
         ]
       },
       {
