@@ -1504,7 +1504,16 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
           },
           copyMacApp: async (src, dst) => {
             events.push('copy');
-            fs.cpSync(src, dst, { recursive: true });
+            const copyDir = (fromDir: string, toDir: string) => {
+              fs.mkdirSync(toDir, { recursive: true });
+              for (const entry of fs.readdirSync(fromDir, { withFileTypes: true })) {
+                const s = path.join(fromDir, entry.name);
+                const d = path.join(toDir, entry.name);
+                if (entry.isDirectory()) copyDir(s, d);
+                else fs.copyFileSync(s, d);
+              }
+            };
+            copyDir(src, dst);
           },
           clearMacQuarantine: async () => {
             events.push('xattr');

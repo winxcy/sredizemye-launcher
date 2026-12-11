@@ -262,18 +262,31 @@ export class PackSyncer {
         // non-fatal
       }
     }
+    const copyDirSafeSync = (srcDir: string, dstDir: string): void => {
+      fs.mkdirSync(dstDir, { recursive: true });
+      for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
+        const s = path.join(srcDir, entry.name);
+        const d = path.join(dstDir, entry.name);
+        if (entry.isDirectory()) {
+          copyDirSafeSync(s, d);
+        } else if (entry.isFile()) {
+          fs.copyFileSync(s, d);
+        }
+      }
+    };
     const prevVoice = path.join(prevGameDir, 'config', 'voicechat');
     const nextVoice = path.join(nextGameDir, 'config', 'voicechat');
     if (fs.existsSync(prevVoice) && !fs.existsSync(nextVoice)) {
       assertNoSymlinkPath(nextGameDir, 'config/voicechat');
-      fs.cpSync(prevVoice, nextVoice, { recursive: true });
+      copyDirSafeSync(prevVoice, nextVoice);
       migratedCount++;
     }
     const prevXaero = path.join(prevGameDir, 'xaero');
     const nextXaero = path.join(nextGameDir, 'xaero');
     if (fs.existsSync(prevXaero) && !fs.existsSync(nextXaero)) {
       assertNoSymlinkPath(nextGameDir, 'xaero');
-      fs.cpSync(prevXaero, nextXaero, { recursive: true });
+      copyDirSafeSync(prevXaero, nextXaero);
       migratedCount++;
     }
     try {
