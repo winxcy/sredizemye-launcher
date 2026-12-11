@@ -5,6 +5,7 @@ export default defineConfig({
     root: '.',
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    pool: 'threads',
     testTimeout: 15000,
   },
 });

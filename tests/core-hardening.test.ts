@@ -1535,7 +1535,7 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
       expect(spawned[0].args[0]).toBe('-c');
       expect(spawned[0].args[1]).toBe(MAC_ATOMIC_SWAP_SCRIPT);
       expect(spawned[0].args[3]).toBe('42424');
-      expect(spawned[0].args[4]).toBe(targetApp);
+      expect(path.resolve(spawned[0].args[4])).toBe(path.resolve(targetApp));
       // Staged sibling must be hidden (starts with .) and NOT end with .app
       const stagedArg = spawned[0].args[5];
       expect(path.basename(stagedArg)).toMatch(/^\..*\.tmp$/);
