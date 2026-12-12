@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, ShieldCheck, ExternalLink, User, KeyRound, WifiOff, Info } from 'lucide-react';
+import { X, ShieldCheck, ExternalLink, User, KeyRound, WifiOff, Info, Eye, EyeOff } from 'lucide-react';
 import { ELY_BY } from '../../shared/constants';
 import type { AuthMode, LoginResult } from '../../shared/types';
 import { useDialogA11y } from '../hooks/useDialogA11y';
@@ -11,6 +11,7 @@ interface Props {
   onLoginOffline: (username: string) => Promise<LoginResult>;
   onOpenExternal: (url: string) => void;
   onSuccess?: () => void;
+  nextAction?: string;
   initialUsername?: string;
   initialNotice?: string | null;
   authMode?: AuthMode;
@@ -25,11 +26,13 @@ export const LoginModal: React.FC<Props> = ({
   onSuccess,
   initialUsername = '',
   initialNotice = null,
+  nextAction,
   authMode = 'ely-online',
 }) => {
   const allowOfflineTab = authMode !== 'ely-online';
   const [tab, setTab] = useState<'ely' | 'offline'>('ely');
   const [username, setUsername] = useState(initialUsername);
+  const [visible, setVisible] = useState(false);
   const [password, setPassword] = useState('');
   const [totp, setTotp] = useState('');
   const [needs2FA, setNeeds2FA] = useState(false);
@@ -56,6 +59,7 @@ export const LoginModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (open) {
+      setVisible(false);
       setUsername(initialUsername);
       setPassword('');
       setTotp('');
@@ -72,12 +76,7 @@ export const LoginModal: React.FC<Props> = ({
     onClose();
   };
 
-  useDialogA11y(
-    open,
-    safeClose,
-    dialogRef,
-    initialUsername ? passInputRef : userInputRef,
-  );
+  useDialogA11y(open, safeClose, dialogRef, initialUsername ? passInputRef : userInputRef);
 
   useEffect(() => {
     if (!needs2FA) return;
@@ -129,6 +128,7 @@ export const LoginModal: React.FC<Props> = ({
 
       if (res.requires2FA) {
         if (!needs2FA) {
+          setVisible(false);
           setNeeds2FA(true);
           setError(null);
         } else {
@@ -206,7 +206,7 @@ export const LoginModal: React.FC<Props> = ({
             <h2 id="login-modal-title" className="text-lg font-bold text-white">
               Вход в Средиземье
             </h2>
-            <p className="text-xs text-zinc-400">Единый аккаунт и скины через Ely.by</p>
+            <p className="text-xs text-zinc-400">{nextAction ?? 'Аккаунт и скины Ely.by'}</p>
           </div>
         </div>
 
@@ -266,8 +266,11 @@ export const LoginModal: React.FC<Props> = ({
         {activeTab === 'ely' ? (
           <form onSubmit={handleElySubmit} className="space-y-3.5">
             <div>
-              <label htmlFor="login-ely-user" className="block text-xs font-semibold text-zinc-300 mb-1.5">
-                Никнейм или Email Ely.by
+              <label
+                htmlFor="login-ely-user"
+                className="block text-[13px] font-semibold text-zinc-300 mb-1.5"
+              >
+                Ник или почта Ely.by
               </label>
               <div className="relative">
                 <User className="w-4 h-4 text-zinc-400 absolute left-3 top-2.5 pointer-events-none" />
@@ -285,8 +288,11 @@ export const LoginModal: React.FC<Props> = ({
               </div>
             </div>
 
-            <div>
-              <label htmlFor="login-ely-pass" className="block text-xs font-semibold text-zinc-300 mb-1.5">
+            <div className="relative">
+              <label
+                htmlFor="login-ely-pass"
+                className="block text-[13px] font-semibold text-zinc-300 mb-1.5"
+              >
                 Пароль
               </label>
               <div className="relative">
@@ -294,15 +300,30 @@ export const LoginModal: React.FC<Props> = ({
                 <input
                   id="login-ely-pass"
                   ref={passInputRef}
-                  type="password"
+                  type={visible ? 'text' : 'password'}
                   required
                   autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full bg-[#0c0f0e] border border-white/[0.15] focus:border-[#64bd86] pl-9 pr-3 py-2 text-sm text-white placeholder:text-zinc-500"
+                  className="w-full bg-[#0c0f0e] border border-white/[0.15] focus:border-[#64bd86] pl-9 pr-11 py-2 text-sm text-white placeholder:text-zinc-500"
                 />
+                <button
+                  type="button"
+                  aria-label={visible ? 'Скрыть пароль' : 'Показать пароль'}
+                  onClick={() => setVisible(!visible)}
+                  className="mc-btn-ghost absolute right-0 top-0 h-full px-3 text-zinc-300"
+                >
+                  {visible ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
               </div>
+              <button
+                type="button"
+                onClick={() => onOpenExternal(ELY_BY.recoveryUrl)}
+                className="absolute top-0 right-0 text-[13px] text-[#8cd6a5] hover:underline"
+              >
+                Забыли пароль?
+              </button>
             </div>
 
             {needs2FA && (
@@ -363,14 +384,16 @@ export const LoginModal: React.FC<Props> = ({
             <div className="flex items-start gap-2.5 p-3 bg-white/[0.03] border-l-2 border-zinc-500 text-xs text-zinc-300">
               <WifiOff className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
               <span>
-                Оффлайн-профиль подходит для одиночной игры или тестового запуска. Для
-                автоматических скинов и входа без{' '}
-                <code className="text-[#89d6a7]">/register</code> используйте Ely.by.
+                Оффлайн-профиль подходит для одиночной игры или тестового запуска. Для автоматических скинов и
+                входа без <code className="text-[#89d6a7]">/register</code> используйте Ely.by.
               </span>
             </div>
 
             <div>
-              <label htmlFor="login-offline-nick" className="block text-xs font-semibold text-zinc-300 mb-1.5">
+              <label
+                htmlFor="login-offline-nick"
+                className="block text-[13px] font-semibold text-zinc-300 mb-1.5"
+              >
                 Игровой ник
               </label>
               <input

@@ -25,7 +25,7 @@ import type {
 interface Props {
   instanceId: string;
   minecraftVersion: string;
-  isGameRunning: boolean;
+  locked: boolean;
   onBack: () => void;
   onToast: (msg: string) => void;
 }
@@ -47,7 +47,7 @@ function formatFileSize(bytes: number): string {
 export const ContentBrowserPanel: React.FC<Props> = ({
   instanceId,
   minecraftVersion,
-  isGameRunning,
+  locked,
   onBack,
   onToast,
 }) => {
@@ -125,7 +125,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
 
   useEffect(() => {
     refreshInstalled();
-  }, [refreshInstalled, isGameRunning, instanceId]);
+  }, [refreshInstalled, locked, instanceId]);
 
   // Subscribe to content download progress & reconcile when background installs complete
   useEffect(() => {
@@ -243,8 +243,8 @@ export const ContentBrowserPanel: React.FC<Props> = ({
   };
 
   const handleInstall = async (hit: ModrinthSearchHit) => {
-    if (isGameRunning) {
-      onToast('Закройте Minecraft перед установкой');
+    if (locked) {
+      onToast('Дождитесь завершения запуска и закройте Minecraft перед установкой');
       return;
     }
     const busyKey = `install:${kind}:${hit.projectId}`;
@@ -283,8 +283,8 @@ export const ContentBrowserPanel: React.FC<Props> = ({
   };
 
   const handleRemove = async (itemKind: ContentKind, filename: string, title: string) => {
-    if (isGameRunning) {
-      onToast('Закройте Minecraft перед удалением');
+    if (locked) {
+      onToast('Дождитесь завершения запуска и закройте Minecraft перед удалением');
       return;
     }
     const busyKey = `file:${itemKind}:${filename}`;
@@ -312,8 +312,8 @@ export const ContentBrowserPanel: React.FC<Props> = ({
   };
 
   const handleSelectShader = async (filename: string | null) => {
-    if (isGameRunning) {
-      onToast('Закройте Minecraft перед сменой шейдера');
+    if (locked) {
+      onToast('Дождитесь завершения запуска и закройте Minecraft перед сменой шейдера');
       return;
     }
     const busyKey = `file:shader:${filename ?? '__none__'}`;
@@ -337,8 +337,8 @@ export const ContentBrowserPanel: React.FC<Props> = ({
   };
 
   const handleToggleResourcePack = async (filename: string, enabled: boolean) => {
-    if (isGameRunning) {
-      onToast('Закройте Minecraft перед изменением текстур-паков');
+    if (locked) {
+      onToast('Дождитесь завершения запуска и закройте Minecraft перед изменением текстур-паков');
       return;
     }
     const busyKey = `file:resourcepack:${filename}`;
@@ -489,7 +489,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
             {kind === 'shader' && activeShaderItem && (
               <button
                 type="button"
-                disabled={isGameRunning || Boolean(busyItems['file:shader:__none__'])}
+                disabled={locked || Boolean(busyItems['file:shader:__none__'])}
                 onClick={() => handleSelectShader(null)}
                 className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:text-white flex items-center gap-1.5 disabled:opacity-50"
               >
@@ -512,11 +512,11 @@ export const ContentBrowserPanel: React.FC<Props> = ({
       {/* Main Scroll Area */}
       <div className="flex-1 overflow-y-auto p-5">
         <div className="max-w-3xl mx-auto space-y-3">
-          {isGameRunning && (
+          {locked && (
             <div className="bg-[#1d1510] border-l-2 border-amber-400 px-4 py-2.5 text-xs text-amber-100 flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <span>
-                Закройте Minecraft, чтобы устанавливать, удалять или переключать шейдеры и текстур-паки.
+                Во время запуска и игры каталог доступен только для просмотра.
               </span>
             </div>
           )}
@@ -653,7 +653,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                                 installedItem.active ? (
                                   <button
                                     type="button"
-                                    disabled={isGameRunning || mutatingFile}
+                                    disabled={locked || mutatingFile}
                                     onClick={() => handleSelectShader(null)}
                                     className="px-3 py-1.5 text-xs font-semibold text-[#64bd86] bg-[#2f7d4e]/25 border border-[#64bd86]/60 hover:bg-[#2f7d4e]/40 flex items-center gap-1.5 disabled:opacity-50"
                                   >
@@ -663,7 +663,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                                 ) : (
                                   <button
                                     type="button"
-                                    disabled={isGameRunning || mutatingFile}
+                                    disabled={locked || mutatingFile}
                                     onClick={() => handleSelectShader(installedItem.filename)}
                                     className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-zinc-100 hover:text-white disabled:opacity-50"
                                   >
@@ -673,7 +673,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                               ) : (
                                 <button
                                   type="button"
-                                  disabled={isGameRunning || mutatingFile}
+                                  disabled={locked || mutatingFile}
                                   onClick={() =>
                                     handleToggleResourcePack(
                                       installedItem.filename,
@@ -693,7 +693,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                               {installedItem.managed ? (
                                 <button
                                   type="button"
-                                  disabled={isGameRunning || mutatingFile}
+                                  disabled={locked || mutatingFile}
                                   onClick={() =>
                                     handleRemove(kind, installedItem.filename, hit.title)
                                   }
@@ -710,7 +710,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                           ) : (
                             <button
                               type="button"
-                              disabled={isGameRunning}
+                              disabled={locked}
                               onClick={() => handleInstall(hit)}
                               className="mc-btn-play px-3.5 py-1.5 text-xs font-bold text-white flex items-center gap-1.5 disabled:opacity-50"
                             >
@@ -807,7 +807,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                       {kind === 'shader' ? (
                         <button
                           type="button"
-                          disabled={isGameRunning || mutatingFile}
+                          disabled={locked || mutatingFile}
                           onClick={() => handleSelectShader(item.active ? null : item.filename)}
                           className={`px-3 py-1.5 text-xs font-semibold border disabled:opacity-50 ${
                             item.active
@@ -820,7 +820,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                       ) : (
                         <button
                           type="button"
-                          disabled={isGameRunning || mutatingFile}
+                          disabled={locked || mutatingFile}
                           onClick={() => handleToggleResourcePack(item.filename, !item.active)}
                           className={`px-3 py-1.5 text-xs font-semibold border disabled:opacity-50 ${
                             item.active
@@ -834,7 +834,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                       {item.managed ? (
                         <button
                           type="button"
-                          disabled={isGameRunning || mutatingFile}
+                          disabled={locked || mutatingFile}
                           onClick={() => handleRemove(kind, item.filename, item.title)}
                           title="Удалить"
                           aria-label={`Удалить ${item.title}`}

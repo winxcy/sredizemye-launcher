@@ -850,6 +850,20 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
     fs.writeFileSync(path.join(gameDir, 'shaderpacks', 'BSL.zip'), 'zip');
     setActiveShader(gameDir, 'BSL.zip');
 
+    // Invalid drafts and unrelated settings must never touch the active shader.
+    expect(() => orch.updateSettings({ graphicsPreset: 'low', feedBaseUrls: ['invalid'] })).toThrow();
+    expect(readActiveShader(gameDir)).toBe('BSL.zip');
+    expect(() => orch.updateSettings({ fixedBackground: 'sunset' as never })).toThrow();
+    const windowPrefs = orch.updateSettings({
+      hideToTrayOnLaunch: true, closeOnLaunch: true, timeOfDayBackground: false, fixedBackground: 'night',
+    });
+    expect(windowPrefs.fixedBackground).toBe('night');
+    expect(windowPrefs.closeOnLaunch).toBe(false);
+    expect(readActiveShader(gameDir)).toBe('BSL.zip');
+    const committed = orch.updateSettings({ graphicsPreset: 'low', ramMb: 2048, quickPlayOnLaunch: true });
+    expect(committed).toMatchObject({ graphicsPreset: 'low', ramMb: 2048, quickPlayOnLaunch: true });
+    expect(readActiveShader(gameDir)).toBeNull();
+
     const lowRes = await orch.applyGraphicsPreset('low');
     expect(lowRes.ok).toBe(true);
     expect(lowRes.ssrdDistance).toBe(24);

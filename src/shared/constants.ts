@@ -1,3 +1,4 @@
+import { memoryBudget } from './memory';
 import type { LauncherSettings, ServerEndpoint } from './types';
 
 export const APP_NAME = 'СРЕДИЗЕМЬЕ';
@@ -17,6 +18,7 @@ export const ELY_BY = {
   authBase: 'https://authserver.ely.by',
   authlibMetaUrl: 'https://account.ely.by/api/authlib-injector',
   skinsBase: 'https://skinsystem.ely.by',
+  recoveryUrl: 'https://account.ely.by/forgot-password',
   registerUrl: 'https://account.ely.by/register',
   skinsPageUrl: 'https://ely.by/skins',
 };
@@ -110,17 +112,7 @@ export const NETWORK_TIMEOUTS = {
 };
 
 export function createDefaultSettings(totalRamMb: number): LauncherSettings {
-  // Clamp sensible default RAM: 6 GB if >= 16 GB host, 4 GB if >= 10 GB host,
-  // 3 GB on 8 GB laptops (prevents Windows 11 paging/swapping!), else half host RAM.
-  const recommended =
-    totalRamMb >= 15000
-      ? 6144
-      : totalRamMb >= 10000
-        ? 4096
-        : totalRamMb >= 7000
-          ? 3072
-          : Math.max(2048, Math.floor(totalRamMb / 2));
-
+  const recommended = memoryBudget(totalRamMb).normalMb;
   return {
     ramMb: recommended,
     mirrorMode: 'auto',

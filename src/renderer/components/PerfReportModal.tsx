@@ -30,7 +30,7 @@ const CATEGORIES: Array<{ id: DiagReportCategory; label: string; hint: string }>
   { id: 'contraptions', label: 'Корабли / Create', hint: 'Лаги у механизмов и дирижаблей' },
   { id: 'crash', label: 'Вылет / краш', hint: 'Игра закрылась с ошибкой' },
   { id: 'slow-load', label: 'Долгая загрузка', hint: 'Зависает запуск или вход' },
-  { id: 'other', label: 'Другое', hint: 'Общий замер для БТ' },
+  { id: 'other', label: 'Другое', hint: 'Другая проблема' },
 ];
 
 export const PerfReportModal: React.FC<Props> = ({
@@ -121,7 +121,7 @@ export const PerfReportModal: React.FC<Props> = ({
       if (!mountedRef.current) return;
       if (res.ok && res.reportId) {
         setSentResult({ reportId: res.reportId, sizeBytes: res.sizeBytes });
-        onToast(`Отчёт ${res.reportId} отправлен разработчику — спасибо за помощь в БТ!`);
+        onToast(`Отчёт ${res.reportId} отправлен разработчику — спасибо за помощь!`);
       } else {
         setErrorMsg(res.error || 'Не удалось отправить отчёт');
       }
@@ -149,8 +149,8 @@ export const PerfReportModal: React.FC<Props> = ({
       await onToggleAutoSend(checked);
       onToast(
         checked
-          ? 'Автоотправка БТ-телеметрии включена'
-          : 'Автоотправка БТ-телеметрии отключена',
+          ? 'Автоотправка отчётов включена'
+          : 'Автоотправка отчётов отключена',
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Не удалось сохранить настройку');
@@ -180,7 +180,7 @@ export const PerfReportModal: React.FC<Props> = ({
             </div>
             <div>
               <h2 id="perf-report-title" className="text-base font-bold text-white">
-                БТ-отчёт о производительности
+                Сообщить о проблеме
               </h2>
               <p className="text-[11px] text-zinc-400">
                 Помоги нам оптимизировать Средиземье под слабые ПК
@@ -391,7 +391,7 @@ export const PerfReportModal: React.FC<Props> = ({
                   className="accent-[#38945d] w-4 h-4 shrink-0 mt-0.5"
                 />
                 <span>
-                  <strong className="text-zinc-100">Режим БТ-тестера:</strong> автоматически отправлять сводку FPS и краш-логи после выхода из игры
+                  Отправлять разработчику данные о производительности и сбоях после игры
                 </span>
               </label>
             </>

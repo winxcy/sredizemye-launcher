@@ -1,0 +1,260 @@
+/* The snow, panel edges and lettering share the light of the active sky. */
+.winter-launcher {
+  --bank: #121f2b;
+  --chrome: #101c28;
+  --surface: #1c2f3f;
+  --snow-text: #ecf5fc;
+  --subtle: #a9bccb;
+  --pine: #7ddcc1;
+  --gold: #ffda97;
+  --sky: #386385;
+  --horizon: #a2c8d5;
+  --ridge: #53758b;
+  --wood: #254355;
+  --deep: #192f39;
+  --ice: #c0d9e7;
+  --disc: #fff4cb;
+  --starlight: 0;
+}
+.winter-launcher[data-light="night"] {
+  --bank: #0e1727;
+  --chrome: #0c1421;
+  --surface: #18253b;
+  --pine: #88dcca;
+  --sky: #263557;
+  --horizon: #6872a0;
+  --ridge: #384566;
+  --wood: #232d48;
+  --deep: #161e30;
+  --ice: #939fc4;
+  --disc: #d4e1ff;
+  --starlight: .86;
+}
+.launch-scene aside { background: var(--bank); border: 0; }
+.skin-landscape {
+  z-index: -1;
+  pointer-events: none;
+  position: absolute;
+  inset: -16px -12px auto;
+  height: 254px;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 48%, var(--sky) 5%, var(--deep) 65%, var(--bank));
+  mask-image: linear-gradient(black 82%, transparent 98%), linear-gradient(90deg, black 84%, transparent);
+  mask-composite: intersect;
+}
+.skin-landscape svg, .valley svg {
+  position: absolute;
+  bottom: 0;
+  width: 200px;
+}
+.skin-landscape::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at center 61%, transparent 21%, #0b151c61 69%, #0e1518b3);
+}
+.skin-stage { isolation: isolate; }
+.skin-stage canvas { position: relative; bottom: 5px; }
+
+.player-name { display: flex; align-items: center; justify-content: center; gap: 9px; }
+.player-name::before, .player-name::after {
+  content: '';
+  height: 1px;
+  width: 38px;
+  min-width: 0;
+  background: linear-gradient(90deg, transparent, #d6ad6b8c);
+}
+.player-name::after { transform: rotate(180deg); }
+.player-name span { flex-shrink: 0; max-width: calc(100% - 18px); }
+.forest-slot {
+  flex: 1 1 0;
+  min-height: 0;
+  margin-inline: -12px;
+  container-type: size;
+  position: relative;
+}
+.valley {
+  position: absolute;
+  inset: 0 0 -36px;
+  opacity: .94;
+  overflow: hidden;
+  background: linear-gradient(to top, var(--bank) 0 30px, var(--horizon) 111px, var(--sky) 170px, var(--bank) max(320px, 100%));
+  mask-image: linear-gradient(transparent, black min(85px, 44%), black calc(100% - 80px), transparent),
+    linear-gradient(90deg, black 86%, transparent);
+  mask-composite: intersect;
+}
+.valley::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #0c161b6e, transparent 36% 68%, #0c161b70);
+}
+.sidebar-tools {
+  position: relative;
+  margin-inline: -12px;
+  padding-inline: 12px;
+}
+
+@container (height < 135px) {
+  .valley svg {
+    transform-origin: bottom;
+    transform: scale(.81);
+  }
+  .valley {
+    background: radial-gradient(ellipse at 58% 35%, var(--horizon), var(--sky) 40%, var(--bank) 75%);
+    mask-image: radial-gradient(ellipse 54% 52% at 50% 54%, black 50%, transparent);
+  }
+}
+@container (height < 90px) {
+  .valley { display: none; }
+}
+@container (height > 270px) {
+  .valley-stars {
+    height: calc(100% - 210px);
+    background:
+      radial-gradient(circle at 54% 21%, #fff3cf 1px, transparent 1.5px),
+      radial-gradient(circle at 22% 42%, #c0d3f2 1px, transparent 1.5px),
+      radial-gradient(circle at 85% 67%, #e9dcc9 1px, transparent 1.5px),
+      radial-gradient(circle at 36% 83%, #b8cfed 1px, transparent 1.5px);
+  }
+}
+.valley-stars, .stars { opacity: var(--starlight); }
+[data-light="night"] .sunlight { display: none; }
+.ripples { opacity: .52; }
+.lamp-halo, .lamp-pool { opacity: .67; transition: opacity 360ms; }
+.skin-stage:hover :is(.lamp-halo, .lamp-pool),
+.forest-slot:hover .lamp-halo, [data-launching="true"] .lamp-halo { opacity: 1; }
+.snowfall {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  container-type: size;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, transparent, black 12% 48%, transparent 94%);
+}
+.snowfall i {
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  background: #f4f8ff;
+  opacity: .5;
+}
+.snowfall i:nth-child(odd) { opacity: .28; width: 3px; height: 3px; }
+.skin-landscape .snowfall i:nth-child(3n) { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .hearth-smoke, .snowfall { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes srz-smoke {
+    0% { opacity: 0; transform: translate(0, 0); }
+    18% { opacity: .85; }
+    65% { transform: translate(6px, -13px); }
+    100% { opacity: 0; transform: translate(12px, -22px); }
+  }
+  @keyframes srz-fall {
+    0% { transform: translate(-10px, -4px); }
+    44% { transform: translate(10px, 44cqh); }
+    100% { transform: translate(-22px, 100cqh); }
+  }
+  @keyframes srz-shimmer { 50% { opacity: .2; } }
+  @keyframes srz-ripple { 50% { opacity: .25; transform: translateX(5px); } }
+  @keyframes srz-cloud { to { transform: translateX(18px); } }
+  @keyframes srz-wag { 50% { transform: rotate(22deg); } }
+  .snowfall i { animation: srz-fall linear infinite; }
+  .twinkle { animation: srz-shimmer 4s ease-in-out infinite; }
+  .hearth-smoke { animation: srz-smoke 5s steps(12) infinite; }
+  .hearth-smoke + .hearth-smoke { animation-delay: -2.5s; }
+  .ripples { animation: srz-ripple 4s steps(5) infinite; }
+  .clouds { animation: srz-cloud 24s linear infinite alternate; }
+  .fox-head { transition: transform .24s var(--ease-settle); }
+  .forest-slot:hover .fox-head { transform: translateY(-2px); }
+  .forest-slot:hover .fox-tail { animation: srz-wag .65s ease-in-out 2; }
+  .launch-scene[data-paused="true"] :is(.skin-landscape, .valley, .open-sky, .snowfall) * {
+    animation-play-state: paused;
+  }
+  .launch-scene :is(.skin-landscape, .valley) [fill] { transition: fill .5s; }
+}
+
+.open-sky {
+  flex: 1 1 0;
+  container-type: size;
+  pointer-events: none;
+  position: relative;
+}
+.open-sky svg {
+  --hull: #251f29;
+  position: absolute;
+  left: 29%;
+  top: 36%;
+  width: clamp(62px, 9cqw, 108px);
+  opacity: .6;
+  filter: blur(.4px);
+}
+[data-light="night"] .open-sky svg { --hull: #060912; }
+@container (height < 102px) {
+  .open-sky svg { display: none; }
+}
+.button-pines svg { transform: scale(.8); transform-origin: bottom left; }
+.button-pines svg + svg { transform-origin: bottom right; }
+.button-pines {
+  position: absolute;
+  inset: auto 0 2px;
+  display: flex;
+  justify-content: space-between;
+  color: #062b20;
+  opacity: .38;
+  z-index: -1;
+  pointer-events: none;
+  transition: opacity .3s, transform .4s var(--ease-settle);
+}
+.launch-button:is(:hover, :focus-visible) .button-pines { opacity: .6; }
+@media (prefers-reduced-motion: no-preference) {
+  .launch-button:is(:hover, :focus-visible) .button-pines { transform: translateY(-2px); }
+  @keyframes srz-airship {
+    0% { transform: translate(-22px, 4px); }
+    25% { transform: translate(-9px, -4px); }
+    50% { transform: translate(6px, 2px); }
+    75% { transform: translate(18px, -6px); }
+    100% { transform: translate(30px, 0); }
+  }
+  .open-sky svg { animation: srz-airship 32s linear infinite alternate; }
+  @keyframes srz-propeller { 50% { transform: scaleY(.22); } }
+  .airship-propeller {
+    transform-origin: 12px 47px;
+    animation: srz-propeller .56s steps(4) infinite;
+  }
+}
+
+.foothills {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: min(78%, 720px);
+  pointer-events: none;
+  mask-image: linear-gradient(to top, black, #0009 52%, #0006);
+}
+.launch-workspace > .snowfall i:nth-child(5n) {
+  width: 5px;
+  height: 5px;
+  opacity: .54;
+  clip-path: polygon(40% 0,60% 0,60% 40%,100% 40%,100% 60%,60% 60%,60% 100%,40% 100%,40% 60%,0 60%,0 40%,40% 40%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes crossing-star {
+    0%, 91% { opacity: 0; transform: translate(0, 0) rotate(-24deg) scaleX(.35); }
+    93% { opacity: .74; }
+    96% { opacity: 0; transform: translate(-130px, 58px) rotate(-24deg) scaleX(1); }
+    100% { opacity: 0; }
+  }
+  [data-light="night"] .polar-sky::before {
+    content: '';
+    position: absolute;
+    left: 51%;
+    top: 4%;
+    width: 52px;
+    height: 2px;
+    background: linear-gradient(90deg, #fff 4%, #b4d8ef7d 8%, transparent);
+    animation: crossing-star 25s -17s linear infinite;
+  }
+  [data-paused="true"] .polar-sky::before { animation-play-state: paused; }
+}

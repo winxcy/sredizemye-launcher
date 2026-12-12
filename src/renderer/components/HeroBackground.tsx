@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { Lighting } from '../utils/lighting';
+import nightVideo from '../../../pack/branding/time-of-day/night.webm';
 import defaultBgImg from '../../../pack/branding/fortress.jpg';
 import defaultBgVideo from '../../../pack/branding/fortress-loop.webm';
 import {
@@ -7,13 +9,10 @@ import {
   type PllClockState,
 } from '../utils/hero-video-upscaler';
 
-export type TimeOfDayPhase = 'dawn' | 'day' | 'sunset' | 'night';
-
 interface HeroBackgroundProps {
+  phase: Lighting;
   imageUrl?: string;
   videoUrl?: string;
-  feedBaseUrl?: string;
-  timeOfDayEnabled?: boolean;
   paused?: boolean;
   unmountVideo?: boolean;
 }
@@ -31,14 +30,6 @@ type VideoWithFrameCallback = HTMLVideoElement & {
   cancelVideoFrameCallback?: (handle: number) => void;
 };
 
-function getLocalTimePhase(now = new Date()): TimeOfDayPhase {
-  const hour = now.getHours();
-  if (hour >= 5 && hour < 9) return 'dawn';
-  if (hour >= 9 && hour < 17) return 'day';
-  if (hour >= 17 && hour < 21) return 'sunset';
-  return 'night';
-}
-
 function isVideoAssetUrl(url?: string): boolean {
   return Boolean(url && /\.(webm|mp4|ogv)(\?.*|#.*)?$/i.test(url.trim()));
 }
@@ -55,6 +46,11 @@ function isTimeOfDayVideoUrl(url: string): boolean {
   return /\/branding\/time-of-day\/(dawn|day|sunset|night)\.webm(\?.*|#.*)?$/i.test(url);
 }
 
+export function usesFortressScene(imageUrl?: string, videoUrl?: string): boolean {
+  if (!videoUrl?.trim()) return isDefaultFortressImage(imageUrl);
+  return isDefaultFortressVideo(videoUrl.trim()) || isTimeOfDayVideoUrl(videoUrl.trim());
+}
+
 function isCrossOriginHttpUrl(url: string | null): boolean {
   if (!url || !/^https?:\/\//i.test(url)) return false;
   if (typeof window === 'undefined' || !window.location?.origin) return true;
@@ -65,17 +61,10 @@ function isCrossOriginHttpUrl(url: string | null): boolean {
   }
 }
 
-function buildTimeOfDayVideoUrl(feedBaseUrl: string | undefined, phase: TimeOfDayPhase): string | null {
-  const cleanBase = feedBaseUrl?.trim().replace(/\/+$/, '');
-  if (!cleanBase || !/^https?:\/\//i.test(cleanBase)) return null;
-  return `${cleanBase}/branding/time-of-day/${phase}.webm`;
-}
-
 export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
+  phase,
   imageUrl,
   videoUrl,
-  feedBaseUrl,
-  timeOfDayEnabled = true,
   paused = false,
   unmountVideo = false,
 }) => {
@@ -93,18 +82,6 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
   const [winBlurred, setWinBlurred] = useState<boolean>(
     typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? !document.hasFocus() : false,
   );
-  const [phase, setPhase] = useState<TimeOfDayPhase>(() => getLocalTimePhase());
-
-  // Periodically update local time-of-day phase when enabled & not paused
-  useEffect(() => {
-    if (!timeOfDayEnabled || paused) return;
-    setPhase(getLocalTimePhase());
-    const id = setInterval(() => {
-      setPhase(getLocalTimePhase());
-    }, 5 * 60 * 1000);
-    return () => clearInterval(id);
-  }, [timeOfDayEnabled, paused]);
-
   // Resolve static fallback image without re-downloading bundled fortress.jpg from remote
   const desiredImageSrc =
     imageUrl && !isVideoAssetUrl(imageUrl) && !isDefaultFortressImage(imageUrl)
@@ -112,26 +89,18 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
       : defaultBgImg;
   const [imgSrc, setImgSrc] = useState<string>(desiredImageSrc);
 
-  // Resolve desired video source:
-  // - Explicit empty videoUrl disables video completely
-  // - Custom admin videoUrl takes precedence
-  // - Default fortress branding uses on-demand time-of-day WebM (when enabled + feedBaseUrl available)
-  //   with graceful fallback to bundled fortress-loop.webm (avoiding redundant remote download!)
-  const timeOfDayUrl = timeOfDayEnabled ? buildTimeOfDayVideoUrl(feedBaseUrl, phase) : null;
+  // Keep both fortress loops local. Custom branding still takes precedence
+  // and an explicit empty video URL keeps the scene static.
+  const fortressVideo = phase === 'night' ? nightVideo : defaultBgVideo;
   let desiredVideoSrc: string | null = null;
   if (videoUrl !== undefined) {
     const trimmed = videoUrl.trim();
-    if (!trimmed) {
-      desiredVideoSrc = null;
-    } else if (isDefaultFortressVideo(trimmed)) {
-      desiredVideoSrc = timeOfDayUrl ?? defaultBgVideo;
-    } else {
-      desiredVideoSrc = trimmed;
-    }
+    desiredVideoSrc = isDefaultFortressVideo(trimmed) || isTimeOfDayVideoUrl(trimmed)
+      ? fortressVideo : trimmed || null;
   } else if (isVideoAssetUrl(imageUrl)) {
     desiredVideoSrc = imageUrl!.trim();
   } else if (isDefaultFortressImage(imageUrl)) {
-    desiredVideoSrc = timeOfDayUrl ?? defaultBgVideo;
+    desiredVideoSrc = fortressVideo;
   }
 
   const [activeVideoSrc, setActiveVideoSrc] = useState<string | null>(desiredVideoSrc);
@@ -421,10 +390,10 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
       return;
     }
 
-    // If remote/time-of-day video failed (offline / 404), fall back cleanly to bundled fortress loop
+    // Fall back to the appropriate local loop if a remote source fails.
     if (
       activeVideoSrc &&
-      activeVideoSrc !== defaultBgVideo &&
+      activeVideoSrc !== fortressVideo &&
       (isDefaultFortressImage(imageUrl) ||
         isDefaultFortressVideo(videoUrl) ||
         isTimeOfDayVideoUrl(activeVideoSrc) ||
@@ -434,7 +403,7 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
       setCanvasReady(false);
       setCorsDisabled(false);
       setHideStaticImg(false);
-      setActiveVideoSrc(defaultBgVideo);
+      setActiveVideoSrc(fortressVideo);
       return;
     }
     setVideoReady(false);
@@ -454,6 +423,8 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
             if (imgSrc !== defaultBgImg) setImgSrc(defaultBgImg);
           }}
           className={HERO_MEDIA_CLASS}
+          style={phase === 'night' && imgSrc === defaultBgImg
+            ? { filter: 'brightness(.5) saturate(.8) sepia(.22) hue-rotate(165deg)' } : undefined}
         />
       )}
 

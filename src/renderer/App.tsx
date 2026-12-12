@@ -22,7 +22,6 @@ import {
   Settings,
   Shield,
   ShieldCheck,
-  Sparkles,
   Square,
   Terminal,
   WifiOff,
@@ -34,7 +33,6 @@ import type {
   CrashQuickFixId,
   DiagReportCategory,
   DiagReportTrigger,
-  GraphicsPreset,
   LaunchProgress,
   LogEntry,
   MapViewState,
@@ -42,16 +40,20 @@ import type {
 } from '../shared/types';
 import {
   APP_NAME,
-  DEFAULT_FEED_BASE_URLS,
   DEFAULT_SERVER,
   ELY_BY,
   isAdminAccount,
   isVoiceBridgeAllowedAccount,
 } from '../shared/constants';
 import logoImg from './assets/logo.png';
-import wordmarkImg from '../../pack/branding/wordmark-moss.png';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { HeroBackground } from './components/HeroBackground';
+import { ReleaseNotes } from './components/ReleaseNotes';
+import { launchSummary } from './utils/launch-summary';
+import { LaunchProgressBar } from './components/LaunchProgressBar';
+import { Airship, ButtonPines, Foothills, ForestVignette, SkinLandscape, Snowfall } from './components/ForestVignette';
+import { HeroBackground, usesFortressScene } from './components/HeroBackground';
+import { lightingMode, resolveLighting } from './utils/lighting';
+import { WinterWordmark } from './components/WinterWordmark';
 import { PlayerHeadAvatar } from './components/PlayerHeadAvatar';
 
 // Code-split Three.js SkinViewer3D (~530 KB) and conditional modals/panels so cold startup stays lean
@@ -106,17 +108,14 @@ function Wordmark({
   src?: string;
   alt?: string;
 }) {
-  const resolvedSrc = isDefaultBundledWordmark(src) ? wordmarkImg : src!.trim();
+  const [failed, setFailed] = useState<string>();
+  if (!src || isDefaultBundledWordmark(src) || src === failed) return <WinterWordmark label={alt} />;
   return (
     <img
-      src={resolvedSrc}
+      src={src.trim()}
       alt={alt}
       className={`block object-contain object-left max-h-16 w-auto ${className}`}
-      onError={(event) => {
-        if (event.currentTarget.getAttribute('src') !== wordmarkImg) {
-          event.currentTarget.src = wordmarkImg;
-        }
-      }}
+      onError={() => setFailed(src)}
     />
   );
 }
@@ -126,23 +125,6 @@ const PanelLoadingFallback: React.FC<{ label?: string }> = ({ label = 'Загр�
     {label}
   </div>
 );
-
-function formatBytes(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '0 МБ';
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} ГБ`;
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
-  return `${(bytes / 1024).toFixed(0)} КБ`;
-}
-
-function formatEta(bytesDownloaded?: number, bytesTotal?: number, speedBps?: number): string | null {
-  if (!bytesTotal || !speedBps || speedBps <= 0) return null;
-  const remaining = Math.max(0, bytesTotal - (bytesDownloaded ?? 0));
-  if (remaining <= 0) return null;
-  const secs = Math.ceil(remaining / speedBps);
-  if (secs < 60) return `≈ ${secs} сек`;
-  const mins = Math.ceil(secs / 60);
-  return `≈ ${mins} мин`;
-}
 
 function formatLoaderLabel(type?: string, version?: string): string {
   if (!type || type === 'vanilla') return 'Vanilla';
@@ -174,6 +156,7 @@ export const App: React.FC = () => {
     percent: 0,
   });
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [newsOpen, setNewsOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginInitialUser, setLoginInitialUser] = useState('');
   const [loginInitialNotice, setLoginInitialNotice] = useState<string | null>(null);
@@ -445,7 +428,22 @@ export const App: React.FC = () => {
     };
   }, [mapOpen, activeBluemapUrl]);
 
+  const theme = lightingMode(state?.settings);
+  const [hour, setHour] = useState(() => new Date().getHours());
+  const lighting = resolveLighting(theme, hour);
+  useEffect(() => {
+    if (theme !== 'auto') return;
+    const sync = () => setHour(new Date().getHours());
+    sync();
+    const timer = window.setInterval(sync, 60_000);
+    window.addEventListener('focus', sync);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', sync);
+    };
+  }, [theme]);
   const anyModalOpen =
+    newsOpen ||
     settingsOpen ||
     logsOpen ||
     perfReportOpen ||
@@ -466,7 +464,7 @@ export const App: React.FC = () => {
     applyingUpdate ||
     (progress.stage !== 'idle' && progress.stage !== 'error' && progress.stage !== 'running');
   const isPreparingGame = isBusy || (Boolean(state?.isGameRunning) && !state?.isGameWindowReady);
-  const showSkinGameHint = isPreparingGame && !miniGameOpen;
+  const showSkinGameHint = isPreparingGame && !miniGameOpen && !applyingUpdate;
 
   const openLoginDialog = useCallback(
     (opts?: { continueToPlay?: boolean; username?: string; notice?: string | null }) => {
@@ -605,11 +603,6 @@ export const App: React.FC = () => {
     [showToast],
   );
 
-  const handleApplyGraphicsPreset = useCallback(
-    async (preset: GraphicsPreset) => window.sredizemye.applyGraphicsPreset(preset),
-    [],
-  );
-
   const handleApplyWeakPcBanner = useCallback(async () => {
     if (applyingWeakPreset || isBusy || state?.isGameRunning) return;
     setApplyingWeakPreset(true);
@@ -618,7 +611,7 @@ export const App: React.FC = () => {
       if (!mountedRef.current) return;
       if (res.ok) {
         showToast(
-          `Пресет «Слабый ПК» применён (${Math.round(res.ramMb / 1024)} ГБ RAM, без VSync/шейдеров)`,
+          `Включён режим «Слабый ПК» · ${Math.round(res.ramMb / 1024)} ГБ памяти`,
         );
       } else {
         showToast(res.error || 'Не удалось применить пресет «Слабый ПК»');
@@ -755,47 +748,25 @@ export const App: React.FC = () => {
   const isMac = state.platform === 'darwin';
   const operationsLocked = isBusy || state.isGameRunning;
   const hasPackUpdate = Boolean(diff?.available && state.installedSequence > 0);
-  const isIndeterminate =
-    progress.percent < 0 &&
-    progress.stage !== 'running' &&
-    progress.stage !== 'idle' &&
-    progress.stage !== 'error';
-  const showProgressBar = progress.stage !== 'idle' || progress.percent !== 0;
   const isFirstInstall = !state.installedVersion;
-
-  // Estimate total initial download (mods + Minecraft assets + Java 21 runtime)
-  const estimatedFirstInstallBytes = modsBytes + 560 * 1024 * 1024;
-  const estimatedFirstInstallLabel = formatBytes(estimatedFirstInstallBytes);
-
-  const etaText = formatEta(progress.bytesDownloaded, progress.bytesTotal, progress.speedBps);
-
-  const primaryCtaLabel = isBusy
-    ? 'ПОДГОТОВКА…'
-    : !state.account
-      ? 'ВОЙТИ И ИГРАТЬ'
-      : hasPackUpdate
-        ? 'ОБНОВИТЬ И ИГРАТЬ'
-        : isFirstInstall
-          ? 'СКАЧАТЬ И ИГРАТЬ'
-          : 'ИГРАТЬ';
-
-  const statusHeadline =
-    progress.stage === 'idle' && progress.message === 'Готов к запуску'
-      ? !state.account && isFirstInstall
-        ? `Первая установка: скачаем ~${estimatedFirstInstallLabel} (≈ 3–5 мин)`
-        : !state.account
-          ? 'Войдите через Ely.by, чтобы запустить игру'
-          : isFirstInstall && !manifest
-            ? 'Для первой установки нужен интернет'
-            : isFirstInstall
-              ? `Первая установка: скачаем ~${estimatedFirstInstallLabel} (≈ 3–5 мин)`
-              : hasPackUpdate
-                ? `Доступно обновление сборки v${diff!.latestVersion}`
-                : 'Сборка готова к запуску'
-      : progress.message;
-
-  const progressPercent =
-    progress.stage === 'running' ? 100 : progress.percent > 0 ? Math.min(100, progress.percent) : 0;
+  const openingGame = state.isGameRunning && !state.isGameWindowReady;
+  const onHome = !(mapOpen || contentOpen || voiceOpen || adminOpen);
+  const { retry: needsDownloadRetry, status: statusHeadline, action } = launchSummary({
+    firstInstall: isFirstInstall,
+    offline: Boolean(state.offlineModeBanner),
+    signedIn: Boolean(state.account),
+    packBytes: manifest ? modsBytes : null,
+    nextVersion: hasPackUpdate ? diff?.latestVersion : undefined,
+    quickConnect: Boolean(state.settings.quickPlayOnLaunch && ping?.online),
+    progress,
+  });
+  const primaryCtaLabel = needsDownloadRetry && checkingUpdates ? 'Проверяем…' : action;
+  const packDetails = hasPackUpdate && diff ? [
+    diff.loaderChanged && formatLoaderLabel(manifest?.loader.type, manifest?.loader.version),
+    diff.addedMods.length > 0 && `Добавлено модов: ${diff.addedMods.length}`,
+    diff.updatedMods.length > 0 && `Обновлено: ${diff.updatedMods.length}`,
+    diff.removedMods.length > 0 && `Удалено: ${diff.removedMods.length}`,
+  ].filter(Boolean).join(' · ') : '';
 
   const changelogItems =
     manifest?.changelog && manifest.changelog.length > 0 ? manifest.changelog : null;
@@ -806,11 +777,11 @@ export const App: React.FC = () => {
       ? Math.max(0, ping.playersOnline - shownSamplePlayers.length)
       : 0;
 
-  const primaryFeedBaseUrl = state.settings.feedBaseUrls[0] ?? DEFAULT_FEED_BASE_URLS[0];
+  const fortressScene = usesFortressScene(manifest?.backgroundUrl, manifest?.backgroundVideoUrl);
   const pauseHeavyVisuals = state.isGameRunning || anyModalOpen;
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#0d100f] text-[#eef1ef] overflow-hidden">
+    <div className="winter-launcher h-screen w-screen flex flex-col bg-[#0d100f] text-[#eef1ef] overflow-hidden" data-light={lighting}>
       {/* Slim Obsidian Frameless Titlebar */}
       <header
         className={`drag-region h-9 bg-[#0c0f0e] border-b border-white/[0.06] flex items-center justify-between px-3 shrink-0 ${
@@ -833,18 +804,18 @@ export const App: React.FC = () => {
               setPerfReportPreset({ category: 'low-fps', trigger: 'manual' });
               setPerfReportOpen(true);
             }}
-            title="Отправить БТ-отчёт о производительности / лагах"
-            aria-label="Отправить БТ-отчёт"
-            className="px-2 py-1 text-[11px] font-semibold text-[#8ad7a7] hover:text-white hover:bg-[#2f7d4e]/25 border border-[#64bd86]/30 inline-flex items-center gap-1 transition mr-0.5"
+            title="Сообщить о сбое или проблеме с производительностью"
+            aria-label="Сообщить о проблеме"
+            className="mc-btn-ghost px-2 py-1 text-xs font-medium text-zinc-300 hover:text-white inline-flex items-center gap-1.5 mr-1"
           >
             <Activity className="w-3.5 h-3.5" />
-            <span>Отчёт БТ</span>
+            <span>Сообщить о проблеме</span>
           </button>
           <button
             type="button"
             onClick={handleCheckUpdates}
-            disabled={checkingUpdates || isBusy}
-            title="Проверить обновления сборки и статус сервера"
+            disabled={checkingUpdates || operationsLocked}
+            title={operationsLocked ? 'Обновления можно проверить после выхода из игры' : 'Проверить обновления сборки и статус сервера'}
             aria-label="Проверить обновления"
             className="p-1.5 text-zinc-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-40 transition"
           >
@@ -915,33 +886,31 @@ export const App: React.FC = () => {
       </header>
 
       {/* Main Split Workspace */}
-      <div className="flex-1 flex min-h-0">
+      <div
+        className="launch-scene flex-1 flex min-h-0"
+        data-paused={pauseHeavyVisuals || !onHome}
+        data-launching={isBusy || state.isGameRunning}
+      >
         {/* Slim Left Sidebar (200px, open 3D skin + compact 1-row account controls) */}
         <aside className="w-[200px] bg-[#111514] border-r border-white/[0.07] flex flex-col justify-between px-3 py-4 shrink-0 overflow-y-auto">
           <div className="space-y-4">
             {/* Open 3D Character Pedestal */}
             <div className="flex flex-col items-center">
-              <div className="relative flex items-center justify-center w-full">
+              <div className="skin-stage relative flex items-center justify-center w-full">
                 {showSkinGameHint && (
                   <button
                     type="button"
                     onClick={() => setMiniGameOpen(true)}
                     className="absolute -top-1 left-1/2 -translate-x-1/2 z-20 whitespace-nowrap bg-[#141d18]/92 border border-[#64bd86]/55 hover:border-[#8ad7a7] px-2.5 py-1 text-[11px] font-semibold text-white shadow-[0_6px_16px_rgba(0,0,0,0.55)] cursor-pointer transition"
                   >
-                    Нажми два раза на скин
+                    Мини-игра
                     <span
                       aria-hidden="true"
                       className="absolute left-1/2 -bottom-[5px] -translate-x-1/2 w-2 h-2 rotate-45 bg-[#141d18] border-r border-b border-[#64bd86]/55"
                     />
                   </button>
                 )}
-                <div
-                  className="pointer-events-none absolute inset-x-2 top-3 bottom-1 rounded-full opacity-75"
-                  style={{
-                    background:
-                      'radial-gradient(ellipse at center 58%, rgba(47, 125, 78, 0.2) 0%, rgba(223, 170, 76, 0.05) 45%, transparent 72%)',
-                  }}
-                />
+                <SkinLandscape />
                 <Suspense
                   fallback={
                     <div
@@ -972,19 +941,13 @@ export const App: React.FC = () => {
                 >
                   Открыть мини-игру Блок-экспресс
                 </button>
-                <div
-                  className="pointer-events-none absolute bottom-1.5 w-24 h-2.5 rounded-full"
-                  style={{
-                    background: 'radial-gradient(ellipse at center, rgba(0,0,0,0.65) 0%, transparent 72%)',
-                  }}
-                />
               </div>
 
               {state.account ? (
-                <div className="w-full mt-1 space-y-2.5">
+                <div className="account-summary w-full mt-1 space-y-2.5">
                   <div className="text-center px-1">
-                    <div className="text-sm font-bold text-white truncate">
-                      {state.account.username}
+                    <div className="player-name text-sm font-bold text-white">
+                      <span title={state.account.username} className="truncate">{state.account.username}</span>
                     </div>
                     <div className="inline-flex items-center justify-center gap-1 text-[11px] text-zinc-400 mt-0.5">
                       <ShieldCheck className="w-3 h-3 text-[#64bd86] shrink-0" />
@@ -1100,8 +1063,8 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          {/* Frameless Bottom Utilities */}
-          <div className="space-y-0.5 pt-3 border-t border-white/[0.07] mt-3">
+          <ForestVignette />
+          <div className="sidebar-tools space-y-0.5 pt-3 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -1110,6 +1073,7 @@ export const App: React.FC = () => {
                 setAdminOpen(false);
                 setContentOpen((v) => !v);
               }}
+              aria-pressed={contentOpen}
               className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
                 contentOpen
                   ? 'bg-[#2f7d4e]/25 border-l-2 border-[#64bd86] text-white'
@@ -1128,6 +1092,7 @@ export const App: React.FC = () => {
                   setAdminOpen(false);
                   setVoiceOpen((v) => !v);
                 }}
+                aria-pressed={voiceOpen}
                 className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
                   voiceOpen
                     ? 'bg-[#2f7d4e]/25 border-l-2 border-[#64bd86] text-white'
@@ -1147,6 +1112,7 @@ export const App: React.FC = () => {
                   setAdminOpen(false);
                   setMapOpen((v) => !v);
                 }}
+                aria-pressed={mapOpen}
                 className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
                   mapOpen
                     ? 'bg-[#2f7d4e]/25 border-l-2 border-[#64bd86] text-white'
@@ -1166,6 +1132,7 @@ export const App: React.FC = () => {
                   setContentOpen(false);
                   setAdminOpen((v) => !v);
                 }}
+                aria-pressed={adminOpen}
                 className={`mc-btn-ghost w-full py-2 px-2 text-xs font-medium flex items-center gap-2 ${
                   adminOpen
                     ? 'bg-[#dfaa4c]/20 border-l-2 border-[#dfaa4c] text-white'
@@ -1190,7 +1157,7 @@ export const App: React.FC = () => {
         </aside>
 
         {/* Right Hero Canvas & Seamless Action Dock (or In-Launcher Workspace) */}
-        <main className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
+        <main className="launch-workspace flex-1 flex flex-col min-w-0 relative overflow-hidden">
           {adminOpen && canAccessAdmin ? (
             <ErrorBoundary scope="panel" onReset={() => setAdminOpen(false)}>
               <Suspense fallback={<PanelLoadingFallback label="Загрузка админ-панели…" />}>
@@ -1210,7 +1177,7 @@ export const App: React.FC = () => {
                   key={`${manifest?.instanceId ?? 'sredizemye-s1-1.21.1'}:${manifest?.minecraft ?? '1.21.1'}`}
                   instanceId={manifest?.instanceId ?? 'sredizemye-s1-1.21.1'}
                   minecraftVersion={manifest?.minecraft ?? '1.21.1'}
-                  isGameRunning={state.isGameRunning}
+                  locked={operationsLocked}
                   onBack={() => setContentOpen(false)}
                   onToast={showToast}
                 />
@@ -1314,21 +1281,22 @@ export const App: React.FC = () => {
           ) : (
             <>
               <HeroBackground
+                phase={lighting}
                 imageUrl={manifest?.backgroundUrl}
                 videoUrl={manifest?.backgroundVideoUrl}
-                feedBaseUrl={primaryFeedBaseUrl}
-                timeOfDayEnabled={state.settings.timeOfDayBackground !== false}
                 paused={pauseHeavyVisuals}
                 unmountVideo={state.isGameRunning}
               />
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0d100f]/60 via-[#0d100f]/14 to-transparent" />
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0d100f]/25 via-transparent to-[#0b0e0d]/92" />
+              <div className="winter-shade" aria-hidden="true" />
+              {fortressScene && <div aria-hidden="true" className="polar-sky" />}
+              {fortressScene && <Foothills />}
+              {fortressScene && <Snowfall />}
 
               {/* Foreground Content — banners at top, hero block anchored bottom-left toward Play CTA */}
-              <div className="relative z-10 flex-1 flex flex-col justify-between px-8 pt-5 pb-5 min-h-0 overflow-y-auto">
+              <div className="hero-content relative z-10 flex-1 flex flex-col justify-between px-8 pt-5 pb-6 min-h-0 overflow-y-auto">
                 {/* Top Notification Banners */}
                 <div className="space-y-2 max-w-xl">
-                  {state.launcherUpdate?.available && (
+                  {state.launcherUpdate?.available && !applyingUpdate && (
                     <div className="bg-[#121915]/90 backdrop-blur-md border-l-2 border-[#64bd86] px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-lg">
                       <div className="flex items-center gap-2 text-xs text-zinc-100">
                         <Download className="w-4 h-4 text-[#64bd86] shrink-0" />
@@ -1338,37 +1306,20 @@ export const App: React.FC = () => {
                         </span>
                       </div>
                       {operationsLocked ? (
-                        <span className="text-xs text-zinc-400 shrink-0">Установится после загрузки</span>
+                        <span className="text-xs text-zinc-400 shrink-0">Обновление доступно после выхода из игры</span>
                       ) : (
                         <button
                           type="button"
-                          disabled={applyingUpdate}
                           onClick={handleApplyLauncherUpdate}
                           className="mc-btn-play px-3 py-1 text-xs font-bold text-white shrink-0"
                         >
-                          {applyingUpdate ? 'Загрузка…' : 'Установить'}
+                          Установить
                         </button>
                       )}
                     </div>
                   )}
 
-                  {hasPackUpdate && !isBusy && (
-                    <div className="bg-[#141a16]/90 backdrop-blur-md border-l-2 border-[#64bd86] px-3.5 py-2 flex items-center gap-2.5 text-xs text-zinc-100 shadow-lg">
-                      <Sparkles className="w-4 h-4 text-[#64bd86] shrink-0" />
-                      <div>
-                        <strong>Обновление сборки v{diff!.latestVersion}</strong>:{' '}
-                        {diff!.minecraftChanged && `MC ${manifest?.minecraft} · `}
-                        {diff!.loaderChanged &&
-                          `${formatLoaderLabel(manifest?.loader.type, manifest?.loader.version)} · `}
-                        {diff!.addedMods.length > 0 && `+${diff!.addedMods.length} мод. `}
-                        {diff!.updatedMods.length > 0 && `обновлено ${diff!.updatedMods.length} `}
-                        {diff!.removedMods.length > 0 && `удалено ${diff!.removedMods.length} `}
-                        — установится при запуске.
-                      </div>
-                    </div>
-                  )}
-
-                  {state.weakPcAdvice && !state.isGameRunning && (
+                  {state.weakPcAdvice && !operationsLocked && (
                     <div className="bg-[#181611]/92 backdrop-blur-md border-l-2 border-[#dfaa4c] px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-lg">
                       <div className="flex items-start gap-2.5 min-w-0 text-xs text-zinc-100">
                         <Cpu className="w-4 h-4 text-[#dfaa4c] shrink-0 mt-0.5" />
@@ -1378,7 +1329,7 @@ export const App: React.FC = () => {
                             {state.weakPcAdvice.gpuName ? ` (${state.weakPcAdvice.gpuName})` : ''}
                           </div>
                           <div className="text-[11px] text-zinc-300 mt-0.5">
-                            Рекомендуем пресет «Слабый ПК» — повысит FPS и уберёт фризы
+                            Режим «Слабый ПК» снизит нагрузку и отключит шейдеры
                           </div>
                         </div>
                       </div>
@@ -1404,7 +1355,7 @@ export const App: React.FC = () => {
                     </div>
                   )}
 
-                  {state.offlineModeBanner && (
+                  {state.offlineModeBanner && !needsDownloadRetry && (
                     <div className="bg-[#141716]/88 backdrop-blur-md border-l-2 border-amber-400/80 px-3.5 py-2 flex items-center justify-between gap-3 text-xs text-zinc-200">
                       <div className="flex items-center gap-2 min-w-0">
                         <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -1413,7 +1364,7 @@ export const App: React.FC = () => {
                       <button
                         type="button"
                         onClick={handleCheckUpdates}
-                        disabled={checkingUpdates || isBusy}
+                        disabled={checkingUpdates || operationsLocked}
                         className="text-xs font-semibold text-[#64bd86] hover:text-[#89d6a7] underline shrink-0"
                       >
                         Проверить снова
@@ -1452,7 +1403,8 @@ export const App: React.FC = () => {
                   )}
                 </div>
 
-                <div className="mt-auto pt-6 max-w-lg space-y-4">
+                {fortressScene && <Airship />}
+                <div className="hero-copy mt-auto pt-3 max-w-lg space-y-4">
                   {/* Brand Title + Single Crisp Subtitle */}
                   <div className="space-y-1.5">
                     {manifest?.wordmarkUrl === '' ||
@@ -1477,9 +1429,9 @@ export const App: React.FC = () => {
                   </div>
 
                   {/* Live Server Status + Online Friend Head Avatars */}
-                  <div className="inline-flex flex-wrap items-center gap-3 bg-[#0d1110]/68 backdrop-blur-md px-3.5 py-2 border border-white/[0.08]">
+                  <div className="server-line inline-flex flex-wrap items-center gap-3" data-online={Boolean(ping?.online)}>
                     <span
-                      className={`w-2.5 h-2.5 rotate-45 shrink-0 ${
+                      className={`w-2 h-2 rounded-full shrink-0 ${
                         ping?.online
                           ? 'bg-[#4fb075] shadow-[0_0_10px_rgba(79,176,117,0.85)]'
                           : 'bg-zinc-500'
@@ -1487,9 +1439,9 @@ export const App: React.FC = () => {
                     />
                     {ping?.online ? (
                       <>
-                        <span className="text-xs font-semibold text-white">Сервер онлайн</span>
+                        <span className="text-[13px] font-semibold text-white">Сервер онлайн</span>
                         <span className="text-zinc-500">·</span>
-                        <span className="text-xs font-semibold text-[#64bd86]">
+                        <span className="text-[13px] font-semibold text-[#95deab]">
                           {ping.playersOnline} / {ping.playersMax}
                         </span>
                         {shownSamplePlayers.length > 0 && (
@@ -1507,7 +1459,15 @@ export const App: React.FC = () => {
                         {ping.latencyMs !== undefined && (
                           <>
                             <span className="text-zinc-600">·</span>
-                            <span className="text-zinc-400 font-mono text-[11px]">{ping.latencyMs} мс</span>
+                            <span className="inline-flex items-center gap-1.5 text-zinc-200 tabular-nums text-xs" title="Задержка соединения">
+                              <svg width="13" height="12" viewBox="0 0 13 12" fill="currentColor" aria-hidden="true">
+                                {[3, 5, 8, 11].map((height, index) => (
+                                  <rect key={height} width="2" height={height} x={index * 3} y={12 - height}
+                                    opacity={ping.latencyMs! <= [Infinity, 250, 150, 80][index] ? 1 : 0.25} />
+                                ))}
+                              </svg>
+                              {ping.latencyMs} мс
+                            </span>
                           </>
                         )}
                       </>
@@ -1522,180 +1482,81 @@ export const App: React.FC = () => {
                           disabled={pingingServer}
                           className="text-xs font-semibold text-[#64bd86] hover:text-[#89d6a7] underline"
                         >
-                          {pingingServer ? 'Проверка…' : 'Проверить снова'}
+                          {pingingServer ? 'Проверка…' : 'Проверить сервер'}
                         </button>
                       </div>
                     )}
                   </div>
 
-                  {/* Useful "Что нового" Changelog Block */}
-                  {changelogItems ? (
-                    <div className="pl-3 border-l-2 border-[#dfaa4c]/65 space-y-1 max-w-md drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)]">
-                      <div className="text-xs font-semibold text-[#f0cb79]">
-                        Что нового · v{manifest?.version ?? state.installedVersion ?? state.appVersion}
-                      </div>
-                      <ul className="space-y-0.5 text-xs text-zinc-200/90 leading-snug">
-                        {changelogItems.slice(0, 3).map((item, idx) => (
-                          <li key={idx}>• {item}</li>
-                        ))}
-                      </ul>
-                    </div>
+                  {changelogItems && manifest ? (
+                    <ReleaseNotes key={manifest.profileId} items={changelogItems} profile={manifest.profileId}
+                      version={manifest.version} open={newsOpen} setOpen={setNewsOpen} />
                   ) : manifest?.announcement ? (
-                    <p className="text-xs text-zinc-200/85 leading-relaxed max-w-md pl-3 border-l-2 border-[#dfaa4c]/65 drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)]">
+                    <p className="release-notes">
                       {manifest.announcement}
                     </p>
                   ) : null}
                 </div>
               </div>
 
-              {/* Seamless Matte Bottom Action Dock */}
-              <footer className="relative z-10 bg-[#0d1110]/86 backdrop-blur-md border-t border-white/[0.08] px-8 py-4 flex items-center gap-6 shrink-0">
-                {/* Status & Progress Column */}
-                <div className="flex-1 min-w-0 space-y-1.5">
-                  <div className="flex items-center justify-between gap-3 text-xs">
-                    <span
-                      className={`font-semibold ${
-                        progress.stage === 'error'
-                          ? 'text-red-300'
-                          : progress.stage === 'running'
-                            ? 'text-[#64bd86]'
-                            : 'text-zinc-100'
-                      }`}
-                    >
-                      {statusHeadline}
-                    </span>
-
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      {isBusy && etaText && (
-                        <span className="text-xs font-semibold text-[#64bd86] font-mono">{etaText}</span>
-                      )}
-                      {progress.stage === 'error' && (
-                        <button
-                          type="button"
-                          onClick={() => setLogsOpen(true)}
-                          className="text-xs font-semibold text-[#64bd86] hover:text-[#89d6a7] underline"
-                        >
-                          Открыть журнал
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {showProgressBar && (
-                    <div
-                      role="progressbar"
-                      aria-label={progress.message}
-                      aria-valuenow={isIndeterminate ? undefined : progressPercent}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      className="mc-xp-track h-2.5 w-full overflow-hidden"
-                    >
-                      {isIndeterminate ? (
-                        <div className="h-full mc-xp-indeterminate" />
-                      ) : (
-                        <div
-                          className={`h-full transition-all duration-150 ${
-                            progress.stage === 'error' ? 'bg-red-600' : 'mc-xp-fill'
-                          }`}
-                          style={{ width: `${progressPercent}%` }}
-                        />
-                      )}
-                    </div>
-                  )}
-
-                  {(progress.detail || progress.source || progress.bytesTotal || progress.speedBps) && (
-                    <div className="flex items-center justify-between gap-3 text-[11px] text-zinc-400">
-                      <span
-                        className={
-                          progress.stage === 'error'
-                            ? 'text-red-200 whitespace-normal break-words'
-                            : 'truncate'
-                        }
-                      >
-                        {progress.detail ?? ''}
-                      </span>
-                      <div className="flex items-center gap-2 font-mono shrink-0">
-                        {progress.source && <span className="text-zinc-300">{progress.source}</span>}
-                        {progress.speedBps && progress.speedBps > 0 ? (
-                          <span className="text-zinc-300">
-                            {(progress.speedBps / (1024 * 1024)).toFixed(1)} МБ/с
-                          </span>
-                        ) : null}
-                        {progress.bytesTotal ? (
-                          <span className="text-zinc-500">
-                            {formatBytes(progress.bytesDownloaded)} / {formatBytes(progress.bytesTotal)}
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Action Buttons */}
-                <div className="flex items-center gap-2.5 shrink-0">
-                  {isBusy && progress.cancellable && (
-                    <button
-                      type="button"
-                      onClick={() => window.sredizemye.cancelLaunch().catch(() => {})}
-                      className="mc-btn-matte px-4 py-3.5 text-xs font-semibold text-zinc-200"
-                    >
-                      Отмена
-                    </button>
-                  )}
-
-                  {state.isGameRunning ? (
-                    confirmKill ? (
-                      <div className="flex items-center gap-2 bg-[#1a1212] border border-red-800/70 px-3 py-2">
-                        <span className="text-xs text-red-200 font-semibold">Закрыть принудительно?</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfirmKill(false);
-                            window.sredizemye.killGame().catch(() => {});
-                          }}
-                          className="mc-btn-danger px-3 py-1.5 text-xs font-bold text-white"
-                        >
-                          Да
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmKill(false)}
-                          className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-zinc-200"
-                        >
-                          Нет
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-2">
-                        <div className="px-5 py-3.5 bg-[#2f7d4e]/25 border border-[#64bd86]/45 text-sm font-bold text-[#89d6a7] flex items-center gap-2">
-                          <Gamepad2 className="w-4 h-4" />
-                          Игра запущена
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmKill(true)}
-                          title="Принудительно завершить процесс Minecraft"
-                          className="mc-btn-matte px-3.5 py-3.5 text-xs font-semibold text-red-300 hover:text-red-200 flex items-center gap-1.5"
-                        >
-                          <Square className="w-3.5 h-3.5 fill-current" />
-                          Завершить
-                        </button>
-                      </div>
-                    )
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handlePlayClick}
-                      disabled={isBusy}
-                      className="mc-btn-play px-8 py-3.5 text-base font-black tracking-[0.14em] text-white flex items-center gap-3 min-w-[244px] justify-center"
-                    >
-                      <HexPlayIcon className="w-7 h-7 shrink-0" />
-                      {primaryCtaLabel}
-                    </button>
-                  )}
-                </div>
-              </footer>
             </>
+          )}
+
+          {(onHome || operationsLocked || progress.stage === 'error') && (
+            <footer className="launch-dock relative z-10 flex items-center gap-6 shrink-0">
+              {openingGame || isBusy ? (
+                <LaunchProgressBar progress={progress} opening={openingGame} />
+              ) : state.isGameRunning ? (
+                <div role="status" className="flex-1 flex gap-2 items-center text-[#98dfae] font-semibold">
+                  <Gamepad2 size={20}/> Игра запущена
+                </div>
+              ) : (
+                <div className="flex-1 min-w-0 space-y-1">
+                  <div role="status" className={`font-semibold text-sm ${progress.stage === 'error' || needsDownloadRetry ? 'text-[#ffc997]' : 'text-zinc-100'}`}>
+                    {statusHeadline}
+                  </div>
+                  {needsDownloadRetry ? (
+                    <p className="text-[13px] text-zinc-300">{state.offlineModeBanner}</p>
+                  ) : progress.stage === 'error' ? (
+                    <div className="text-[13px] text-zinc-300 max-h-20 overflow-y-auto break-words select-text">
+                      {progress.detail}
+                      <button type="button" onClick={() => setLogsOpen(true)} className="ml-2 underline text-[#94deac]">Открыть журнал</button>
+                    </div>
+                  ) : manifest && (
+                    <p className="text-[13px] text-zinc-400 tabular-nums">
+                      Minecraft {manifest.minecraft} · {packDetails || `Сборка ${manifest.version}`}
+                    </p>
+                  )}
+                </div>
+              )}
+              {state.isGameRunning ? (
+                confirmKill ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[13px] text-red-200">Закрыть принудительно?</span>
+                    <button type="button" className="mc-btn-danger px-3 py-2 text-sm font-semibold"
+                      onClick={() => { setConfirmKill(false); window.sredizemye.killGame().catch(() => {}); }}>Завершить</button>
+                    <button type="button" className="mc-btn-matte px-3 py-2 text-sm" onClick={() => setConfirmKill(false)}>Назад</button>
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => setConfirmKill(true)}
+                    title="Принудительно завершить Minecraft"
+                    className="mc-btn-ghost px-3 py-2 text-[13px] text-zinc-300 hover:text-red-200 flex items-center gap-2">
+                    <Square size={12}/> Завершить
+                  </button>
+                )
+              ) : isBusy ? (
+                progress.cancellable && <button type="button" onClick={() => window.sredizemye.cancelLaunch().catch(() => {})}
+                  className="mc-btn-matte px-5 py-2.5 text-sm font-semibold">Отмена</button>
+              ) : (
+                <button type="button" onClick={needsDownloadRetry ? handleCheckUpdates : handlePlayClick}
+                  disabled={needsDownloadRetry && checkingUpdates}
+                  className="mc-btn-play launch-button flex items-center justify-center gap-3">
+                  {!needsDownloadRetry && <ButtonPines />}
+                  {needsDownloadRetry ? <RefreshCw className={checkingUpdates ? 'animate-spin' : ''} size={20} /> : <HexPlayIcon />}
+                  <span>{primaryCtaLabel}</span>
+                </button>
+              )}
+            </footer>
           )}
         </main>
       </div>
@@ -1705,8 +1566,8 @@ export const App: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed z-50 mc-panel border-l-2 border-l-[#64bd86] px-3.5 py-2.5 text-xs font-semibold text-zinc-100 ${
-            mapOpen ? 'bottom-4 left-3 w-[176px]' : 'bottom-24 right-6'
+          className={`launcher-toast fixed z-50 mc-panel border-l-2 border-l-[#64bd86] px-3.5 py-2.5 text-xs font-semibold text-zinc-100 ${
+            mapOpen ? 'bottom-4 left-3 w-[176px]' : 'bottom-24 right-6 max-w-md break-words'
           }`}
         >
           {toast}
@@ -1719,6 +1580,9 @@ export const App: React.FC = () => {
           <LoginModal
             open={loginOpen}
             authMode={manifest?.authMode}
+            nextAction={pendingPlayAfterLoginRef.current
+              ? isFirstInstall ? 'После входа начнётся установка игры' : 'После входа запустим Minecraft'
+              : undefined}
             initialUsername={loginInitialUser}
             initialNotice={loginInitialNotice}
             onClose={() => {
@@ -1748,7 +1612,8 @@ export const App: React.FC = () => {
             settings={state.settings}
             totalRamMb={state.totalRamMb}
             recommendedRamMb={manifest?.recommendedRamMb ?? 6144}
-            isGameRunning={state.isGameRunning}
+            locked={operationsLocked}
+            canUseVoiceBridge={canUseVoiceBridge}
             weakPcAdvice={state.weakPcAdvice}
             technicalInfo={{
               profileName: manifest?.displayName ?? 'Средиземье',
@@ -1768,7 +1633,6 @@ export const App: React.FC = () => {
               await window.sredizemye.updateSettings(patch);
               showToast('Настройки сохранены');
             }}
-            onApplyGraphicsPreset={handleApplyGraphicsPreset}
             onRepair={handleRepairPack}
             onExportDiagnostics={handleExportDiagnostics}
             canOpenInstanceFolder={canOpenInstanceFolder}
@@ -1799,6 +1663,7 @@ export const App: React.FC = () => {
         <Suspense fallback={null}>
           <CrashModal
             crash={state.lastCrash}
+            onOpenSettings={() => setSettingsOpen(true)}
             onClose={handleClearCrash}
             onExportDiagnostics={handleExportDiagnostics}
             onSendCrashReport={() => {

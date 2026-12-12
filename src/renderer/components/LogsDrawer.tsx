@@ -197,11 +197,11 @@ export const LogsDrawer: React.FC<Props> = ({
                   onClose();
                   onOpenPerfReport();
                 }}
-                title="Отправить отчёт о производительности и логах разработчику (БТ)"
+                title="Отправить отчёт о производительности и логах разработчику"
                 className="mc-btn-play px-2.5 py-1 text-xs font-semibold text-white inline-flex items-center gap-1.5"
               >
                 <Activity className="w-3.5 h-3.5" />
-                Отчёт БТ
+                Сообщить о проблеме
               </button>
             )}
             <button

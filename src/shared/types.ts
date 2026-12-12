@@ -158,6 +158,7 @@ export interface LauncherSettings {
   quickPlayOnLaunch?: boolean;
   graphicsPreset?: GraphicsPresetSetting;
   timeOfDayBackground?: boolean;
+  fixedBackground?: 'day' | 'night';
   btTelemetryAutoSend?: boolean;
   weakPcAdviceDismissed?: boolean;
   keepVoiceBridgeOnLaunch?: boolean;

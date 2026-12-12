@@ -57,42 +57,69 @@ export function createDefaultRangerSkinDataUrl(): string {
   const ctx = c.getContext('2d')!;
   ctx.imageSmoothingEnabled = false;
 
-  ctx.fillStyle = '#d9a982';
-  ctx.fillRect(0, 0, 32, 16);
-  ctx.fillStyle = '#3b281c';
-  ctx.fillRect(8, 0, 8, 8);
-  ctx.fillRect(0, 8, 8, 3);
-  ctx.fillRect(16, 8, 16, 4);
-  ctx.fillRect(8, 8, 8, 2);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(9, 11, 2, 1);
-  ctx.fillRect(13, 11, 2, 1);
-  ctx.fillStyle = '#1e5c24';
-  ctx.fillRect(10, 11, 1, 1);
-  ctx.fillRect(13, 11, 1, 1);
-  ctx.fillStyle = '#8b5c3c';
-  ctx.fillRect(10, 14, 4, 1);
+  // Original 64×64 ranger. Each row maps directly to a face of the classic skin.
+  const colors: Record<string, string> = {
+    k: '#211d21', h: '#483126', b: '#68452e', l: '#95633c', t: '#bf8953',
+    f: '#efba91', s: '#c98662', w: '#fff2d3', g: '#eda94a', y: '#ffe797',
+    d: '#102f2a', p: '#1b4536', m: '#256049', a: '#39815b', v: '#58996b',
+    n: '#222832', r: '#323947', u: '#45495a',
+  };
+  const block = (color: string, x: number, y: number, width: number, height: number) => {
+    ctx.fillStyle = colors[color];
+    ctx.fillRect(x, y, width, height);
+  };
+  const face = (x: number, y: number, rows: string[]) =>
+    rows.forEach((row, j) => [...row].forEach((key, i) => {
+      if (key !== '.') block(key, x + i, y + j, 1, 1);
+    }));
 
-  ctx.fillStyle = '#19541d';
-  ctx.fillRect(16, 16, 24, 16);
-  ctx.fillStyle = '#4a321f';
-  ctx.fillRect(16, 28, 24, 2);
-  ctx.fillStyle = '#e5a93c';
-  ctx.fillRect(23, 28, 2, 2);
+  // Tousled hair and the raised outer edge of the hood.
+  block('h', 0, 0, 32, 16);
+  block('s', 16, 0, 8, 8);
+  face(8, 8, [
+    'hhhbbhhh', 'bbbhbbhb', 'hbsshsbh', 'sffffffs',
+    'fwmffmwf', 'sffssffs', 'sffbbffs', 'hssffssh',
+  ]);
+  block('m', 40, 0, 8, 8);
+  block('p', 32, 8, 8, 8);
+  block('p', 48, 8, 16, 8);
+  face(40, 8, ['maavvaam', 'am....ma', 'm......m', 'p......p', '........', '........', '........', 'p......p']);
+  for (const x of [32, 48, 56]) {
+    face(x, 8, ['mmaammam', 'amammmmm', 'mmmmmmpm', 'pmmppmmm', 'pppmmppm', 'ppmppppp', 'pdppppdp', 'dpddddpd']);
+  }
 
-  ctx.fillStyle = '#144417';
-  ctx.fillRect(40, 16, 16, 16);
-  ctx.fillRect(32, 48, 16, 16);
-  ctx.fillStyle = '#d9a982';
-  ctx.fillRect(40, 29, 16, 3);
-  ctx.fillRect(32, 61, 16, 3);
+  // Mantle, cross-body satchel strap and brass clasp.
+  block('p', 16, 16, 24, 16);
+  block('h', 16, 28, 24, 2);
+  face(20, 20, [
+    'mdssssdm', 'aamddmaa', 'mvaaaavm', 'pmmvammp',
+    'dmampblb', 'pmamblbd', 'pmmblbmd', 'dablbmpd',
+    'hbbgybbh', 'hhhgghhh', 'pmadpmmp', 'dpmdpmmd',
+  ]);
+  face(20, 36, ['am....ma', 'vam..mav', 'maagyaam', '.pmggmp.', '..p..p..']);
+  face(32, 20, [
+    'mmmmmmmm', 'paammamp', 'bpmamamp', 'lbpmampd',
+    'blbpmpmm', 'pblbdmmm', 'ppblblbb', 'dphhhhhb',
+    'hhbblgbb', 'hhbhhghb', 'pmbbbbbh', 'dpmmpmpd',
+  ]);
 
-  ctx.fillStyle = '#252c25';
-  ctx.fillRect(0, 16, 16, 16);
-  ctx.fillRect(16, 48, 16, 16);
-  ctx.fillStyle = '#3a2719';
-  ctx.fillRect(0, 28, 16, 4);
-  ctx.fillRect(16, 60, 16, 4);
+  // Both sets of limbs share the same seams, cuffs and boot soles.
+  for (const [x, y] of [[40, 16], [32, 48]]) {
+    block('m', x, y, 16, 16);
+    block('p', x, y + 6, 16, 4);
+    block('h', x, y + 10, 16, 6);
+    block('l', x, y + 11, 16, 1);
+    for (let i = 0; i < 16; i += 4) {
+      face(x + i, y + 4, ['maam', 'vamm', 'pmmp', 'mpdm', 'mmpm', 'pmmp', 'hbbh', 'tlll', 'hbhh', 'bbbh', 'hbkh', 'khhk']);
+    }
+  }
+  for (const [x, y] of [[0, 16], [16, 48]]) {
+    block('n', x, y, 16, 16);
+    block('k', x + 8, y, 4, 4);
+    for (let i = 0; i < 16; i += 4) {
+      face(x + i, y + 4, ['pmpd', 'dpdd', 'nrrn', 'nrnn', 'rurn', 'nrrn', 'nnrn', 'blbb', 'hhbh', 'bhhh', 'hbbl', 'kkkk']);
+    }
+  }
 
   return c.toDataURL('image/png');
 }

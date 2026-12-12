@@ -2,7 +2,7 @@ type = fancymenu_layout
 
 layout-meta {
   identifier = title_screen
-  render_custom_elements_behind_vanilla = false
+  render_custom_elements_behind_vanilla = true
   last_edited_time = 1796409000000
   is_enabled = true
   widget_identifier_revision = 2
@@ -26,7 +26,7 @@ menu_background {
 
 customization {
   action = backgroundoptions
-  keepaspectratio = false
+  keepaspectratio = true
 }
 
 scroll_list_customization {
@@ -41,6 +41,45 @@ scroll_list_customization {
 }
 
 layout_action_executable_blocks {
+}
+
+element {
+  source = [source:local]/config/fancymenu/assets/sredizemye_shade.png
+  repeat_texture = false
+  nine_slice_texture = false
+  nine_slice_texture_border_x = 5
+  nine_slice_texture_border_y = 5
+  image_tint = #FFFFFF
+  element_type = image
+  instance_identifier = 33333333-3333-4333-8333-333333333380
+  appearance_delay = no_delay
+  appearance_delay_seconds = 1.0
+  fade_in_v2 = no_fading
+  fade_in_speed = 1.0
+  fade_out = no_fading
+  fade_out_speed = 1.0
+  base_opacity = 1.0
+  auto_sizing = false
+  auto_sizing_base_screen_width = 0
+  auto_sizing_base_screen_height = 0
+  sticky_anchor = false
+  anchor_point = top-left
+  x = 0
+  y = 0
+  width = 0
+  height = 0
+  stretch_x = true
+  stretch_y = true
+  stay_on_screen = true
+  element_loading_requirement_container_identifier = 33333333-3333-4333-8333-333333333381
+  [loading_requirement_container_meta:33333333-3333-4333-8333-333333333381] = [groups:][instances:]
+  enable_parallax = false
+  parallax_intensity_v2 = 0.0
+  invert_parallax = false
+  animated_offset_x = 0
+  animated_offset_y = 0
+  load_once_per_session = false
+  in_editor_color = #FFC800FF
 }
 
 element {
@@ -63,11 +102,11 @@ element {
   auto_sizing_base_screen_width = 0
   auto_sizing_base_screen_height = 0
   sticky_anchor = false
-  anchor_point = mid-centered
-  x = -132
+  anchor_point = mid-left
+  x = 16
   y = -96
-  width = 264
-  height = 48
+  width = 216
+  height = 52
   stretch_x = false
   stretch_y = false
   stay_on_screen = true
@@ -83,14 +122,14 @@ element {
 }
 
 element {
-  source = [source:local]/config/fancymenu/assets/splashes.txt
+  source = [source:local]/config/fancymenu/assets/winter_splashes.txt
   source_mode = text_file
-  scale = 0.78
+  scale = 0.85
   shadow = true
-  rotation = -11.0
-  base_color = #DFAA4CFF
+  rotation = 0.0
+  base_color = #FFDB9BFF
   refresh = false
-  bouncing = true
+  bouncing = false
   element_type = splash_text
   instance_identifier = 33333333-3333-4333-8333-333333333312
   appearance_delay = no_delay
@@ -104,11 +143,11 @@ element {
   auto_sizing_base_screen_width = 0
   auto_sizing_base_screen_height = 0
   sticky_anchor = false
-  anchor_point = mid-centered
-  x = 46
-  y = -46
-  width = 120
-  height = 20
+  anchor_point = mid-left
+  x = 22
+  y = -36
+  width = 204
+  height = 16
   stretch_x = false
   stretch_y = false
   stay_on_screen = true
@@ -131,7 +170,7 @@ element {
   backgroundhovered = [source:local]/config/fancymenu/assets/btn_play_hover.png
   restartbackgroundanimations = true
   loopbackgroundanimations = true
-  nine_slice_custom_background = true
+  nine_slice_custom_background = false
   nine_slice_border_x = 2
   nine_slice_border_y = 2
   label = Войти в Средиземье
@@ -149,72 +188,16 @@ element {
   auto_sizing_base_screen_width = 0
   auto_sizing_base_screen_height = 0
   sticky_anchor = false
-  anchor_point = mid-centered
-  x = -102
-  y = -24
+  anchor_point = mid-left
+  x = 22
+  y = -15
   width = 204
-  height = 24
+  height = 26
   stretch_x = false
   stretch_y = false
   stay_on_screen = true
   element_loading_requirement_container_identifier = 33333333-3333-4333-8333-333333333323
   [loading_requirement_container_meta:33333333-3333-4333-8333-333333333323] = [groups:][instances:]
-  enable_parallax = false
-  parallax_intensity_v2 = 0.0
-  invert_parallax = false
-  animated_offset_x = 0
-  animated_offset_y = 0
-  load_once_per_session = false
-  in_editor_color = #FFC800FF
-}
-
-element {
-  interactable = false
-  source = Средиземье
-  source_mode = direct
-  shadow = true
-  scale = 0.85
-  base_color = #D5DDD7CC
-  text_border = 2
-  line_spacing = 2
-  enable_scrolling = false
-  auto_line_wrapping = false
-  remove_html_breaks = true
-  code_block_single_color = #737373FF
-  code_block_multi_color = #565656FF
-  headline_line_color = #A9A9A9FF
-  separation_line_color = #A9A9A9FF
-  hyperlink_color = #0771FCFF
-  quote_color = #818181FF
-  quote_indent = 8.0
-  quote_italic = false
-  bullet_list_dot_color = #A9A9A9FF
-  bullet_list_indent = 8.0
-  bullet_list_spacing = 3.0
-  parse_markdown = false
-  element_type = text_v2
-  instance_identifier = 33333333-3333-4333-8333-333333333330
-  appearance_delay = no_delay
-  appearance_delay_seconds = 1.0
-  fade_in_v2 = no_fading
-  fade_in_speed = 1.0
-  fade_out = no_fading
-  fade_out_speed = 1.0
-  base_opacity = 1.0
-  auto_sizing = false
-  auto_sizing_base_screen_width = 0
-  auto_sizing_base_screen_height = 0
-  sticky_anchor = false
-  anchor_point = bottom-left
-  x = 8
-  y = -18
-  width = 140
-  height = 14
-  stretch_x = false
-  stretch_y = false
-  stay_on_screen = true
-  element_loading_requirement_container_identifier = 33333333-3333-4333-8333-333333333331
-  [loading_requirement_container_meta:33333333-3333-4333-8333-333333333331] = [groups:][instances:]
   enable_parallax = false
   parallax_intensity_v2 = 0.0
   invert_parallax = false
@@ -307,9 +290,9 @@ vanilla_button {
   navigatable = true
   element_type = vanilla_button
   instance_identifier = mc_titlescreen_singleplayer_button
-  anchor_point = mid-centered
-  x = -102
-  y = 6
+  anchor_point = mid-left
+  x = 22
+  y = 15
   width = 100
   height = 20
   is_hidden = false
@@ -326,9 +309,9 @@ vanilla_button {
   navigatable = true
   element_type = vanilla_button
   instance_identifier = mc_titlescreen_multiplayer_button
-  anchor_point = mid-centered
-  x = 2
-  y = 6
+  anchor_point = mid-left
+  x = 126
+  y = 15
   width = 100
   height = 20
   is_hidden = false
@@ -345,9 +328,9 @@ vanilla_button {
   navigatable = true
   element_type = vanilla_button
   instance_identifier = titlescreen_mods_button
-  anchor_point = mid-centered
-  x = -102
-  y = 30
+  anchor_point = mid-left
+  x = 22
+  y = 39
   width = 100
   height = 20
   is_hidden = false
@@ -364,9 +347,9 @@ vanilla_button {
   navigatable = true
   element_type = vanilla_button
   instance_identifier = mc_titlescreen_options_button
-  anchor_point = mid-centered
-  x = 2
-  y = 30
+  anchor_point = mid-left
+  x = 126
+  y = 39
   width = 100
   height = 20
   is_hidden = false
@@ -383,9 +366,9 @@ vanilla_button {
   navigatable = true
   element_type = vanilla_button
   instance_identifier = mc_titlescreen_quit_button
-  anchor_point = mid-centered
-  x = -102
-  y = 54
+  anchor_point = mid-left
+  x = 22
+  y = 63
   width = 156
   height = 20
   is_hidden = false
@@ -402,9 +385,9 @@ vanilla_button {
   navigatable = true
   element_type = vanilla_button
   instance_identifier = mc_titlescreen_language_button
-  anchor_point = mid-centered
-  x = 58
-  y = 54
+  anchor_point = mid-left
+  x = 182
+  y = 63
   width = 20
   height = 20
   is_hidden = false
@@ -421,10 +404,22 @@ vanilla_button {
   navigatable = true
   element_type = vanilla_button
   instance_identifier = mc_titlescreen_accessibility_button
-  anchor_point = mid-centered
-  x = 82
-  y = 54
+  anchor_point = mid-left
+  x = 206
+  y = 63
   width = 20
   height = 20
   is_hidden = false
+}
+
+decoration_overlay {
+  overlay_type = snowfall
+  instance_identifier = 33333333-3333-4333-8333-333333333390
+  show_decoration_overlay = true
+  decoration_overlay_layers = only_background
+  amount = 40
+  size = 1
+  snow_speed = 0.45
+  snow_accumulation = false
+  snow_color_hex = #E0F6FF
 }

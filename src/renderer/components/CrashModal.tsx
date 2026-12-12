@@ -11,6 +11,7 @@ interface Props {
   onRepair: () => Promise<void>;
   onApplyQuickFix?: (fixId: CrashQuickFixId, targetRamMb?: number) => Promise<void>;
   onOpenLogs: () => void;
+  onOpenSettings: () => void;
   onToast?: (msg: string) => void;
 }
 
@@ -22,6 +23,7 @@ export const CrashModal: React.FC<Props> = ({
   onRepair,
   onApplyQuickFix,
   onOpenLogs,
+  onOpenSettings,
   onToast,
 }) => {
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -94,7 +96,7 @@ export const CrashModal: React.FC<Props> = ({
         aria-modal="true"
         aria-labelledby="crash-modal-title"
         tabIndex={-1}
-        className="mc-panel w-full max-w-lg p-6 relative space-y-5"
+        className="mc-panel w-full max-w-lg max-h-[92vh] overflow-y-auto p-6 relative space-y-5"
       >
         <button
           type="button"
@@ -146,6 +148,19 @@ export const CrashModal: React.FC<Props> = ({
             </button>
           )}
 
+          {(!hasQuickFix || crash.quickFix?.id === 'raise-ram') && (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => {
+                onClose();
+                onOpenSettings();
+              }}
+              className={`${hasQuickFix ? 'mc-btn-matte' : 'mc-btn-play'} w-full py-2.5 text-sm font-semibold`}
+            >
+              Открыть настройки игры
+            </button>
+          )}
           {onSendCrashReport && (
             <button
               type="button"
@@ -154,12 +169,10 @@ export const CrashModal: React.FC<Props> = ({
                 onClose();
                 onSendCrashReport();
               }}
-              className={`${
-                hasQuickFix ? 'mc-btn-matte text-zinc-100' : 'mc-btn-play text-white'
-              } w-full py-2.5 px-4 text-sm font-bold flex items-center justify-center gap-2`}
+              className="mc-btn-matte text-zinc-100 w-full py-2.5 px-4 text-sm font-bold flex items-center justify-center gap-2"
             >
               <Send className="w-4 h-4 shrink-0 text-[#64bd86]" />
-              Отправить краш-отчёт разработчику (БТ)
+              Сообщить о сбое
             </button>
           )}
 
@@ -167,14 +180,10 @@ export const CrashModal: React.FC<Props> = ({
             type="button"
             disabled={busy !== null}
             onClick={handleExport}
-            className={`${
-              hasQuickFix || onSendCrashReport ? 'mc-btn-matte text-zinc-100' : 'mc-btn-play text-white'
-            } w-full py-2 px-4 text-xs font-semibold flex items-center justify-center gap-2`}
+            className="mc-btn-matte text-zinc-100 w-full py-2 px-4 text-xs font-semibold flex items-center justify-center gap-2"
           >
             <FileArchive className="w-4 h-4 shrink-0" />
-            {busy === 'export'
-              ? 'Сохранение архива…'
-              : 'Сохранить диагностику локально (.zip)'}
+            {busy === 'export' ? 'Сохранение архива…' : 'Сохранить диагностику локально (.zip)'}
           </button>
 
           <div className="grid grid-cols-2 gap-2">

@@ -4,13 +4,14 @@
   --obsidian-bg: #0d100f;
   --obsidian-sidebar: #111514;
   --obsidian-surface: #171c1a;
+  --ease-settle: cubic-bezier(.2, .75, .25, 1);
   --hairline: rgba(255, 255, 255, 0.08);
 
   /* Strict Color Role 1 — Muted Emerald: Actions, Progress, Online */
-  --emerald-deep: #1b4f31;
-  --emerald-base: #2f7d4e;
-  --emerald-hover: #38945d;
-  --emerald-soft: #64bd86;
+  --emerald-deep: #124e43;
+  --emerald-base: #217463;
+  --emerald-hover: #28836f;
+  --emerald-soft: #78d9bb;
 
   /* Strict Color Role 2 — Warm Gold: Brand & Identity */
   --gold-light: #f6d992;
@@ -40,7 +41,7 @@ a:focus-visible,
 
 /* Minimal modern matte dialog surface */
 .mc-panel {
-  background: rgba(18, 22, 20, 0.96);
+  background: var(--chrome, #101c28);
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow:
     0 24px 60px rgba(0, 0, 0, 0.66),
@@ -86,13 +87,13 @@ a:focus-visible,
 
 /* Modern flat matte slate button */
 .mc-btn-matte {
-  background-color: rgba(28, 34, 31, 0.88);
+  background-color: var(--surface, #1c2f3f);
   border: 1px solid rgba(255, 255, 255, 0.09);
   transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, transform 80ms ease;
 }
 
 .mc-btn-matte:hover:not(:disabled) {
-  background-color: rgba(39, 47, 43, 0.96);
+  background-color: #2a4457;
   border-color: rgba(255, 255, 255, 0.18);
 }
 
@@ -135,16 +136,6 @@ a:focus-visible,
 
 .mc-btn-danger:active:not(:disabled) {
   transform: translateY(1px);
-}
-
-/* Pure muted-emerald progress bar (no gold collision!) */
-.mc-xp-track {
-  background: rgba(12, 16, 14, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.mc-xp-fill {
-  background: linear-gradient(90deg, #286d44 0%, #48a770 100%);
 }
 
 @keyframes mc-xp-indeterminate-slide {
@@ -191,4 +182,349 @@ a:focus-visible,
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.28);
+}
+
+/* Keep the launcher chrome quiet around the landscape. */
+body { color-scheme: dark; }
+button:not(:disabled), select { cursor: pointer; }
+.mc-btn-play, .mc-btn-matte, .mc-btn-ghost, .mc-btn-danger, select,
+.mc-panel input:not([type="range"], [type="checkbox"]), .mc-panel textarea { border-radius: 4px; }
+.mc-panel { border-radius: 9px; }
+header.drag-region { height: 40px; background: var(--chrome, #101c28); padding-right: 10px; }
+header.drag-region button { min-height: 28px; border-radius: 4px; }
+header.drag-region button:hover { color: #fff; }
+aside .mc-btn-ghost { padding: 10px 7px; font-size: 13px; }
+aside .mc-btn-matte { font-size: 13px; }
+aside .mc-btn-ghost:hover { background: #ffffff0c; }
+aside .mc-btn-ghost[aria-pressed="true"] {
+  background: #263e31;
+  box-shadow: inset 2px 0 #88c89a;
+}
+.hero-content h1 img { filter: drop-shadow(0 4px 6px #0007); }
+.hero-content h1 + p { text-shadow: 0 1px 4px #07110a, 0 0 14px #080f0e; }
+.release-history button {
+  padding: 9px 13px;
+  background: #122334b8;
+  border: 1px solid #ffffff18;
+  border-radius: 5px;
+}
+.release-notes, .release-history {
+  width: min(442px, 100%);
+  transition: padding 220ms var(--ease-settle);
+}
+.news-preview {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 220ms var(--ease-settle), opacity 140ms;
+}
+.news-preview > div { overflow: hidden; }
+.release-history .news-preview { grid-template-rows: 0fr; opacity: 0; }
+.news-preview { font-size: 13px; line-height: 21px; }
+.release-notes {
+  background: linear-gradient(108deg, #192d40df, #122438a8);
+  border: 1px solid #b0d7f52b;
+  backdrop-filter: blur(12px);
+  padding: 13px 17px;
+  border-radius: 7px;
+  color: var(--snow-text);
+  font-size: 13px;
+  line-height: 21px;
+}
+.news-preview h2 { font-weight: 650; color: var(--gold); margin-bottom: 4px; }
+.news-preview li::before {
+  content: '';
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  margin: 0 9px 3px 0;
+  background-color: #b1cfe1;
+  transform: rotate(45deg);
+}
+.release-notes button, .release-history button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--pine);
+}
+.release-notes button { margin-top: 6px; min-height: 24px; }
+.release-notes button:hover, .release-history button:hover { color: #c4f9d2; }
+.launch-dock {
+  background: linear-gradient(90deg, var(--bank), transparent 70%);
+  padding: 16px 32px;
+  min-height: 84px;
+}
+.launch-button {
+  min-width: 232px;
+  min-height: 54px;
+  padding: 0 27px 2px;
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: .02em;
+  overflow: hidden;
+  isolation: isolate;
+  background: linear-gradient(175deg, #288674, #146455 76%);
+  border-color: #62beab;
+  box-shadow: inset 0 1px 0 #bcffcb28, inset 0 -3px 0 #10463e, 0 4px 12px #0003;
+}
+.launch-button:hover:not(:disabled) {
+  border-color: #8de8d2;
+  box-shadow: inset 0 -3px 0 #10463e, 0 4px 15px #040b0840;
+}
+.launch-button:active:not(:disabled) { box-shadow: inset 0 2px 4px #13332088; }
+.mc-xp-track { background-color: #29362e; border: 0; border-radius: 2px; }
+.mc-xp-fill {
+  background: linear-gradient(90deg, #348655, #79cd91);
+  transform-origin: left;
+  transition: transform 180ms var(--ease-settle);
+}
+.settings-nav {
+  position: relative;
+  display: flex;
+  gap: 0;
+  border-bottom: 1px solid #ffffff18;
+  padding: 0 12px;
+}
+.settings-nav button, .settings-indicator { width: 92px; }
+.settings-nav button { font-size: 14px; font-weight: 550; color: #b5c6d3; padding: 9px 0 11px; }
+.settings-nav button:hover { color: white; }
+.settings-nav button[aria-pressed="true"] { color: var(--pine); }
+.settings-indicator {
+  position: absolute;
+  bottom: -1px;
+  height: 2px;
+  border-inline: 12px solid transparent;
+  background: var(--pine) padding-box;
+  pointer-events: none;
+  transition: transform 210ms var(--ease-settle);
+}
+.settings-panel [role="group"] button, .settings-panel [role="radio"] { border-radius: 5px; }
+.settings-panel [role="group"] button:hover:not(:disabled),
+.settings-panel [role="radio"]:hover { border-color: #81ce9b; }
+.settings-panel [role="group"] button > div:first-child { font-size: 14px; }
+.settings-panel [role="group"] button > div + div { color: #bac3be; }
+.settings-panel [role="group"] button { display: flex; flex-direction: column; }
+.settings-panel [role="group"] button > div { width: 100%; }
+/* Keep the native controls for focus, arrow keys and assistive technology. */
+@media (forced-colors: none) {
+  .settings-panel label:has(.settings-switch) { justify-content: space-between; font-size: 14px; }
+  .settings-panel .settings-switch {
+    appearance: none;
+    order: 1;
+    width: 34px;
+    height: 20px;
+    border-radius: 12px;
+    padding: 3px;
+    background-color: #485b69;
+    cursor: pointer;
+    transition: background-color 150ms;
+  }
+  .settings-switch::before {
+    content: "";
+    display: block;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #f2f6f2;
+    transition: transform 170ms var(--ease-settle);
+  }
+  .settings-panel .settings-switch:checked { background-color: #268271; }
+  .settings-switch:checked::before { transform: translateX(14px); }
+  #settings-ram {
+    appearance: none;
+    display: block;
+    height: 20px;
+    background: transparent;
+    --ram-accent: #74cb95;
+  }
+  #settings-ram.ram-warning { --ram-accent: #efbe71; }
+  #settings-ram::-webkit-slider-runnable-track {
+    height: 5px;
+    background: linear-gradient(to right, var(--ram-accent) var(--level), #35433c var(--level));
+    border-radius: 3px;
+  }
+  #settings-ram::-webkit-slider-thumb {
+    appearance: none;
+    width: 15px;
+    height: 15px;
+    margin-top: -5px;
+    background: #f4fcf6;
+    border: 3px solid var(--ram-accent);
+    border-radius: 50%;
+    transition: box-shadow 160ms;
+  }
+  #settings-ram:is(:hover, :focus-visible):not(:disabled)::-webkit-slider-thumb {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--ram-accent) 18%, transparent);
+  }
+}
+.settings-panel input[type=range]:disabled { cursor: not-allowed; opacity: .6; }
+@media (max-height: 660px) {
+  .launch-dock { padding: 12px 32px; min-height: 78px; }
+  .hero-content { padding-bottom: 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; }
+  .animate-spin { animation: none; }
+}
+
+.account-summary .mc-btn-matte { min-height: 34px; }
+.server-line[data-online="true"] > span:first-child { position: relative; background-color: #6bda91; }
+.server-line[data-online="true"] > span:first-child::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border: 1px solid #6bda914d;
+  border-radius: 50%;
+}
+.server-line svg { color: #a9d2e3; }
+.news-preview h2 { display: flex; align-items: center; gap: 12px; }
+.news-preview h2::after {
+  content: '';
+  height: 1px;
+  flex: 1;
+  background: linear-gradient(90deg, #d4ab5c52, transparent);
+}
+.launch-button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  opacity: 0;
+  background: linear-gradient(165deg, #84f1a833, #6bd48b0d);
+  transition: opacity 170ms;
+}
+.launch-button:is(:hover, :focus-visible):not(:disabled)::after { opacity: 1; }
+.launch-button:focus-visible { outline-offset: 4px; }
+.launch-button svg, .release-notes button svg, .sidebar-tools button svg {
+  transition: transform 180ms var(--ease-settle), color 150ms;
+}
+.launcher-toast { pointer-events: none; }
+/* Short, one-shot motion. Avoid moving native map bounds or restarting on progress updates. */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes srz-enter {
+    from { opacity: 0; transform: translateY(var(--enter-y, 6px)); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes srz-shade { from { opacity: 0; } }
+  @keyframes srz-drawer { from { transform: translateX(24px); opacity: 0; } }
+  @keyframes srz-confirm { from { stroke-dashoffset: 25; } to { stroke-dashoffset: 0; } }
+  @keyframes srz-signal {
+    from { opacity: 1; transform: scale(.65); }
+    to { opacity: 0; transform: scale(2.5); }
+  }
+  .hero-copy > * { animation: srz-enter 280ms var(--ease-settle) backwards; }
+  .hero-copy > :nth-child(2) { animation-delay: 35ms; }
+  .hero-copy > :nth-child(3) { animation-delay: 70ms; }
+  .server-line[data-online="true"] > span:first-child::after {
+    animation: srz-signal 850ms ease-out 250ms;
+  }
+  .fixed:has(> .mc-panel[role="dialog"]) { animation: srz-shade 130ms ease-out; }
+  .mc-panel[role="dialog"] { --enter-y: 8px; animation: srz-enter 190ms var(--ease-settle); }
+  .mc-panel[aria-labelledby="logs-drawer-title"] { animation-name: srz-drawer; }
+  .mc-panel:has(#login-ely-totp) label[for="login-ely-totp"] { animation: srz-shade 170ms ease-out; }
+  .settings-body, .launch-dock > :first-child, .launch-dock .launch-button,
+  .launch-dock p.select-text, .launcher-toast, .mc-panel [role="alert"] {
+    --enter-y: 4px;
+    animation: srz-enter 165ms var(--ease-settle);
+  }
+  .launch-workspace > div.flex-col:not(.hero-content) { animation: srz-shade 160ms ease-out; }
+  .settings-panel [aria-pressed="true"] .lucide-check path {
+    stroke-dasharray: 25;
+    animation: srz-confirm 210ms ease-out;
+  }
+  .launch-button:is(:hover, :focus-visible):not(:disabled) > svg:not(.animate-spin) {
+    transform: translateX(2px) scale(1.06);
+  }
+  .launch-button:not(:disabled):active > svg:not(.animate-spin) { transform: scale(.96); }
+  .release-notes button:is(:hover, :focus-visible) svg { transform: translate(2px, -2px); }
+  .sidebar-tools button:is(:hover, :focus-visible) svg { transform: translateY(-1px); color: #9edfb4; }
+}
+
+/* One continuous winter scene from the profile to the launch dock. */
+.winter-shade, .polar-sky {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+}
+.winter-shade {
+  background:
+    linear-gradient(0deg, var(--bank) 0, var(--bank) 22px, #0e1b2a99 24%, transparent 57%),
+    linear-gradient(90deg, var(--bank), #122134b8 11%, #1221346b 39%, transparent 74%);
+}
+[data-light="night"] .winter-shade {
+  background:
+    linear-gradient(0deg, var(--bank), #0e1727db 12%, transparent 45%),
+    linear-gradient(90deg, var(--bank), #10193280 16%, transparent 70%);
+}
+[data-light="night"] .polar-sky {
+  background:
+    radial-gradient(ellipse 43% 23% at 47% 0%, #6fdac52b, transparent),
+    radial-gradient(ellipse 40% 20% at 69% 2%, #9a9cef26, transparent);
+}
+.winter-title {
+  width: min(428px, 100%);
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 4px 6px #040e20a3);
+}
+.winter-title .snow-glints path { transform-box: fill-box; transform-origin: center; opacity: 0; }
+.winter-title .hat-pom { transform-origin: 22px -7px; }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes winter-glint {
+    0%, 10%, 100% { opacity: 0; transform: scale(.3); }
+    4% { opacity: 1; transform: scale(1.18); }
+  }
+  @keyframes winter-pom {
+    28% { transform: rotate(-27deg); }
+    56% { transform: rotate(13deg); }
+    79% { transform: rotate(-6deg); }
+  }
+  .winter-title .snow-glints path { animation: winter-glint 10s ease-in-out 1.3s infinite; }
+  .winter-title .snow-glints path + path { animation-delay: 6.4s; }
+  .winter-title:hover .hat-pom { animation: winter-pom .72s ease-out; }
+  [data-paused="true"] .winter-title :is(.hat-pom,.snow-glints path) { animation-play-state: paused; }
+}
+.server-line {
+  min-height: 30px;
+  padding-left: 5px;
+  text-shadow: 0 1px 5px #08111d, 0 0 10px #08111d;
+}
+.server-line .text-zinc-500, .server-line .text-zinc-600 { color: #a0b5c9; }
+.hero-content h1 + p { color: var(--snow-text); }
+.launch-scene :is(.account-summary, .launch-dock, .sidebar-tools) .text-zinc-400 { color: var(--subtle); }
+.launch-scene aside .mc-btn-matte { border-color: #b1ceee26; }
+.launch-scene aside .mc-btn-ghost[aria-pressed="true"] { background: #294054; }
+.launch-scene aside svg.text-\[\#64bd86\], .server-line .text-\[\#95deab\] { color: var(--pine); }
+.launch-button > svg polygon:first-child { fill: #12493f; stroke: #8bdac3; }
+.launch-button { text-shadow: 0 1px 2px #0e4b41; }
+.theme-picker { display: flex; gap: 8px; }
+.theme-picker label {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 5px;
+  color: #d8e4ef;
+  border: 1px solid #adcde32e;
+  background: var(--surface);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 550;
+}
+.theme-picker label:hover { border-color: #75a1b8; }
+.theme-picker label:has(:checked), .settings-panel [role="radio"][aria-checked="true"],
+.settings-panel [role="group"] button[aria-pressed="true"] { background: #1a3d40; color: #b9f1e2; border-color: #65bfaa; }
+.theme-picker label:has(:focus-visible) { outline: 2px solid var(--pine); outline-offset: 3px; }
+.launch-button::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: -1px;
+  width: 72px;
+  height: 7px;
+  background: linear-gradient(#fff 47%, #bddce7 48%);
+  clip-path: polygon(0 0,100% 0,100% 35%,76% 35%,76% 53%,65% 53%,65% 35%,33% 35%,33% 100%,29% 100%,29% 67%,14% 67%,14% 49%,0 49%);
 }

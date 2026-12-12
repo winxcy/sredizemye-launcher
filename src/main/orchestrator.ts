@@ -1,3 +1,4 @@
+import { memoryBudget, presetMemoryMb } from '../shared/memory';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -128,40 +129,34 @@ export function diagnoseMinecraftCrash(
   exitCode: number,
   recentLogs: string,
   crashReportLocation?: string,
-  opts?: { signal?: string | null; currentRamMb?: number; totalRamMb?: number },
+  opts?: { signal?: string | null; currentRamMb?: number; totalRamMb?: number; recommendedRamMb?: number },
 ): CrashDiagnosis {
   const crashFile = crashReportLocation ? path.basename(crashReportLocation) : undefined;
   const occurredAt = new Date().toISOString();
   const signal = opts?.signal ?? null;
 
-  const computeRaiseRamFix = (): CrashQuickFix | undefined => {
+  const heapError = /OutOfMemoryError|GC overhead limit exceeded/i.test(recentLogs);
+  if (heapError || exitCode === 137 || signal === 'SIGKILL' || /Cannot allocate memory/i.test(recentLogs)) {
     const totalMb = opts?.totalRamMb ?? Math.floor(os.totalmem() / (1024 * 1024));
-    const maxSafe = Math.max(2048, totalMb - 1024);
-    const current = opts?.currentRamMb ?? 4096;
-    const desired = Math.min(maxSafe, Math.max(current + 2048, 6144));
-    const rounded = Math.floor(desired / 512) * 512;
-    if (rounded <= current) return undefined;
-    const gb = (rounded / 1024).toFixed(rounded % 1024 === 0 ? 0 : 1);
-    return {
+    const budget = memoryBudget(totalMb, opts?.recommendedRamMb);
+    const current = opts?.currentRamMb ?? budget.normalMb;
+    const target = Math.min(budget.upperMb, Math.max(budget.recommendedMb, (Math.floor(current / 1024) + 2) * 1024));
+    const quickFix: CrashQuickFix | undefined = target > current ? {
       id: 'raise-ram',
-      label: `Увеличить RAM до ${gb} ГБ`,
-      targetRamMb: rounded,
-    };
-  };
-
-  if (
-    exitCode === 137 ||
-    signal === 'SIGKILL' ||
-    /OutOfMemoryError|GC overhead limit exceeded|Cannot allocate memory/i.test(recentLogs)
-  ) {
+      label: `Увеличить память с ${+(current / 1024).toFixed(1)} до ${target / 1024} ГБ`,
+      targetRamMb: target,
+    } : undefined;
     return {
       exitCode,
       title: 'Игра закрылась с ошибкой',
-      probableCause: 'Не хватило оперативной памяти (RAM).',
-      suggestion: 'Выделите 6–8 ГБ в настройках лаунчера и закройте тяжёлые программы (браузер).',
+      probableCause: heapError
+        ? 'Игре не хватило оперативной памяти.'
+        : 'Возможно, игре или системе не хватило оперативной памяти.',
+      suggestion: `Закройте лишние программы. Рекомендуемый объём для игры — ${budget.label}. ` +
+        (quickFix ? 'Можно увеличить выделенную память и повторить запуск.' : 'Проверьте настройки и попробуйте запустить игру без шейдеров.'),
       crashFile,
       occurredAt,
-      quickFix: computeRaiseRamFix(),
+      quickFix,
     };
   }
 
@@ -416,7 +411,7 @@ export class LauncherOrchestrator {
           ...defaults,
           ...saved,
           feedBaseUrls: cleanedSavedFeeds.length > 0 ? cleanedSavedFeeds : defaults.feedBaseUrls,
-          ramMb: Math.min(Math.max(saved.ramMb ?? defaults.ramMb, 2048), Math.max(2048, totalRamMb - 1024)),
+          ramMb: Math.min(Math.max(saved.ramMb ?? defaults.ramMb, 2048), memoryBudget(totalRamMb).maxMb),
         };
       }
     } catch {
@@ -740,7 +735,7 @@ export class LauncherOrchestrator {
       throw new Error('Некорректные параметры настроек');
     }
     const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
-    const maxSafeRam = Math.max(2048, totalRamMb - 1024);
+    const maxSafeRam = memoryBudget(totalRamMb).maxMb;
     const next: LauncherSettings = { ...this.settings };
 
     if (patch.selectedProfileId !== undefined && patch.selectedProfileId !== this.settings.selectedProfileId) {
@@ -784,6 +779,12 @@ export class LauncherOrchestrator {
     if (patch.timeOfDayBackground !== undefined) {
       if (typeof patch.timeOfDayBackground !== 'boolean') throw new Error('timeOfDayBackground должен быть boolean');
       next.timeOfDayBackground = patch.timeOfDayBackground;
+    }
+    if (patch.fixedBackground !== undefined) {
+      if (patch.fixedBackground !== 'day' && patch.fixedBackground !== 'night') {
+        throw new Error('Неизвестная тема лаунчера');
+      }
+      next.fixedBackground = patch.fixedBackground;
     }
     if (patch.btTelemetryAutoSend !== undefined) {
       if (typeof patch.btTelemetryAutoSend !== 'boolean') throw new Error('btTelemetryAutoSend должен быть boolean');
@@ -844,6 +845,13 @@ export class LauncherOrchestrator {
       }
     }
 
+    // Only explicit preset choices change game files. Validate the whole form first.
+    if (patch.graphicsPreset && patch.graphicsPreset !== 'custom') {
+      const result = this.configureGraphics(patch.graphicsPreset);
+      if (!result.ok) throw new Error(result.error || 'Не удалось настроить графику');
+      if (patch.ramMb === undefined) next.ramMb = result.ramMb;
+    }
+    if (next.hideToTrayOnLaunch) next.closeOnLaunch = false;
     this.settings = next;
     this.net.setMode(next.mirrorMode);
     this.saveSettings();
@@ -852,6 +860,16 @@ export class LauncherOrchestrator {
   }
 
   async applyGraphicsPreset(preset: GraphicsPreset): Promise<GraphicsPresetResult> {
+    const result = this.configureGraphics(preset);
+    if (result.ok) {
+      this.settings = { ...this.settings, ramMb: result.ramMb, graphicsPreset: preset };
+      this.saveSettings();
+      this.emitState();
+    }
+    return result;
+  }
+
+  private configureGraphics(preset: GraphicsPreset): GraphicsPresetResult {
     if (preset !== 'low' && preset !== 'balanced' && preset !== 'shaders') {
       return {
         ok: false,
@@ -872,22 +890,7 @@ export class LauncherOrchestrator {
     try {
       const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
       const cpuThreads = Math.max(1, (os.cpus() || []).length);
-      const maxSafeRam = Math.max(2048, totalRamMb - 1024);
-      const targetRamRaw =
-        preset === 'low'
-          ? totalRamMb <= 9500
-            ? 3072
-            : 4096
-          : preset === 'balanced'
-            ? totalRamMb >= 15000
-              ? 6144
-              : totalRamMb <= 9500
-                ? 3072
-                : 4096
-            : totalRamMb >= 15000
-              ? 8192
-              : 6144;
-      const ramMb = Math.min(Math.max(targetRamRaw, 2048), maxSafeRam);
+      const ramMb = presetMemoryMb(totalRamMb, preset);
       const ssrdDistance = presetSsrdDistance(preset);
 
       const gameDir = this.getInstanceGameDir();
@@ -929,13 +932,6 @@ export class LauncherOrchestrator {
         }
       }
 
-      this.settings = {
-        ...this.settings,
-        ramMb,
-        graphicsPreset: preset,
-      };
-      this.saveSettings();
-      this.emitState();
       this.logger.info(
         'settings',
         `Применён пресет графики «${preset}»: RAM=${ramMb} МиБ, SSRD=${ssrdDistance}, maxFps=${presetPatch.maxFps}${displayRefreshHz ? ` (монитор ${displayRefreshHz} Гц)` : ''}${shadersChanged ? `, шейдеры=${shadersChanged}` : ''}${presetPatch.appliedAreas.length > 0 ? `, конфиги=${presetPatch.appliedAreas.join('; ')}` : ''}`,
@@ -960,7 +956,7 @@ export class LauncherOrchestrator {
     }
     if (fixId === 'raise-ram') {
       const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
-      const maxSafeRam = Math.max(2048, totalRamMb - 1024);
+      const maxSafeRam = memoryBudget(totalRamMb).upperMb;
       const desired =
         typeof targetRamMb === 'number' && Number.isFinite(targetRamMb)
           ? targetRamMb
@@ -1006,6 +1002,7 @@ export class LauncherOrchestrator {
     }
     this.applyingLauncherUpdate = true;
     try {
+      this.emitProgress({ stage: 'checking-update', message: 'Готовим обновление лаунчера…', percent: -1 });
       const res = await this.updater.downloadAndApplyUpdate(
         openPathFn,
         quitAppFn,
@@ -1014,7 +1011,7 @@ export class LauncherOrchestrator {
             stage: 'checking-update',
             message: 'Загрузка обновления лаунчера…',
             detail: `Источник: ${src}`,
-            percent: tot > 0 ? Math.round((dl / tot) * 100) : 50,
+            percent: tot > 0 ? Math.round((dl / tot) * 100) : -1,
             bytesDownloaded: dl,
             bytesTotal: tot,
             source: src,
@@ -1047,6 +1044,10 @@ export class LauncherOrchestrator {
         });
       }
       return res;
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'Попробуйте ещё раз.';
+      this.emitProgress({ stage: 'error', message: 'Не удалось обновить лаунчер', detail: error, percent: 0 });
+      return { ok: false, error };
     } finally {
       this.applyingLauncherUpdate = false;
       this.emitState();
@@ -1514,6 +1515,7 @@ export class LauncherOrchestrator {
             const diagnosis = diagnoseMinecraftCrash(code ?? -1, crashText, crashReportLocation, {
               signal: exitSignal,
               currentRamMb: this.settings.ramMb,
+              recommendedRamMb: manifest.recommendedRamMb,
               totalRamMb,
             });
             this.lastCrash = diagnosis;
@@ -1556,9 +1558,9 @@ export class LauncherOrchestrator {
       this.launchAbort = null;
       this.emitProgress({
         stage: 'running',
-        message: 'Загрузка Minecraft и модов…',
-        detail: 'Первая загрузка Средиземья занимает ~20–40 сек',
-        percent: 100,
+        message: 'Открываем Minecraft…',
+        detail: 'Загружаются моды',
+        percent: -1,
       });
       this.emitState();
       return { ok: true };
