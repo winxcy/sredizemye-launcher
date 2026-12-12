@@ -122,14 +122,14 @@ element {
 }
 
 element {
-  source = [source:local]/config/fancymenu/assets/winter_splashes.txt
+  source = [source:local]/config/fancymenu/assets/splashes.txt
   source_mode = text_file
-  scale = 0.85
+  scale = 0.78
   shadow = true
   rotation = 0.0
-  base_color = #FFDB9BFF
+  base_color = #DFAA4CFF
   refresh = false
-  bouncing = false
+  bouncing = true
   element_type = splash_text
   instance_identifier = 33333333-3333-4333-8333-333333333312
   appearance_delay = no_delay
