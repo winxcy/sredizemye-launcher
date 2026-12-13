@@ -1,0 +1,18 @@
+modLoader="lowcodefml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="sredizemye_window"
+version="${version}"
+displayName="Средиземье — запуск игры"
+description="Показывает окно игры на Windows после отрисовки первого кадра."
+
+[[mixins]]
+config="sredizemye-window.mixins.json"
+
+[[dependencies.sredizemye_window]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1]"
+side="CLIENT"

@@ -104,6 +104,16 @@ npm run publish-pack -- --dry-run-lock --no-bump --out-dir /tmp/srz-pack-check
 
 ## 2. Как менять моды, версии Minecraft / лоадера / Java всем сразу
 
+### Первое окно Minecraft на Windows
+
+В сборке 1.0.30 клиентский мод [sredizemye-window](window-mod/) создаёт окно скрытым до первого кадра Drippy. Оставьте `earlyWindowControl = false` в `config/fml.toml`. После показа окна мод пишет `SREDIZEMYE_WINDOW_SHOWN` в журнал. По этому сигналу обновлённый лаунчер применяет настройки сворачивания. Для старых сборок и других ОС сохраняется обычная проверка XMCL.
+
+После изменения мода выполните `gradle -p window-mod stageMod` из каталога лаунчера с JDK 21. Включайте [готовый JAR](pack/managed/mods/sredizemye-window.jar) в коммит вместе с исходниками. Лаунчер получает его через подписанный манифест сборки. Копировать этот файл в `client-mods` или на сервер не нужно.
+
+Для проверки проблем с драйвером можно добавить `-Dsredizemye.deferWindow=false` в параметры JVM. После проверки удалите параметр.
+
+### Обновление сборки
+
 Всё управление для админа сведено к **одному файлу** `pack/pack.yaml`, каталогам `pack/managed/`, `pack/seed-once/` и папке `../client-mods/`:
 
 1. **Добавить / обновить / удалить моды:**

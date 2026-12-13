@@ -905,29 +905,42 @@ export class XmclGameEngine {
       proc.once('error', onErr);
     });
 
+    // XMCL announces "window-ready" on resource reload, before Drippy draws the first frame.
+    // Only Windows packs with the window mod guarantee a later, explicit signal.
+    const waitForFrame = process.platform === 'win32' && params.manifest.loader.type === 'neoforge' &&
+      params.manifest.files.some((file) => file.path === 'mods/sredizemye-window.jar' && file.policy === 'managed');
+    let windowReady = false;
+    let exitNotified = false;
+    const notifyWindowReady = () => {
+      if (windowReady || exitNotified || proc.killed || proc.exitCode !== null || proc.signalCode !== null) return;
+      windowReady = true;
+      this.logger.info('launch', 'Окно Minecraft открыто.');
+      params.onWindowReady?.();
+    };
+
     // Line-buffered stdout/stderr forwarding (prevents split-chunk secret redaction leaks!)
     const attachLineStream = (stream: NodeJS.ReadableStream | null, prefix: string, isStderr: boolean) => {
       if (!stream) return;
       let remainder = '';
+      const forward = (line: string) => {
+        if (!line.trim()) return;
+        this.logger.game(prefix ? `${prefix}${line}` : line, isStderr);
+        if (waitForFrame && !windowReady && line.includes('SREDIZEMYE_WINDOW_SHOWN')) notifyWindowReady();
+      };
       stream.on('data', (chunk: Buffer) => {
         remainder += chunk.toString('utf8');
         const lines = remainder.split(/\r?\n/);
         remainder = lines.pop() ?? '';
-        for (const line of lines) {
-          if (line.trim()) this.logger.game(prefix ? `${prefix}${line}` : line, isStderr);
-        }
+        for (const line of lines) forward(line);
       });
       stream.on('end', () => {
-        if (remainder.trim()) {
-          this.logger.game(prefix ? `${prefix}${remainder}` : remainder, isStderr);
-          remainder = '';
-        }
+        forward(remainder);
+        remainder = '';
       });
     };
     attachLineStream(proc.stdout, '', false);
     attachLineStream(proc.stderr, '[STDERR] ', true);
 
-    let exitNotified = false;
     let capturedCrashReportLocation: string | undefined;
     let exitFallbackTimer: NodeJS.Timeout | null = null;
     const notifyOnce = (info: { code: number | null; signal: string | null; crashReportLocation?: string }) => {
@@ -949,10 +962,7 @@ export class XmclGameEngine {
     watcher.on('error', (err: Error) => {
       this.logger.error('launch', `Ошибка watcher процесса Java: ${err?.message ?? String(err)}`);
     });
-    watcher.on('minecraft-window-ready', () => {
-      this.logger.info('launch', 'Окно Minecraft открыто.');
-      params.onWindowReady?.();
-    });
+    if (!waitForFrame) watcher.on('minecraft-window-ready', notifyWindowReady);
     watcher.on('minecraft-exit', (ev) => {
       if (ev.crashReportLocation) {
         capturedCrashReportLocation = ev.crashReportLocation;
