@@ -2,7 +2,9 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, CalendarDays, Feather, Infinity as Endless, Pause, Play, RotateCcw, Shield, Trophy, Volume2, VolumeX } from 'lucide-react';
 import type { AccountProfile, LaunchProgress } from '../../shared/types';
 import { useDialogA11y } from '../hooks/useDialogA11y';
-import { actionForKey, capacity, dailyLength, dailyRun, flightLength, introTime, Run, zones, type Obstacle } from './run';
+import { actionForKey, capacity, dailyLength, dailyRun, flightLength, introTime, Run, type Obstacle } from './run';
+import { vistas } from './landscapes';
+import { hex } from './route';
 import { runSounds } from './sound';
 import type { RunView } from './view';
 import { Standings } from './Standings';
@@ -35,7 +37,7 @@ function dailyBest(dailyKey: string, day: string) {
 }
 function summary(run: Run) {
   return {
-    metres: Math.floor(run.distance), gems: run.gems, score: run.score, zone: run.zone,
+    metres: Math.floor(run.distance), gems: run.gems, score: run.score, location: run.location,
     charge: run.charge, flight: Math.ceil(run.flightLeft), shield: run.shield,
     hits: run.flightHits, totalHits: run.ringsHit, day: run.day, stars: run.stars,
     multiplier: run.multiplier, saved: run.protected && !run.flying,
@@ -214,14 +216,17 @@ export function Runner({ session, reduced, createView }: Props) {
   const flying = score.flight > 0;
   const charge = flying ? score.flight / flightLength : score.charge / capacity;
   const ability = flying ? 'Кольца' : ready ? 'Взлететь' : 'Крылья';
+  const { place, next, mix } = score.location;
   return <>
-    <div ref={sky} className="run-sky" data-zone={score.zone} aria-hidden="true">
-      <div className="run-moon"/>
-      <svg viewBox="0 0 960 200" preserveAspectRatio="none">
-        <path fill="#748fbb" d="M0 23L65 66 116 39 218 113 273 56 328 110 360 98 438 149 473 120 539 146 638 56 681 84 738 36 819 91 877 47 960 80V200H0Z"/>
-        <path fill="#e1e2f2" d="M244 86l29-30 37 36-32-17-5 9-9-9zm359 2 35-32 36 24-27-9-6 7-10-5zm97-20 38-32 44 30-38-14-7 6-5-5Z"/>
-        <path fill="#536fa0" d="M0 50 122 83 176 125 235 103 309 139 384 110 463 156 575 107 629 137 697 83 813 134 932 54 960 44V200H0Z"/>
-      </svg>
+    <div ref={sky} className="run-sky" aria-hidden="true">
+      {(place === next ? [place] : [place, next]).map(region => {
+        const [photo, offset] = vistas[region.id];
+        return <div key={region.id} className="run-vista" style={{
+          backgroundColor: hex(region.fog), opacity: region === place ? 1 : mix,
+        }}>
+          <img alt="" src={photo} style={{ top: -offset + '%' }} draggable={false}/>
+        </div>;
+      })}
     </div>
     <div className="run-hud" data-mac={session.isMac} data-status={status} ref={surface}
       role="dialog" tabIndex={-1} aria-modal="true" aria-label="Снежный перевал" aria-describedby="run-guide">
@@ -238,7 +243,8 @@ export function Runner({ session, reduced, createView }: Props) {
           {!opening && progress.percent >= 0 && <b> · {Math.round(progress.percent)}%</b>}
         </div>}
         {!progress && <div className="run-location">
-          {score.day ? 'Забег дня · ' + score.metres + ' / ' + dailyLength + ' м' : zones[score.zone]}
+          {place.name}
+          {score.day && <small>Забег дня · {score.metres} / {dailyLength} м</small>}
           {score.day && <i style={{ transform: 'scaleX(' + score.metres / dailyLength + ')' }}/>}
         </div>}
         <div className="run-actions">

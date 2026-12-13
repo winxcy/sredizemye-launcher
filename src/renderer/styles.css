@@ -312,21 +312,17 @@ header.drag-region button:hover { color: #fff; }
   filter: drop-shadow(0 4px 6px #040e20a3);
 }
 .winter-title .snow-glints path { transform-box: fill-box; transform-origin: center; opacity: 0; }
-.winter-title .hat-pom { transform-origin: 22px -7px; }
+.hero-heading .winter-title { position: relative; z-index: 1; }
+.winter-hat[role="button"] { cursor: pointer; touch-action: manipulation; }
+.winter-hat[role="button"]:hover { filter: brightness(1.07); }
 @media (prefers-reduced-motion: no-preference) {
   @keyframes winter-glint {
     0%, 10%, 100% { opacity: 0; transform: scale(.3); }
     4% { opacity: 1; transform: scale(1.18); }
   }
-  @keyframes winter-pom {
-    28% { transform: rotate(-27deg); }
-    56% { transform: rotate(13deg); }
-    79% { transform: rotate(-6deg); }
-  }
   .winter-title .snow-glints path { animation: winter-glint 10s ease-in-out 1.3s infinite; }
   .winter-title .snow-glints path + path { animation-delay: 6.4s; }
-  .winter-title:hover .hat-pom { animation: winter-pom .72s ease-out; }
-  [data-paused="true"] .winter-title :is(.hat-pom,.snow-glints path) { animation-play-state: paused; }
+  [data-paused="true"] .winter-title .snow-glints path { animation-play-state: paused; }
 }
 .theme-picker { display: flex; gap: 8px; }
 .theme-picker label {

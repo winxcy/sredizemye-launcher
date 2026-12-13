@@ -3,8 +3,8 @@ import { Mesh, PerspectiveCamera, Vector3 } from 'three';
 import { obstacle } from './bridge';
 import { floor, laneWidth, metre, runnerPose } from './pose';
 import { followCamera, type RunView } from './view';
-import { paving } from './scenery';
-import { sight } from './run';
+import { hex, routeAt, sectionLength } from './route';
+import { dailyLength, sight } from './run';
 
 // The low-end path keeps the same rig, camera and collisions. Paint the visible
 // faces of the six skin boxes from their existing UVs without a WebGL context.
@@ -71,19 +71,37 @@ export function canvasRunView(
         ctx.fill();
       };
       const half = 1.5 * laneWidth;
-      strip(-half, half * 2, 60, -sight * metre, '#' + paving[run.zone][0].toString(16));
-      for (const side of [-1, 1]) {
-        strip(side * (half + 3) - 4, 8, 60, -sight * metre, '#354f70');
-        strip(side * laneWidth / 2 - 1, 2, 60, -sight * metre, '#80a4c8');
-        for (let i = 18; i >= -1; i--) {
-          const z = run.distance * metre % 48 - i * 48;
-          strip(side * laneWidth / 2 - 1, 2, z, z - 24, '#fff');
-          const base = point(side * (half + 5), 0, z);
-          const size = base.y - point(side * (half + 5), 1, z).y;
-          ctx.fillStyle = '#374769';
-          ctx.fillRect(base.x - 2 * size, base.y - 23 * size, 4 * size, 24 * size);
-          ctx.fillStyle = '#ffdb79';
-          ctx.fillRect(base.x - 3 * size, base.y - 22 * size, 6 * size, 7 * size);
+      const first = Math.floor(run.distance / sectionLength);
+      for (let i = first + Math.ceil(sight / sectionLength); i >= first - 1; i--) {
+        const start = (run.distance - i * sectionLength) * metre;
+        const near = Math.min(60, start);
+        const far = Math.max(-sight * metre, start - sectionLength * metre);
+        if (near <= far) continue;
+        const { place } = routeAt(i * sectionLength, !!run.day);
+        strip(-half, half * 2, near, far, hex(place.paving[0]));
+        for (const side of [-1, 1]) {
+          strip(side * (half + 3) - 4, 8, near, far, hex(place.rim));
+          strip(side * laneWidth / 2 - 1, 2, near, far, hex(place.paving[1]));
+          for (let j = 3; j >= 0; j--) {
+            const z = start - j * 48;
+            if (z > near || z < far) continue;
+            strip(side * laneWidth / 2 - 1, 2, z, z - 24, hex(place.trim));
+            const base = point(side * (half + 5), 0, z);
+            const size = base.y - point(side * (half + 5), 1, z).y;
+            ctx.fillStyle = hex(place.rim);
+            ctx.fillRect(base.x - 2 * size, base.y - 23 * size, 4 * size, 24 * size);
+            ctx.fillStyle = hex(place.lamp);
+            ctx.fillRect(base.x - 3 * size, base.y - 22 * size, 6 * size, 7 * size);
+          }
+        }
+      }
+      if (run.day && dailyLength - run.distance < sight) {
+        const finish = (run.distance - dailyLength) * metre;
+        for (let i = -9; i <= 9; i++) {
+          for (let j = 0; j < 2; j++) {
+            const z = finish + j * 6;
+            strip(i * 6 - 3, 6, z + 3, z - 3, (i + j) % 2 ? '#fff' : '#27324c');
+          }
         }
       }
       const items = [...run.items].sort((a, b) => b.at - a.at);

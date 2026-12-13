@@ -1,3 +1,5 @@
+import { routeAt } from './route';
+
 // Positions along the bridge and jump height are in metres. x is in lanes.
 export type Obstacle = 'fence' | 'arch' | 'crate';
 // The order and 120 Hz clock are part of the v1 server replay format.
@@ -22,8 +24,6 @@ export const sight = 65;
 export const capacity = 12;
 export const flightLength = 84;
 export const dailyLength = 400;
-export const zoneLength = 108;
-export const zones = ['Снежный перевал', 'Аметистовый грот', 'Небесная верфь'];
 
 export function actionForKey(code: string): Action | undefined {
   switch (code) {
@@ -85,7 +85,7 @@ export class Run {
   }
 
   get finished() { return !!this.day && this.distance >= dailyLength; }
-  get zone() { return Math.floor(this.distance / zoneLength) % zones.length; }
+  get location() { return routeAt(this.distance, !!this.day); }
   get speed() { return Math.min(16, 8 + this.distance * 0.018) * (this.flying ? 1.35 : 1); }
   get flightLeft() { return Math.max(0, this.flightStart + flightLength - this.distance); }
   get flying() { return this.flightLeft > 0; }

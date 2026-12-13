@@ -1,5 +1,6 @@
 import type { PlayerObject } from 'skinview3d';
 import { Box3, MathUtils, Raycaster, Vector2, Vector3, type PerspectiveCamera } from 'three';
+import { Spring } from './spring';
 import { AvatarMotion, type Gaze } from './avatar-motion';
 
 const joints = ['head', 'body', 'leftArm', 'rightArm', 'leftLeg', 'rightLeg'] as const;
@@ -26,18 +27,6 @@ export function pickJoint(player: PlayerObject, ray: Raycaster, opaque: (uv: Vec
     }
   }
   return null;
-}
-
-// Damped angular springs with independent inertia in the spine and extremities.
-class Spring {
-  value = 0;
-  speed = 0;
-
-  step(target: number, hz: number, damping: number, dt: number) {
-    const w = 2 * Math.PI * hz;
-    this.speed += ((target - this.value) * w * w - 2 * damping * w * this.speed) * dt;
-    this.value += this.speed * dt;
-  }
 }
 
 const sideOf = (hit: Contact) => hit.joint.startsWith('left') ? 1

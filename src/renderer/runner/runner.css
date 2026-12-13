@@ -9,31 +9,14 @@
   pointer-events: none;
 }
 .home-avatar.in-run { z-index: 11; outline: 0; }
-.run-sky {
-  z-index: 10;
-  opacity: 0;
-  background:
-    radial-gradient(1px 1px at 15% 25%, #fff, transparent) 0 0 / 133px 111px,
-    radial-gradient(1.5px 1.5px at 75% 32%, #fff, transparent) 0 0 / 193px 87px,
-    radial-gradient(ellipse 51% 14% at 65% 10%, #41dbd777, transparent),
-    linear-gradient(#101b47, #3c6298 11%, #ccabc5 21%, #ffdbb1 26%, #96b5d4 32%, #6680a4 70%);
-}
-.run-moon {
-  background: #fff9de;
-  width: 7vh;
-  height: 7vh;
+.run-sky { z-index: 10; opacity: 0; overflow: hidden; }
+.run-vista { position: absolute; inset: 0; }
+.run-vista img {
   position: absolute;
-  left: 60%;
-  top: 10%;
-  box-shadow: 0 0 4vh #fff3bf, 0 0 12vh 4vh #ffe69a73;
-}
-.run-sky svg {
-  position: absolute;
-  left: 0;
-  top: 10%;
   width: 100%;
-  height: 25%;
-  mask-image: linear-gradient(black 64%, transparent);
+  height: 100%;
+  object-fit: cover;
+  mask-image: linear-gradient(black 53%, transparent 92%);
 }
 .run-hud {
   z-index: 12;
@@ -140,14 +123,8 @@
   background: #78ffe6; transform-origin: left;
 }
 .run-wings[data-flying=true] i { background: #ffda68; }
-.run-sky[data-zone="1"] {
-  background: radial-gradient(ellipse at 50% 29%, #ce9af7, transparent 22%),
-    linear-gradient(#0b0828, #34235f 20%, #66499e 37%, #2d2342 75%);
-}
-.run-sky[data-zone="1"] :is(svg, .run-moon) { opacity: 0; }
-.run-sky[data-zone="2"] { background: linear-gradient(#365c9e, #f4a884 24%, #ffe2ac 38%, #ae75a1); }
-.run-sky[data-zone="2"] svg { opacity: 0.37; }
-.run-sky[data-zone="2"] .run-moon { left: 34%; background: #fff4b9; }
+.run-location { text-align: center; white-space: nowrap; }
+.run-location small { display: block; color: #b8fbe7; font-size: 11px; }
 @media (max-width: 1100px) {
   .run-stats { padding: 0 10px; gap: 9px; }
   .run-hud[data-mac=true] .run-location { left: 55%; }
@@ -156,6 +133,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .run-wings i { transition: transform .1s linear; }
+  .run-vista { transition: opacity .08s linear; }
   .run-hud[data-status="running"] :is(.run-wings, .run-guide), .run-bar { animation: show-run-ui .36s .72s backwards; }
   @keyframes show-run-ui { from { opacity: 0; } }
 }

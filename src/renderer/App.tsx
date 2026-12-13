@@ -75,13 +75,15 @@ function Wordmark({
   className,
   src,
   alt = 'СРЕДИЗЕМЬЕ',
+  home = false,
 }: {
+  home?: boolean;
   className: string;
   src?: string;
   alt?: string;
 }) {
   const [failed, setFailed] = useState<string>();
-  if (!src || isDefaultBundledWordmark(src) || src === failed) return <WinterWordmark label={alt} />;
+  if (!src || isDefaultBundledWordmark(src) || src === failed) return <WinterWordmark label={alt} home={home} />;
   return (
     <img
       src={src.trim()}
@@ -927,7 +929,7 @@ export const App: React.FC = () => {
                       </h1>
                     ) : (
                       <h1>
-                        <Wordmark
+                        <Wordmark home
                           src={manifest?.wordmarkUrl}
                           alt={manifest?.displayName || 'СРЕДИЗЕМЬЕ'}
                           className="max-w-[25rem] w-full drop-shadow-lg"

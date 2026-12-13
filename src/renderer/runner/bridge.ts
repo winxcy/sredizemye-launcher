@@ -1,101 +1,30 @@
 import {
   AdditiveBlending, BoxGeometry, CanvasTexture, Color, Float32BufferAttribute, Fog,
-  Group, InstancedMesh, MathUtils, Matrix4, MeshBasicMaterial, PlaneGeometry, type Scene,
+  DataTexture, Group, InstancedMesh, MathUtils, Matrix4, Mesh, MeshBasicMaterial,
+  NearestFilter, PlaneGeometry, SRGBColorSpace, TextureLoader, type Scene,
 } from 'three';
 import { floor, laneWidth, metre } from './pose';
 import { dailyLength, sight, type Obstacle, type Run } from './run';
-import { biome, grotto, paving, skyport, type Block } from './scenery';
+import { bridgeSpan, maxBlocks, maxLights, span, type Block } from './scenery';
+import { sectionLength } from './route';
+import { paintings } from './landscapes';
 
-const span = 192;
-const half = laneWidth * 1.5;
 const snow = 0xe5f7ff;
 const slate = 0x253652;
-const gold = 0xffb644;
 
-function pine(parts: Block[], x: number, y: number, z: number, size: number) {
-  parts.push([x, y + size * 0.23, z, size * 0.09, size * 0.56, size * 0.09, 0x362b42]);
-  for (let i = 0; i < 4; i++) {
-    const w = size * (0.54 - i * 0.13);
-    const top = y + size * (0.4 + 0.19 * i);
-    parts.push([x, top - size * 0.09, z, w, size * 0.2, w, i % 2 ? 0x154352 : 0x1b5360],
-      [x, top, z, w + 0.8, size * 0.08, w + 0.8, i % 2 ? 0xa3c5e4 : 0xc9e6f8]);
+// Subtle pixel flecks break up the large flat faces. This texture is shared
+// by every piece of scenery and never applied to gems or warning signs.
+function grain() {
+  const data = new Uint8Array(16 * 16 * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    const n = (i * 73 + (i >> 4) * 17 + (i >> 7) * 41) % 113;
+    const value = n < 32 ? 206 + n : 252;
+    data.set([value, value, value, 255], i);
   }
-}
-
-function cottage(parts: Block[], x: number, y: number, z: number) {
-  parts.push([x, y + 19, z, 74, 38, 54, 0x563749], [x + 22, y + 54, z - 8, 9, 32, 9, 0x3e3144]);
-  for (let i = 0; i < 5; i++) {
-    const w = 86 - 17 * i;
-    parts.push([x, y + 40 + i * 7, z, w, 5, 65, 0x683849],
-      [x, y + 43.5 + i * 7, z, w, 2, 66, snow]);
-  }
-  for (const side of [-1, 1]) {
-    for (const dz of [-12, 12]) {
-      parts.push([x + side * 37, y + 21, z + dz, 1, 13, 10, 0xffbc68],
-        [x + side * 37, y + 21, z + dz, 2, 2, 11, 0x643733]);
-    }
-    parts.push([x + side * 17, y + 21, z + 27, 11, 14, 1, 0xffd277]);
-  }
-}
-
-// One span is twelve metres long. All its paving, railings and scenery travel together.
-function bridgeSpan(index: number) {
-  const zone = biome(index * span / metre);
-  const blocks: Block[] = [[0, -5.2, 0, 2 * half + 4, 10, span, 0x6d87ae]];
-  const lights: Block[] = [];
-  const ice = paving[zone];
-  for (let lane = -1; lane <= 1; lane++) {
-    for (let j = 0; j < 8; j++) {
-      const x = lane * laneWidth;
-      const z = (j - 3.5) * 24;
-      const n = 5 + j * 3 + lane + index;
-      blocks.push([x, -0.5, z, laneWidth - 0.45, 1, 23.7, ice[n % 5]],
-        [x - 10 + n % 4 * 5, 0, z + 4, 6, 0.12, 2.5, 0xd5e9f6],
-        [x + 10 - n % 3 * 4, 0, z - 6, 2.8, 0.1, 2.8, 0xa4c4e2]);
-    }
-  }
-  for (const side of [-1, 1]) {
-    const x = (half + 3) * side;
-    blocks.push([side * 19, 0, 0, 1.6, 0.28, span, 0x789ec7],
-      [x, 0, 0, 6, 6, span, 0x4a6587], [x, 3.5, 0, 6.3, 1.6, span, snow],
-      [x, 10, 0, 2, 2.5, span, slate], [x, 11.5, 0, 2.4, 1, span, 0xc1d8f6]);
-    for (let j = -2; j < 2; j++) {
-      const z = j * 48;
-      blocks.push([side * 19, 0.16, z, 2.3, 0.2, 20, 0xf7fcff],
-        [x, 7, z, 5, 14, 5, slate], [x, 14, z, 6, 2, 6, snow]);
-    }
-    if (zone === 1) {
-      grotto(blocks, lights, side, 3 * index + side);
-      blocks.push([x, 21, 48, 4, 24, 4, 0x402e69], [x, 35, 48, 9, 9, 8, 0x54fbec, Math.PI / 4]);
-      lights.push([x, 35, 53, 44, 44, 1, 0x42ebff]);
-      continue;
-    }
-    const z = 48;
-    blocks.push([x, 17, z, 4, 34, 4, slate], [x, 20, z, 5, 2, 5, 0xbc7841],
-      [x, 32, z, 9, 3, 9, 0x493441], [x, 38, z, 7, 10, 7, gold],
-      [x, 39, z, 7.2, 5, 7.2, 0xffefab], [x, 44, z, 11, 2, 11, slate],
-      [x, 46, z, 11.4, 2.5, 11.4, snow], [x, 48, z, 6, 2, 6, snow]);
-    lights.push([x, 38, z + 4, 38, 38, 1, 0xff8f29]);
-    if (zone === 2) {
-      skyport(blocks, lights, side, 3 * index + side);
-      continue;
-    }
-    // Snow banks at different heights, with occasional warm windows.
-    const n = index * 3 + side + 1;
-    const y = -12 - (n % 4) * 7;
-    blocks.push([side * 193, y - 46, 0, 224, 92, span, 0x435778],
-      [side * 193, y, 0, 224, 9, span, 0x9cbbdb]);
-    for (let i = 0; i < 4; i++) {
-      pine(blocks, side * (155 + (i * 29 + n * 7) % 72), y, i * 49 - 72, 82 + (n * 13 + i * 37) % 75);
-    }
-    if (side === (index % 2 === 0 ? -1 : 1)) {
-      cottage(blocks, side * 121, y + 4, -24);
-    } else {
-      pine(blocks, side * 110, y, -34, 75 + n % 5 * 8);
-    }
-    pine(blocks, side * (96 + n % 4 * 8), y, 54, 54 + n % 4 * 12);
-  }
-  return { blocks, lights };
+  const texture = new DataTexture(data, 16, 16);
+  texture.magFilter = texture.minFilter = NearestFilter;
+  texture.needsUpdate = true;
+  return texture;
 }
 
 export function obstacle(kind: Obstacle): Block[] {
@@ -151,14 +80,30 @@ export function createBridge(scene: Scene, reduced: boolean) {
   box.setAttribute('color', new Float32BufferAttribute(colors, 3));
   const plane = new PlaneGeometry();
   const solid = new MeshBasicMaterial({ vertexColors: true });
+  const scenery = new MeshBasicMaterial({ vertexColors: true, map: grain() });
+  const gallery = new Map<number, Mesh<PlaneGeometry, MeshBasicMaterial>>();
+  const loader = new TextureLoader();
+  function painting(index: number, side: number) {
+    let panel = gallery.get(index);
+    if (!panel) {
+      const texture = loader.load(paintings[index]);
+      texture.colorSpace = SRGBColorSpace;
+      panel = new Mesh(plane, new MeshBasicMaterial({ map: texture }));
+      panel.rotation.y = -side * Math.PI / 2;
+      panel.scale.set(100, 56.25, 1);
+      gallery.set(index, panel);
+      root.add(panel);
+    }
+    return panel;
+  }
   const glow = new MeshBasicMaterial({
     transparent: true, opacity: 0.72, depthWrite: false, map: halo(), blending: AdditiveBlending, fog: false,
   });
   const matrix = new Matrix4();
   const color = new Color();
   const meshes: InstancedMesh[] = [];
-  function batch(capacity: number, light = false) {
-    const mesh = new InstancedMesh(light ? plane : box, light ? glow : solid, capacity);
+  function batch(capacity: number, material = solid, geometry: BoxGeometry | PlaneGeometry = box) {
+    const mesh = new InstancedMesh(geometry, material, capacity);
     mesh.count = 0;
     meshes.push(mesh);
     root.add(mesh);
@@ -177,39 +122,66 @@ export function createBridge(scene: Scene, reduced: boolean) {
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
   }
-  const spans = Array.from({ length: 7 }, () => ({
-    stones: batch(256), lamps: batch(18, true), section: -1,
+  function fade(material: MeshBasicMaterial, opacity: number) {
+    if (material.transparent !== (opacity < 1)) {
+      material.transparent = opacity < 1;
+      material.needsUpdate = true;
+    }
+    material.opacity = opacity;
+  }
+  // One span behind the camera, the current one and four toward the horizon.
+  const spans = Array.from({ length: 6 }, () => ({
+    stones: batch(maxBlocks, scenery.clone()), lamps: batch(maxLights, glow.clone(), plane), section: NaN,
+    gallery: null as number | null, daily: false,
   }));
   const shapes = { fence: obstacle('fence'), arch: obstacle('arch'), crate: obstacle('crate') };
   const props = batch(640);
-  const gleams = batch(96, true);
+  const gleams = batch(96, glow, plane);
   props.frustumCulled = gleams.frustumCulled = false;
   const fog = scene.fog;
-  const haze = new Fog(0x96b5d4, 180, sight * metre);
+  const haze = new Fog(0xd6cbd1, 230, sight * metre * 1.28);
   scene.fog = haze;
   scene.add(root);
 
   function draw(run: Run, intro: number) {
     const reveal = MathUtils.smoothstep(intro, 0.2, 0.94);
     const travel = run.distance * metre;
-    const loop = spans.length * span;
     const y = floor - 46 * (1 - reveal);
     root.visible = intro > 0.18;
-    haze.color.setHex([0x96b5d4, 0x674a99, 0xedb790][run.zone]);
-    spans.forEach((part, i) => {
+    const { place, next, mix } = run.location;
+    haze.color.setHex(place.fog).lerp(color.setHex(next.fog), mix);
+    const first = Math.floor(run.distance / sectionLength) - 1;
+    gallery.forEach(panel => { panel.visible = false; });
+    for (let index = first; index < first + spans.length; index++) {
+      const part = spans[(index + spans.length) % spans.length];
       const { stones, lamps } = part;
-      const z = ((travel + i * span + loop - span) % loop) - loop + span;
-      const index = Math.max(0, Math.round((travel - z) / span));
-      if (index !== part.section) {
+      const z = travel - (index + 0.5) * span;
+      if (index !== part.section || part.daily !== !!run.day) {
         part.section = index;
-        const { blocks, lights } = bridgeSpan(index);
-        upload(stones, blocks);
-        upload(lamps, lights);
+        part.daily = !!run.day;
+        const section = bridgeSpan(index, part.daily);
+        part.gallery = section.gallery;
+        upload(stones, section.blocks);
+        upload(lamps, section.lights);
       }
+      // Fade out distant geometry against the actual skyline. The glow uses
+      // additive blending, so it needs to disappear sooner than the buildings.
+      lamps.material.opacity = 0.6 * (1 - MathUtils.smoothstep(-z, span, span * 2.7));
+      fade(stones.material, 1 - MathUtils.smoothstep(-z, span * 3, span * 4.5));
+      stones.visible = stones.material.opacity > 0;
+      lamps.visible = lamps.material.opacity > 0;
       const height = y - Math.max(0, -z * 0.3) * (1 - reveal);
       stones.position.set(0, height, z);
       lamps.position.copy(stones.position);
-    });
+      if (part.gallery !== null) {
+        for (const side of [-1, 1]) {
+          const panel = painting(part.gallery * 2 + Number(side > 0), side);
+          panel.position.set(side * 107, height + 68, z + 10);
+          panel.visible = stones.visible;
+          fade(panel.material, stones.material.opacity);
+        }
+      }
+    }
     props.count = gleams.count = 0;
     props.visible = gleams.visible = reveal > 0.8;
     for (const item of run.items) {
@@ -288,15 +260,22 @@ export function createBridge(scene: Scene, reduced: boolean) {
     }
     if (run.day && dailyLength - run.distance < sight) {
       const z = travel - dailyLength * metre;
+      for (const side of [-1, 1]) {
+        const x = side * 70;
+        add(props, x, floor + 30, z, 3, 68, 3, slate);
+        add(props, x, floor + 65, z, 5, 5, 5, 0xffcc60);
+        add(props, x + side * 13, floor + 53, z, 25, 16, 2, 0xb51c31);
+        add(props, x + side * 13, floor + 53, z + 1, 8, 8, 1, 0xffdc72, Math.PI / 4);
+      }
       for (let i = -9; i <= 9; i++) {
         for (const j of [0, 1]) add(props, i * 6, floor + 0.3, z + 6 * j, 6, 0.25, 6, (i + j) % 2 ? 0xffffff : 0x27324c);
       }
     }
-    if (!reduced) {
+    if (!reduced && (place.id === 'pass' || place.id === 'watch')) {
       for (let i = 0; i < 84; i++) {
         const z = (i * 71 + travel) % 500 - 440;
         const cy = (i * 59 - run.time * 9 % 130 + 130) % 130;
-        add(props, i * 113 % 390 - 195, cy + y, z, 0.57, 0.57, 0.57, run.zone === 1 ? 0x9afffa : 0xffffff);
+        add(props, i * 113 % 390 - 195, cy + y, z, 0.57, 0.57, 0.57, 0xffffff);
       }
     }
     for (const mesh of [props, gleams]) {
@@ -310,9 +289,20 @@ export function createBridge(scene: Scene, reduced: boolean) {
       scene.fog = fog;
       scene.remove(root);
       meshes.forEach(mesh => mesh.dispose());
+      for (const { stones, lamps } of spans) {
+        stones.material.dispose();
+        lamps.material.dispose();
+      }
       box.dispose();
       plane.dispose();
       solid.dispose();
+      scenery.map?.dispose();
+      scenery.dispose();
+      gallery.forEach(panel => {
+        panel.material.map?.dispose();
+        panel.material.dispose();
+      });
+      gallery.clear();
       glow.map?.dispose();
       glow.dispose();
     },
