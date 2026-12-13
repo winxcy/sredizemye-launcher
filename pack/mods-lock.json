@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-13T06:48:06.676Z",
+  "generatedAt": "2026-12-13T09:14:57.661Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -205,6 +205,16 @@
         ]
       },
       {
+        "path": "mods/exposure-neoforge-1.21.1-1.9.21.jar",
+        "policy": "managed",
+        "size": 2206630,
+        "sha256": "4d8bbb335523e10fd2d11eeaac3a0356c8c542f61620d5853b2ddfbe39c4276a",
+        "sha1": "6964c32c57f27297d2d773b2ff6d43b3807fa32a",
+        "urls": [
+          "https://cdn.modrinth.com/data/hB899VmG/versions/tjX0GpFW/exposure-neoforge-1.21.1-1.9.21.jar"
+        ]
+      },
+      {
         "path": "mods/fancymenu_neoforge_3.11.0_MC_1.21.1.jar",
         "policy": "managed",
         "size": 37849270,
@@ -303,6 +313,16 @@
         "sha1": "d79a687e210fa889a62d5b282ad4e48604d9732d",
         "urls": [
           "https://cdn.modrinth.com/data/VeDZqxHa/versions/UFlwCsft/loconautics-0.1.4BETA.jar"
+        ]
+      },
+      {
+        "path": "mods/lootr-neoforge-1.21.1-1.11.38.127.jar",
+        "policy": "managed",
+        "size": 1075929,
+        "sha256": "5c74de4709d1c13b25880fdd241a89d5d9f331346d20edc76f80ccd4d99dc66c",
+        "sha1": "7a305b581abd90e1a8b7c1bb5eb4511d2653aa58",
+        "urls": [
+          "https://cdn.modrinth.com/data/EltpO5cN/versions/SPOrIzX8/lootr-neoforge-1.21.1-1.11.38.127.jar"
         ]
       },
       {
