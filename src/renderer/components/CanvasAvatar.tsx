@@ -1,12 +1,18 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { PlayerObject } from 'skinview3d';
-import { loadSkinToCanvas } from 'skinview-utils';
+import { loadCapeToCanvas, loadSkinToCanvas } from 'skinview-utils';
 import { PerspectiveCamera, Vector3 } from 'three';
 import type { JointName } from '../utils/avatar-reaction';
 import { attachHomeAvatar } from '../utils/home-avatar';
+import { Runner, type Session } from '../runner/Runner';
+import { canvasRunView } from '../runner/canvas-view';
+import type { RunView } from '../runner/view';
 
 interface Props {
   src?: string;
+  capeSrc?: string;
+  run?: Session;
+  onRun?: (origin: DOMRect) => void;
   fallback: string;
   model: 'classic' | 'slim';
   paused: boolean;
@@ -15,16 +21,19 @@ interface Props {
 
 // Low-cost front sprites for machines where WebGL context creation fails.
 // Reuse the same joints, hit testing, pointer capture and motion preferences.
-export function CanvasAvatar({ src, model, fallback, paused, reduced }: Props) {
+export function CanvasAvatar({ src, capeSrc, model, fallback, paused, reduced, run, onRun }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   const controller = useRef<ReturnType<typeof attachHomeAvatar> | null>(null);
+  const createView = useRef<((origin: DOMRect) => RunView) | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = ref.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
     const skinCanvas = document.createElement('canvas');
+    const cape = document.createElement('canvas');
     const player = new PlayerObject();
+    player.backEquipment = null;
     player.skin.visible = false;
     const camera = new PerspectiveCamera(33, 1);
     camera.position.z = 4.5 + 16.5 / Math.tan(33 * Math.PI / 360) / 0.74;
@@ -71,8 +80,17 @@ export function CanvasAvatar({ src, model, fallback, paused, reduced }: Props) {
         ctx.fillRect(x, y - 12, 6, 16);
         ctx.fillRect(x, y + 8, 6, 6);
       }
-    });
+    }, onRun);
+    createView.current = origin => canvasRunView(ctx, player, skinCanvas, cape, camera, origin);
     controller.current = view;
+    const capeImage = new Image();
+    capeImage.onload = () => {
+      try {
+        loadCapeToCanvas(cape, capeImage);
+        player.backEquipment = 'cape';
+      } catch { player.backEquipment = null; }
+    };
+    if (capeSrc) capeImage.src = capeSrc;
     const img = new Image();
     img.onload = () => {
       try {
@@ -88,15 +106,22 @@ export function CanvasAvatar({ src, model, fallback, paused, reduced }: Props) {
     img.src = src || fallback;
     return () => {
       img.onload = img.onerror = null;
+      capeImage.onload = null;
+      createView.current = null;
       controller.current = null;
       view.dispose();
     };
-  }, [src, model, fallback]);
+  }, [src, model, fallback, capeSrc, onRun]);
 
-  useEffect(() => {
-    controller.current?.configure(paused, reduced);
-  }, [paused, reduced, src, model, fallback]);
+  useLayoutEffect(() => {
+    controller.current?.configure(paused, reduced, Boolean(run));
+  }, [paused, reduced, src, model, fallback, capeSrc, onRun, Boolean(run)]);
 
-  return <canvas ref={ref} width={500} height={500} className="home-avatar" role="button" tabIndex={paused ? -1 : 0}
-    aria-label="Персонаж в 2D. Нажмите для реакции" aria-disabled={paused}/>;
+  return <>
+    <canvas ref={ref} width={500} height={500} className={run ? 'home-avatar in-run' : 'home-avatar'}
+      role="button" tabIndex={paused ? -1 : 0} aria-disabled={paused} aria-hidden={Boolean(run)}
+      title={run ? undefined : 'Двойной клик — забег · Один клик — реакция'}
+      aria-label="Персонаж в 2D. Двойной клик или Enter — начать забег. Пробел — реакция"/>
+    {run && <Runner session={run} reduced={reduced} createView={() => createView.current!(run.origin)}/>}
+  </>;
 }

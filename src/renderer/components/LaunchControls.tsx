@@ -42,7 +42,6 @@ interface Props {
   onPlay: () => void;
   onOptions: () => void;
   onLogs: () => void;
-  onMiniGame?: () => void;
   retry: boolean;
   action: string;
   headline: string;
@@ -52,7 +51,7 @@ interface Props {
 
 export function LaunchControls({
   progress, opening, running, busy, checking, confirmKill, setConfirmKill, onError, onPlay, onLogs, onOptions,
-  onMiniGame, retry, action, headline, detail, mode,
+  retry, action, headline, detail, mode,
 }: Props) {
   if (busy || running || opening) {
     return (
@@ -61,8 +60,6 @@ export function LaunchControls({
           <div role="status" className="running"><Gamepad2 size={19}/>Игра запущена</div>
         )}
         <div className="activity-actions">
-          {onMiniGame && !confirmKill && <button type="button" onClick={onMiniGame}
-            className="mc-btn-matte flex items-center gap-2" title="Мини-игра на время загрузки"><Gamepad2 size={16}/>Блок-экспресс</button>}
           {running ? confirmKill ? <>
             <span>Закрыть принудительно?</span>
             <button type="button" className="mc-btn-danger" onClick={() => {

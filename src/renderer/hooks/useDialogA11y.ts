@@ -41,7 +41,8 @@ export function useDialogA11y(
 
     const focusInitial = () => {
       const preferred = initialFocusRefHolder.current?.current;
-      if (preferred && preferred.offsetParent !== null) {
+      // A visible fixed-position surface has no offsetParent in Chromium.
+      if (preferred && preferred.getClientRects().length) {
         preferred.focus();
         return;
       }
@@ -78,7 +79,7 @@ export function useDialogA11y(
         const active = document.activeElement as HTMLElement | null;
 
         if (e.shiftKey) {
-          if (!active || active === first || !container.contains(active)) {
+          if (!active || active === container || active === first || !container.contains(active)) {
             e.preventDefault();
             last.focus();
           }

@@ -93,6 +93,10 @@ export function createAvatarStage(viewer: SkinViewer) {
   scene.add(stage);
 
   function update(motion: AvatarReaction, anger: number, reduced: boolean) {
+    ledge.visible = true;
+    ledge.position.y = 0;
+    shadow.position.z = 0;
+    shadow.scale.setScalar(1);
     const hit = motion.contact;
     shadow.position.x = Math.max(-4, Math.min(4, player.position.x * 0.65));
     shadow.material.opacity = 0.83 / (1 + Math.max(0, player.position.y) * 0.24);
@@ -122,6 +126,16 @@ export function createAvatarStage(viewer: SkinViewer) {
 
   return {
     update,
+    run(progress: number, height: number) {
+      mark.visible = false;
+      for (const spark of sparks) spark.visible = false;
+      ledge.visible = progress < 0.96;
+      ledge.position.y = -Math.max(0, progress - 0.7) * 18;
+      shadow.position.x = player.position.x;
+      shadow.position.z = player.position.z;
+      shadow.material.opacity = 0.76 / (1 + height);
+      shadow.scale.setScalar(1 + height * 0.25);
+    },
     dispose() {
       scene.remove(stage);
       ledge.dispose();

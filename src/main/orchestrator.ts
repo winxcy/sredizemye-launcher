@@ -43,6 +43,7 @@ import { PackSyncer } from './sync/pack-syncer';
 import { ensureServerEntryName } from './sync/servers-dat';
 import { JavaRuntimeManager } from './runtime/java-manager';
 import { validateCustomJvmArgs, XmclGameEngine } from './runtime/xmcl-engine';
+import { runnerBoard } from './runner-board';
 import { readFriends } from './friends';
 import { pingMinecraftServer } from './network/server-ping';
 import { Ed25519LauncherUpdater } from './updater/ed25519-updater';
@@ -1038,6 +1039,13 @@ export class LauncherOrchestrator {
 
     this.emitState();
     return this.getBootstrapState();
+  }
+
+  async runnerBoard(replay?: string) {
+    if (replay !== undefined && (this.isBusy || this.applyingLauncherUpdate || this.currentGameProc)) {
+      return { error: 'Во время запуска Minecraft отправка недоступна.' };
+    }
+    return runnerBoard(this.activeManifest?.server ?? DEFAULT_SERVER, this.auth, this.getFriends(), replay);
   }
 
   getFriends() {

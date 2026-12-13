@@ -16,6 +16,7 @@ interface Press {
 export function attachHomeAvatar(
   viewer: Pick<SkinViewer, 'canvas' | 'camera' | 'playerObject' | 'skinCanvas'>,
   render: (motion: AvatarReaction, gaze: Gaze, reduced: boolean) => void,
+  onRun?: (origin: DOMRect) => void,
 ) {
   const { canvas, camera, playerObject: player, skinCanvas } = viewer;
   const ray = new Raycaster();
@@ -23,6 +24,9 @@ export function attachHomeAvatar(
   let motion = new AvatarReaction(camera.position.z);
   let press: Press | null = null;
   let paused = true;
+  let running = false;
+  let tap: { time: number; x: number; y: number } | null = null;
+  let pokeTimer = 0;
   let reduced = false;
   let frame = 0;
   let last = 0;
@@ -70,6 +74,8 @@ export function attachHomeAvatar(
     canvas.style.cursor = '';
   }
   function cancel() {
+    window.clearTimeout(pokeTimer);
+    tap = null;
     motion.drop();
     motion.idle.relax();
     release();
@@ -78,7 +84,7 @@ export function attachHomeAvatar(
     cancel();
     window.clearTimeout(resetTimer);
     motion = new AvatarReaction(camera.position.z);
-    draw(0);
+    if (!running) draw(0);
   }
   function react(hit: Contact) {
     motion.poke(hit);
@@ -93,7 +99,8 @@ export function attachHomeAvatar(
   function down(event: PointerEvent) {
     if (paused || press || event.button !== 0 || !event.isPrimary) return;
     const hit = pick(event);
-    if (!hit) return;
+    if (!hit) { tap = null; return; }
+    window.clearTimeout(pokeTimer);
     event.preventDefault();
     hover = null;
     canvas.setPointerCapture(event.pointerId);
@@ -124,9 +131,27 @@ export function attachHomeAvatar(
   function up(event: PointerEvent) {
     if (!press || press.id !== event.pointerId) return;
     move(event);
-    if (press.moved) motion.drop();
-    else react(press.hit);
+    const { moved, hit } = press;
     release();
+    if (moved) {
+      tap = null;
+      motion.drop();
+    } else if (onRun && tap && event.timeStamp - tap.time <= 450 &&
+      Math.hypot(event.clientX - tap.x, event.clientY - tap.y) <= (event.pointerType === 'touch' ? 24 : 10)) {
+      startRun();
+    } else {
+      tap = { time: event.timeStamp, x: event.clientX, y: event.clientY };
+      // Keep the limb under the cursor for the second click, without playing
+      // a flinch or flashing the anger mark during the turn.
+      if (onRun) pokeTimer = window.setTimeout(() => react(hit), 220);
+      else react(hit);
+    }
+  }
+  function startRun() {
+    window.clearTimeout(pokeTimer);
+    tap = null;
+    canvas.focus({ preventScroll: true });
+    onRun?.(canvas.getBoundingClientRect());
   }
   function lost(event: PointerEvent) {
     if (press?.id === event.pointerId) cancel();
@@ -139,6 +164,7 @@ export function attachHomeAvatar(
     if (paused || event.target !== canvas || !['Enter', ' '].includes(event.key)) return;
     event.preventDefault();
     if (event.repeat || press) return;
+    if (event.key === 'Enter' && onRun && player.skin.visible) return startRun();
     const local = new Vector3(0, 4, 4);
     react({ joint: 'head', local, world: player.skin.head.localToWorld(local.clone()) });
   }
@@ -160,8 +186,9 @@ export function attachHomeAvatar(
       }
       reset();
     },
-    configure(stop: boolean, lowMotion: boolean) {
-      paused = stop;
+    configure(stop: boolean, lowMotion: boolean, inRun = false) {
+      running = inRun;
+      paused = stop || running;
       reduced = lowMotion;
       cancelAnimationFrame(frame);
       last = 0;
@@ -171,6 +198,7 @@ export function attachHomeAvatar(
     dispose() {
       release();
       cancelAnimationFrame(frame);
+      window.clearTimeout(pokeTimer);
       window.clearTimeout(resetTimer);
       canvas.removeEventListener('pointerdown', down);
       canvas.removeEventListener('pointerup', up);

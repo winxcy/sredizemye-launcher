@@ -61,9 +61,6 @@ const ContentBrowserPanel = React.lazy(() =>
 const AdminPanel = React.lazy(() =>
   import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })),
 );
-const BlockExpressModal = React.lazy(() =>
-  import('./components/BlockExpressModal').then((m) => ({ default: m.BlockExpressModal })),
-);
 const ScreenshotGalleryModal = React.lazy(() =>
   import('./components/ScreenshotGalleryModal').then((m) => ({
     default: m.ScreenshotGalleryModal,
@@ -155,7 +152,7 @@ export const App: React.FC = () => {
   const [displacedExpanded, setDisplacedExpanded] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const [mapState, setMapState] = useState<MapViewState>({ loading: false, error: null });
-  const [miniGameOpen, setMiniGameOpen] = useState(false);
+  const [runOrigin, setRunOrigin] = useState<DOMRect | null>(null);
   const [voiceState, setVoiceState] = useState<VoiceBridgeState>({
     status: 'disconnected',
     error: null,
@@ -178,11 +175,6 @@ export const App: React.FC = () => {
   const logsOpenRef = useRef(false);
   const logsFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-
-  const handleOpenMiniGame = useCallback(() => {
-    setPanel(null);
-    setMiniGameOpen(true);
-  }, []);
 
   const manifestStats = useMemo(() => {
     const m = state?.activeManifest;
@@ -310,7 +302,7 @@ export const App: React.FC = () => {
       }
       const started = st.isGameRunning && !wasGameRunningRef.current;
       if (started) setPanel(open => open === 'launch' ? null : open);
-      if (st.lastCrash || (st.isGameWindowReady && !wasWindowReadyRef.current)) setMiniGameOpen(false);
+      if (st.lastCrash || (st.isGameWindowReady && !wasWindowReadyRef.current)) setRunOrigin(null);
       setWorkspace(page => {
         if (started && (page === 'map' || page === 'voice')) return 'home';
         if (page === 'voice' && !isVoiceBridgeAllowedAccount(st.account)) return 'home';
@@ -423,7 +415,7 @@ export const App: React.FC = () => {
     Boolean(people) ||
     perfReportOpen ||
     loginOpen ||
-    miniGameOpen ||
+    Boolean(runOrigin) ||
     screenshotsOpen;
   // Let the player finish editing before presenting a crash. Only one dialog should own Escape.
   const anyModalOpen = playerDialogOpen || Boolean(state?.lastCrash);
@@ -457,7 +449,6 @@ export const App: React.FC = () => {
     applyingUpdate ||
     (progress.stage !== 'idle' && progress.stage !== 'error' && progress.stage !== 'running');
   const isPreparingGame = isBusy || (Boolean(state?.isGameRunning) && !state?.isGameWindowReady);
-  const showSkinGameHint = isPreparingGame && !miniGameOpen && !applyingUpdate;
 
   const openLoginDialog = useCallback(
     (opts?: { continueToPlay?: boolean; username?: string; notice?: string | null }) => {
@@ -772,7 +763,6 @@ export const App: React.FC = () => {
     <LaunchControls progress={progress} opening={openingGame} busy={isBusy} running={state.isGameRunning}
       checking={checkingUpdates} confirmKill={confirmKill} setConfirmKill={setConfirmKill}
       onError={showToast} onLogs={() => setLogsOpen(true)}
-      onMiniGame={showSkinGameHint ? handleOpenMiniGame : undefined}
       onPlay={needsDownloadRetry ? handleCheckUpdates : handlePlayClick} onOptions={() => setPanel('launch')}
       retry={needsDownloadRetry} action={primaryCtaLabel} headline={statusHeadline}
       mode={ready ? (state.settings.quickPlayOnLaunch ? 'server' : 'menu') : undefined}
@@ -953,7 +943,12 @@ export const App: React.FC = () => {
                   {launchControls}
                 </div>
                 <Suspense fallback={null}>
-                  <SkinViewer3D home width={500} height={500} paused={pauseHeavyVisuals}
+                  <SkinViewer3D home width={500} height={500}
+                    paused={anyModalOpen || !windowActive || applyingUpdate || (state.isGameRunning && !openingGame)}
+                    onRun={setRunOrigin}
+                    run={runOrigin ? { origin: runOrigin, onClose: () => setRunOrigin(null),
+                      account: state.account,
+                      progress: isPreparingGame ? progress : undefined, opening: openingGame, isMac } : undefined}
                     skinDataUrl={state.account?.skinDataUrl} capeDataUrl={state.account?.capeDataUrl}
                     model={state.account?.skinModel ?? 'classic'}/>
                 </Suspense>
@@ -973,7 +968,7 @@ export const App: React.FC = () => {
       {panel === 'profile' && state.account && (
         <AccountPanel account={state.account} locked={operationsLocked} refreshing={refreshingSkin}
           paused={pauseAnimations} onClose={closePanel} onRefresh={handleRefreshSkin} onLogout={handleLogout}
-          onMiniGame={handleOpenMiniGame} onError={showToast}/>
+          onError={showToast}/>
       )}
       {panel === 'help' && (
         <HelpPanel locked={operationsLocked} version={state.appVersion} checking={checkingUpdates}
@@ -1245,22 +1240,6 @@ export const App: React.FC = () => {
             onToast={showToast}
           />
         </Suspense>
-      )}
-
-      {miniGameOpen && (
-        <ErrorBoundary scope="panel" onReset={() => setMiniGameOpen(false)}>
-          <Suspense fallback={null}>
-            <BlockExpressModal
-              open={miniGameOpen}
-              onClose={() => setMiniGameOpen(false)}
-              progress={progress}
-              isPreparingGame={isPreparingGame}
-              skinDataUrl={state.account?.skinDataUrl}
-              capeDataUrl={state.account?.capeDataUrl}
-              skinModel={state.account?.skinModel ?? 'classic'}
-            />
-          </Suspense>
-        </ErrorBoundary>
       )}
 
       {screenshotsOpen && (

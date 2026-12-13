@@ -30,6 +30,7 @@ const api: SredizemyeApi = {
   updateSettings: (patch: Partial<LauncherSettings>) => ipcRenderer.invoke('launcher:updateSettings', patch),
   selectProfile: (profileId: string) => ipcRenderer.invoke('launcher:selectProfile', profileId),
   checkForUpdates: () => ipcRenderer.invoke('launcher:checkForUpdates'),
+  runnerBoard: (replay) => ipcRenderer.invoke('launcher:runnerBoard', replay),
   getFriends: () => ipcRenderer.invoke('launcher:getFriends'),
   pingServer: () => ipcRenderer.invoke('launcher:pingServer'),
   play: () => ipcRenderer.invoke('launcher:play'),

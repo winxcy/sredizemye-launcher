@@ -712,6 +712,7 @@ if (!gotSingleLock) {
     );
     handleTrusted('launcher:selectProfile', (id) => orchestrator!.selectProfile(String(id)));
     handleTrusted('launcher:checkForUpdates', () => orchestrator!.checkForUpdates());
+    handleTrusted('launcher:runnerBoard', (replay) => orchestrator!.runnerBoard(replay as string | undefined));
     handleTrusted('launcher:getFriends', () => orchestrator!.getFriends());
     handleTrusted('launcher:pingServer', () => orchestrator!.pingServer());
     handleTrusted('launcher:play', () => orchestrator!.play());

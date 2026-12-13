@@ -1,6 +1,6 @@
 import { lazy, Suspense, useRef, useState, type ReactNode } from 'react';
 import {
-  Activity, Check, ChevronRight, ExternalLink, FileArchive, FolderOpen, Gamepad2, Globe2,
+  Activity, Check, ChevronRight, ExternalLink, FileArchive, FolderOpen, Globe2,
   LogOut, Monitor, Play, Palette, RefreshCw, ShieldCheck, Terminal, X, Wrench,
 } from 'lucide-react';
 import type { AccountProfile, AppBootstrapState } from '../../shared/types';
@@ -30,9 +30,9 @@ export function Panel({ name, title, onClose, children }: {
   );
 }
 
-export function AccountPanel({ account, locked, refreshing, paused, onClose, onRefresh, onLogout, onMiniGame, onError }: {
+export function AccountPanel({ account, locked, refreshing, paused, onClose, onRefresh, onLogout, onError }: {
   account: AccountProfile; locked: boolean; refreshing: boolean; paused: boolean;
-  onClose: () => void; onRefresh: () => void; onLogout: () => void; onMiniGame: () => void; onError: (message: string) => void;
+  onClose: () => void; onRefresh: () => void; onLogout: () => void; onError: (message: string) => void;
 }) {
   const [confirm, setConfirm] = useState(false);
   return (
@@ -42,7 +42,7 @@ export function AccountPanel({ account, locked, refreshing, paused, onClose, onR
           <SkinLandscape/>
           <Suspense fallback={<PlayerHeadAvatar name={account.username} skin={account.skinDataUrl} size={65}/>}>
             <SkinViewer3D skinDataUrl={account.skinDataUrl} capeDataUrl={account.capeDataUrl}
-              model={account.skinModel ?? 'classic'} width={170} height={215} paused={paused} onDoubleClick={onMiniGame}/>
+              model={account.skinModel ?? 'classic'} width={170} height={215} paused={paused}/>
           </Suspense>
         </div>
         <div className="profile-actions">
@@ -55,7 +55,6 @@ export function AccountPanel({ account, locked, refreshing, paused, onClose, onR
           <button type="button" className="quick-action" disabled={refreshing} onClick={onRefresh}>
             <RefreshCw className={refreshing ? 'animate-spin' : ''}/>{refreshing ? 'Обновляем…' : 'Обновить скин'}
           </button>
-          <button type="button" className="quick-action" onClick={onMiniGame}><Gamepad2/>Блок-экспресс</button>
           <div className="panel-rule"/>
           {confirm && !locked ? <div className="flex gap-2">
             <button type="button" className="mc-btn-danger py-2 px-3 text-xs" onClick={onLogout}>Выйти</button>

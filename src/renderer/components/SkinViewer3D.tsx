@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { SkinViewer } from 'skinview3d';
 import { createDefaultRangerSkinDataUrl } from '../utils/minecraft-skin-sprites';
 import { attachAvatarMotion, AvatarMotion } from '../utils/avatar-motion';
@@ -6,6 +6,8 @@ import { createAvatarStage } from '../utils/avatar-stage';
 import { CanvasAvatar } from './CanvasAvatar';
 import { attachHomeAvatar } from '../utils/home-avatar';
 import { prepareEyes } from '../utils/avatar-eyes';
+import { Runner, type Session } from '../runner/Runner';
+import { createRunView } from '../runner/view';
 
 interface Props {
   skinDataUrl?: string;
@@ -15,7 +17,8 @@ interface Props {
   height?: number;
   paused?: boolean;
   home?: boolean;
-  onDoubleClick?: () => void;
+  onRun?: (origin: DOMRect) => void;
+  run?: Session;
 }
 
 let cachedFallbackSkin: string | null = null;
@@ -30,8 +33,7 @@ const Fallback2DHead: React.FC<{
   skinSrc: string;
   width: number;
   height: number;
-  onDoubleClick?: () => void;
-}> = ({ skinSrc, width, height, onDoubleClick }) => {
+}> = ({ skinSrc, width, height }) => {
   const headCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -61,9 +63,7 @@ const Fallback2DHead: React.FC<{
   return (
     <div
       style={{ width, height }}
-      onDoubleClick={onDoubleClick}
-      title="2× клик — мини-игра"
-      className="flex flex-col items-center justify-center gap-2 text-center p-3 cursor-pointer"
+      className="flex flex-col items-center justify-center gap-2 text-center p-3"
     >
       <canvas
         ref={headCanvasRef}
@@ -85,10 +85,12 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
   height = 200,
   paused = false,
   home = false,
-  onDoubleClick,
+  onRun,
+  run,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewerRef = useRef<SkinViewer | null>(null);
+  const stageRef = useRef<ReturnType<typeof createAvatarStage> | null>(null);
   const homeRef = useRef<ReturnType<typeof attachHomeAvatar> | null>(null);
   const skinLoadGenRef = useRef(0);
   const capeLoadGenRef = useRef(0);
@@ -109,7 +111,7 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
   }, []);
 
   // Create WebGL SkinViewer only on mount or canvas dimension changes
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -130,12 +132,13 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
       viewer.controls.enableZoom = false;
       viewer.controls.enablePan = false;
       const stage = home ? createAvatarStage(viewer) : null;
+      stageRef.current = stage;
       if (stage) {
         homeRef.current = attachHomeAvatar(viewer, (motion, gaze, reduced) => {
           eyesRef.current?.(gaze);
           stage.update(motion, gaze.anger ?? 0, reduced);
           viewer.render();
-        });
+        }, onRun);
       }
       viewerRef.current = viewer;
       lastAppliedSkinRef.current = null;
@@ -145,6 +148,7 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
         homeRef.current?.dispose();
         homeRef.current = null;
         stage?.dispose();
+        stageRef.current = null;
         eyesRef.current = null;
         skinLoadGenRef.current++;
         capeLoadGenRef.current++;
@@ -157,7 +161,7 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
       setWebglFailed(true);
       return undefined;
     }
-  }, [width, height, home]);
+  }, [width, height, home, onRun]);
 
   // Use the viewer's own frame clock so gaze, joints and rendering pause together.
   useEffect(() => {
@@ -175,17 +179,17 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
     return () => viewer.controls.removeEventListener('change', render);
   }, [reducedMotion, webglFailed, width, height, home]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || webglFailed) return;
     if (home) {
-      homeRef.current?.configure(paused, reducedMotion);
+      homeRef.current?.configure(paused, reducedMotion, Boolean(run));
       return;
     }
     viewer.controls.enabled = !paused;
     viewer.renderPaused = paused || reducedMotion;
     if (viewer.renderPaused) viewer.render();
-  }, [paused, reducedMotion, webglFailed, width, height, home]);
+  }, [paused, reducedMotion, webglFailed, width, height, home, Boolean(run)]);
 
   // Load skin once per unique (src, model) without double-loading on mount
   useEffect(() => {
@@ -242,14 +246,20 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
   }, [capeDataUrl, webglFailed, width, height, home]);
 
   if (home && webglFailed) {
-    return <CanvasAvatar src={skinDataUrl} fallback={getFallbackSkin()} model={model} paused={paused} reduced={reducedMotion}/>;
+    return <CanvasAvatar src={skinDataUrl} capeSrc={capeDataUrl} fallback={getFallbackSkin()} model={model}
+      paused={paused} reduced={reducedMotion} onRun={onRun} run={run}/>;
   }
   if (home) {
-    return (
-      <canvas ref={canvasRef} className="home-avatar" role="button" tabIndex={paused ? -1 : 0}
-        aria-label={reducedMotion ? 'Персонаж. Нажмите для реакции' : 'Персонаж. Нажмите для реакции или потяните мышью'}
-        aria-disabled={paused}/>
-    );
+    return <>
+      <canvas ref={canvasRef} className={run ? 'home-avatar in-run' : 'home-avatar'}
+        role="button" tabIndex={paused ? -1 : 0} aria-disabled={paused} aria-hidden={Boolean(run)}
+        title={run ? undefined : 'Двойной клик — забег · Один клик — реакция'}
+        aria-label="Персонаж. Двойной клик или Enter — начать забег. Пробел — реакция"/>
+      {run && <Runner session={run} reduced={reducedMotion} createView={() => {
+        eyesRef.current?.(null);
+        return createRunView(viewerRef.current!, stageRef.current!, run.origin, reducedMotion);
+      }}/>}
+    </>;
   }
   if (webglFailed) {
     return (
@@ -257,20 +267,16 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
         skinSrc={skinDataUrl || getFallbackSkin()}
         width={width}
         height={height}
-        onDoubleClick={onDoubleClick}
       />
     );
   }
 
   return (
-    <div
-      className="relative flex items-center justify-center select-none"
-      onDoubleClick={onDoubleClick}
-    >
+    <div className="relative flex items-center justify-center select-none">
       <canvas
         ref={canvasRef}
         className="cursor-grab active:cursor-grabbing"
-        title="Потяните, чтобы покрутить · 2× клик — мини-игра"
+        title="Потяните, чтобы покрутить"
       />
     </div>
   );

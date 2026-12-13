@@ -206,6 +206,18 @@ export interface ServerPlayerSample {
   id: string;
 }
 
+export interface RunStanding {
+  name: string;
+  daily: boolean;
+  metres: number;
+  score: number;
+  stars: number;
+  self: boolean;
+  friend: boolean;
+}
+
+export type RunBoard = { day: string; entries: RunStanding[]; hasFriends: boolean } | { error: string };
+
 export interface FriendsSnapshot {
   updatedAt: number;
   friends: Array<{ uuid: string; name: string; badge: string }>;
@@ -979,6 +991,7 @@ export interface SredizemyeApi {
   updateSettings: (patch: Partial<LauncherSettings>) => Promise<LauncherSettings>;
   selectProfile: (profileId: string) => Promise<AppBootstrapState>;
   checkForUpdates: () => Promise<AppBootstrapState>;
+  runnerBoard: (replay?: string) => Promise<RunBoard>;
   getFriends: () => Promise<FriendsSnapshot | null>;
   pingServer: () => Promise<ServerPingResult>;
   play: () => Promise<PlayResult>;
