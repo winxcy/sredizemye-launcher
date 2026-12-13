@@ -89,6 +89,12 @@ function WinterHat({ home }: { home: boolean }) {
       }
       wake();
     };
+    const pointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      // A focused SVG group carries its outline through the entire fall.
+      e.preventDefault();
+      hat.blur();
+    };
     const toggle = () => {
       measure();
       motion.toggle(reduced.matches);
@@ -109,6 +115,7 @@ function WinterHat({ home }: { home: boolean }) {
     if (copy) observer.observe(copy);
     title.addEventListener('pointerenter', brush);
     title.addEventListener('pointermove', brush);
+    hat.addEventListener('pointerdown', pointerDown);
     hat.addEventListener('click', toggle);
     hat.addEventListener('keydown', key);
     return () => {
@@ -116,6 +123,7 @@ function WinterHat({ home }: { home: boolean }) {
       observer.disconnect();
       title.removeEventListener('pointerenter', brush);
       title.removeEventListener('pointermove', brush);
+      hat.removeEventListener('pointerdown', pointerDown);
       hat.removeEventListener('click', toggle);
       hat.removeEventListener('keydown', key);
     };

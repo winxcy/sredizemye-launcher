@@ -30,28 +30,41 @@ function grain() {
 export function obstacle(kind: Obstacle): Block[] {
   const out: Block[] = [];
   if (kind === 'crate') {
-    out.push([0, 17, 0, 29, 34, 19, 0x834431], [0, 35, 0, 31, 3, 22, snow]);
+    out.push([0, 17, 0, 29, 34, 19, 0x90452c], [0, 35, 0, 31, 3, 22, snow]);
     for (const side of [-1, 1]) {
       out.push([side * 13, 17, 0, 4, 34, 20, 0x472e34], [0, 17 + side * 14, 0, 30, 4, 21, 0xbd7841],
-        [0, 17, 10.6, 3.5, 31, 1, 0xffbf67, side * 0.76]);
+        [side * 5, 17, 9.7, 1.2, 26, 0.6, 0x653523],
+        [0, 17, 11, 4, 31, 1, 0xffbd65, side * 0.76]);
+      for (const y of [3, 31]) out.push([side * 12, y, 11, 2.4, 2.4, 1, slate]);
     }
+    out.push([0, 17, 12, 4, 4, 1, 0xffe6ad, Math.PI / 4]);
   } else {
     const high = kind === 'arch';
     const y = high ? 24 : 8;
     const top = high ? 30 : 13;
-    const color = high ? 0x136283 : 0xba363f;
+    const color = high ? 0x0577ad : 0xd53142;
     for (const side of [-1, 1]) {
       out.push([side * 14, top / 2, 0, 3.6, top, 5, slate],
-        [side * 14, top, 0, 4.4, 2, 5.5, snow],
-        [side * 11.5, y, 3, 3, 7, 0.8, 0xffd582]);
-      for (const offset of [-4, 4]) {
-        out.push([offset + side * 1.45, y, 3, 2, 5.4, 0.9, 0xffffff, (high ? -1 : 1) * side * 0.73]);
-      }
+        [side * 14, top, 0, 4.4, 2, 5.5, snow]);
     }
     out.push([0, y, 0, 32, 10, 5, slate], [0, y, 0, 32.1, 8, 5.2, color]);
+    // Front faces go last so the same chevrons are visible on Canvas2D.
+    for (const side of [-1, 1]) {
+      out.push([side * 12.8, y, 3, 2.6, 7, 0.8, high ? 0x81ffff : 0xffd582]);
+      for (const offset of [-5, 5]) {
+        out.push([offset + side * 1.7, y, 3, 2.3, 6.1, 0.9, 0xffffff, (high ? -1 : 1) * side * 0.79]);
+      }
+    }
   }
   return out;
 }
+
+export const gem: Block[] = [
+  [0, 0, 0, 7.4, 7.4, 2, 0xb86216, Math.PI / 4],
+  [0, 0, 0.8, 6.1, 6.1, 2, 0xffb622, Math.PI / 4],
+  [0, 0.45, 1.5, 3.8, 3.8, 1.4, 0xffee72, Math.PI / 4],
+  [-1.2, 1.6, 2.25, 1.7, 1.7, 0.6, 0xffffdf, Math.PI / 4],
+];
 
 function halo() {
   const source = document.createElement('canvas');
@@ -135,7 +148,7 @@ export function createBridge(scene: Scene, reduced: boolean) {
     gallery: null as number | null, daily: false,
   }));
   const shapes = { fence: obstacle('fence'), arch: obstacle('arch'), crate: obstacle('crate') };
-  const props = batch(640);
+  const props = batch(768);
   const gleams = batch(96, glow, plane);
   props.frustumCulled = gleams.frustumCulled = false;
   const fog = scene.fog;
@@ -191,7 +204,18 @@ export function createBridge(scene: Scene, reduced: boolean) {
       if (item.kind !== 'gem') {
         if (item.resolved && !run.flying) continue;
         const drop = MathUtils.smoothstep(z, 1, 48) * 40;
-        add(props, x, y + 0.12 - drop, z, 33, 0.18, item.kind === 'crate' ? 23 : 8, 0x7d9abc);
+        const crate = item.kind === 'crate';
+        const edge = crate ? 0xffb443 : item.kind === 'arch' ? 0x37cdff : 0xff384d;
+        add(props, x, y + 0.27 - drop, z, 33, 0.18, crate ? 23 : 8, 0x42415a);
+        if (z > -280 && z <= 0 && !run.flying) {
+          for (const side of [-1, 1]) {
+            for (let j = 0; j < 3; j++) {
+              const az = z + (crate ? 14 : 7) + j * 8;
+              add(props, x + side * 14, y + 0.33, az, 3.4, 0.26, 5.5, slate);
+              add(props, x + side * 14, y + 0.49, az, 2.5, 0.16, 4.4, edge);
+            }
+          }
+        }
         for (const [dx, dy, dz, w, h, d, tint, roll] of shapes[item.kind]) {
           add(props, x + dx, y + dy - drop, z + dz, w, h, d, tint, roll);
         }
@@ -201,21 +225,42 @@ export function createBridge(scene: Scene, reduced: boolean) {
         for (let i = 0; i < 7; i++) {
           const a = i * 2.4;
           const r = 2 * (1 - age);
-          add(props, x + Math.cos(a) * age * 22, y + 15 + age * (14 + 16 * Math.sin(a)), 6, r, r, r, 0xffce53, a);
+          const height = (item.height ?? 0.75) * metre;
+          add(props, x + Math.cos(a) * age * 18, y + height + age * (12 + 12 * Math.sin(a)), z + 6,
+            r, r, r, i % 2 ? 0xffce53 : 0xfff8ae, a + age * 2);
         }
       } else {
         if (run.flying) continue;
         const cy = y + (item.height ?? 0.75) * metre + (reduced ? 0 : Math.sin(run.time * 4 + item.at) * 0.77);
-        const tilt = Math.PI / 4;
-        add(props, x, cy, z, 7, 7, 2, 0xcc6822, tilt);
-        add(props, x, cy, z + 0.8, 5.8, 5.8, 2, 0xffc431, tilt);
-        add(props, x, cy + 0.55, z + 1.5, 3.6, 3.6, 1.4, 0xfff69a, tilt);
+        for (const [dx, dy, dz, w, h, d, tint, roll] of gem) add(props, x + dx, cy + dy, z + dz, w, h, d, tint, roll);
         if (z > -500) add(gleams, x, cy, z + 2.5, 17, 17, 1, 0xffb526);
       }
     }
     const px = run.x * laneWidth;
     const py = run.height * metre;
     const lift = run.lift;
+    if (!reduced && !run.flying && run.height < 0.1 && run.distance > 0) {
+      // Small fragments thrown back from the boots when braking or running.
+      const sliding = run.crouch > 0.15;
+      const tint = sliding ? 0xffcb76 : place.trim;
+      for (let i = 0; i < (sliding ? 14 : 6); i++) {
+        const t = (run.distance * 0.47 + i * 0.317) % 1;
+        const side = i % 2 ? 1 : -1;
+        const r = (sliding ? 1.7 : 1.1) * (1 - t);
+        add(props, px + side * (3 + t * (3 + i % 5)), y + 0.6 + t * (1 - t) * (sliding ? 17 : 9),
+          5 + t * 29, r, r, r * (sliding ? 4 : 1), tint, i + t * 2);
+      }
+    }
+    const rescue = (run.time - run.savedAt) / 0.48;
+    if (!reduced && rescue < 1) {
+      for (let i = 0; i < 24; i++) {
+        const a = i * Math.PI / 12;
+        const radius = 12 + rescue * 26;
+        const size = (1 - rescue) * 3;
+        add(props, px + Math.cos(a) * radius, py + 12 + Math.sin(a) * radius,
+          8 + 18 * rescue, size, size, 2, i % 2 ? 0x54ffe3 : 0xffffff, a + rescue);
+      }
+    }
     if (run.shield || (run.protected && !run.flying)) {
       for (let i = 0; i < 16; i++) {
         const a = i * Math.PI / 8 + (reduced ? 0 : run.time * 2.8);
@@ -227,6 +272,8 @@ export function createBridge(scene: Scene, reduced: boolean) {
         const z = travel - ring.at * metre;
         if (z > 40 || z < -sight * metre) continue;
         const x = ring.lane * laneWidth;
+        const taken = ring.pickedAt !== undefined;
+        if (taken && reduced) continue;
         const burst = ring.pickedAt === undefined ? 0 : (run.time - ring.pickedAt) / 0.22;
         if (burst >= 1) continue;
         const radius = 25 + 13 * burst;
@@ -234,8 +281,9 @@ export function createBridge(scene: Scene, reduced: boolean) {
           const a = i * Math.PI / 8;
           const cx = x + radius * Math.cos(a);
           const cy = 60 + radius * Math.sin(a);
-          add(props, cx, cy, z, 3.4 * (1 - burst), 10, 4, i % 4 ? 0xffb026 : 0xfff59b, a);
-          if (!(i % 4)) add(gleams, cx, cy, z + 3, 31, 31, 1, 0xffb94a);
+          if (!taken) add(props, cx, cy, z - 1, 4.6, 10.8, 3, 0x9e4d1e, a);
+          add(props, cx, cy, z, 3.4 * (1 - burst), 10, 4, taken ? 0x65ffe5 : i % 4 ? 0xffb026 : 0xfff59b, a);
+          if (!(i % 4)) add(gleams, cx, cy, z + 3, 25, 25, 1, taken ? 0x41ffea : 0xffb94a);
         }
       }
       // The glider folds from the shoulders. Each feather has a brass strut,

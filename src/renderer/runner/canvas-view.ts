@@ -1,6 +1,6 @@
 import type { PlayerObject } from 'skinview3d';
 import { Mesh, PerspectiveCamera, Vector3 } from 'three';
-import { obstacle } from './bridge';
+import { gem, obstacle } from './bridge';
 import { floor, laneWidth, metre, runnerPose } from './pose';
 import { followCamera, type RunView } from './view';
 import { hex, routeAt, sectionLength } from './route';
@@ -10,7 +10,7 @@ import { dailyLength, sight } from './run';
 // faces of the six skin boxes from their existing UVs without a WebGL context.
 export function canvasRunView(
   ctx: CanvasRenderingContext2D, player: PlayerObject, atlas: HTMLCanvasElement,
-  cape: HTMLCanvasElement, homeCamera: PerspectiveCamera, origin: DOMRect,
+  cape: HTMLCanvasElement, homeCamera: PerspectiveCamera, origin: DOMRect, reduced: boolean,
 ): RunView {
   const { canvas } = ctx;
   const camera = homeCamera.clone();
@@ -58,7 +58,7 @@ export function canvasRunView(
       ctx.imageSmoothingEnabled = false;
     },
     draw(run, intro) {
-      follow(intro, run.lift);
+      follow(intro, run, reduced);
       camera.updateMatrixWorld();
       pose(run, intro);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -111,13 +111,13 @@ export function canvasRunView(
         if (z > 6 || z < -sight * metre || item.pickedAt !== undefined) continue;
         const cx = item.lane * laneWidth;
         const size = point(cx + 1, 0, z).x - point(cx, 0, z).x;
-        const blocks = item.kind === 'gem'
-          ? [[0, (item.height ?? 0.75) * metre, 0, 7, 7, 2, 0xffb72c, Math.PI / 4]] : shapes[item.kind];
+        const blocks = item.kind === 'gem' ? gem : shapes[item.kind];
+        const elevation = item.kind === 'gem' ? (item.height ?? 0.75) * metre : 0;
         for (const [x, y, , w, h, , tint, angle] of blocks) {
-          const pos = point(cx + x, y, z);
+          const pos = point(cx + x, y + elevation, z);
           ctx.setTransform(size, 0, 0, size, pos.x, pos.y);
           ctx.rotate(-(angle ?? 0));
-          ctx.fillStyle = '#' + tint.toString(16).padStart(6, '0');
+          ctx.fillStyle = hex(tint);
           ctx.fillRect(-w / 2, -h / 2, w, h);
         }
         ctx.resetTransform();
@@ -130,15 +130,18 @@ export function canvasRunView(
       ctx.ellipse(feet.x, feet.y, radius, radius * 0.26, 0, 0, 2 * Math.PI);
       ctx.fill();
       if (run.flying) {
-        ctx.strokeStyle = '#ffbe32';
         for (const ring of run.rings) {
           const z = (run.distance - ring.at) * metre;
           if (z > 6 || ring.pickedAt !== undefined) continue;
           const centre = point(ring.lane * laneWidth, 76, z);
           const radius = point(ring.lane * laneWidth + 25, 76, z).x - centre.x;
-          ctx.lineWidth = radius * 0.14;
           ctx.beginPath();
           ctx.arc(centre.x, centre.y, radius, 0, Math.PI * 2);
+          ctx.lineWidth = radius * 0.2;
+          ctx.strokeStyle = '#a45217';
+          ctx.stroke();
+          ctx.lineWidth = radius * 0.14;
+          ctx.strokeStyle = '#ffca3a';
           ctx.stroke();
         }
         const back = point(run.x * laneWidth, 19 + run.height * metre, 0);

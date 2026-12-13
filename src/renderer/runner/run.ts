@@ -1,4 +1,4 @@
-import { routeAt } from './route';
+import { checkpoints, routeAt } from './route';
 
 // Positions along the bridge and jump height are in metres. x is in lanes.
 export type Obstacle = 'fence' | 'arch' | 'crate';
@@ -19,11 +19,14 @@ export type Cue = 'jump' | 'slide' | 'gem' | 'ring' | 'ready' | 'flight' | 'shie
 const jumpTime = 0.83;
 const slideTime = 0.74;
 const laneTime = 0.165;
+const bufferTicks = 15; // 125 ms at the simulation rate
 export const introTime = 1.18;
 export const sight = 65;
 export const capacity = 12;
 export const flightLength = 84;
 export const dailyLength = 400;
+export const targetGems = 35;
+export const targetRings = 5;
 
 export function actionForKey(code: string): Action | undefined {
   switch (code) {
@@ -55,6 +58,10 @@ export class Run {
   flightHits = 0;
   streak = 0;
   bonus = 0;
+  longestStreak = 0;
+  readonly splits: number[] = [];
+  savedAt = -Infinity;
+  private queued?: { action: Action; expires: number };
   crash: Obstacle | null = null;
   items: Item[] = [];
   cue?: { kind: Cue; time: number };
@@ -94,9 +101,10 @@ export class Run {
     return t * t * (3 - 2 * t);
   }
   get protected() { return this.distance < this.graceEnd; }
+  get graceLeft() { return Math.max(0, this.graceEnd - this.distance); }
   get multiplier() { return Math.min(5, 1 + Math.floor(this.streak / 6)); }
   get score() { return Math.floor(this.distance) + this.bonus; }
-  get stars() { return this.finished ? 1 + Number(this.gems >= 35) + Number(this.ringsHit >= 5) : 0; }
+  get stars() { return this.finished ? 1 + Number(this.gems >= targetGems) + Number(this.ringsHit >= targetRings) : 0; }
   get height() {
     const t = this.jump / jumpTime;
     return this.lift * 3.6 + 1.66 * 4 * t * (1 - t) * (1 - this.lift);
@@ -106,6 +114,24 @@ export class Run {
   }
 
   private signal(kind: Cue) { this.cue = { kind, time: this.time }; }
+
+  // Queue only physical input. Replays still contain the exact tick on which
+  // an action took effect, and can be played back with input() unchanged.
+  request(action: Action) {
+    if (this.crash || this.finished) return;
+    if (action === 'left' || action === 'right') return this.input(action);
+    this.queued = undefined;
+    if (this.canPerform(action)) this.input(action);
+    else if (action !== 'fly' || this.charge === capacity - 1) {
+      this.queued = { action, expires: this.ticks + bufferTicks };
+    }
+  }
+
+  private canPerform(action: Action) {
+    if (this.flying) return false;
+    if (action === 'fly') return this.charge === capacity;
+    return action === 'jump' ? !this.jump : !this.slide;
+  }
 
   input(action: Action) {
     if (this.crash || this.finished) return;
@@ -174,6 +200,7 @@ export class Run {
     item.resolved = true;
     this.gems++;
     this.streak++;
+    this.longestStreak = Math.max(this.longestStreak, this.streak);
     this.bonus += 10 * this.multiplier;
     const ready = this.charge === capacity - 1;
     if (this.charge < capacity) this.charge++;
@@ -207,6 +234,7 @@ export class Run {
           if (this.shield) this.shield = false;
           else this.charge = 0;
           this.graceEnd = this.distance + 10;
+          this.savedAt = this.time;
           this.streak = 0;
           item.resolved = true;
           this.signal('save');
@@ -225,6 +253,13 @@ export class Run {
     const delta = 1 / 120;
     this.remainder += dt * 120;
     while (this.remainder >= 1 && !this.crash && !this.finished) {
+      if (this.queued) {
+        if (this.ticks > this.queued.expires) this.queued = undefined;
+        else if (this.canPerform(this.queued.action)) {
+          this.input(this.queued.action);
+          this.queued = undefined;
+        }
+      }
       this.remainder--;
       this.ticks++;
       this.time += delta;
@@ -236,6 +271,9 @@ export class Run {
       if (this.finished) {
         this.distance = dailyLength;
         this.signal('finish');
+      }
+      if (this.day && this.distance >= (checkpoints[this.splits.length] ?? dailyLength)) {
+        this.splits.push(this.score);
       }
     }
     if (this.items.some(item => item.at < this.distance - 7)) {

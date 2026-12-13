@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { RefreshCw, Trophy, Upload, Users } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { RefreshCw, Search, Trophy, Upload, Users, X } from 'lucide-react';
 import type { RunBoard, RunStanding } from '../../shared/types';
+import { points } from './feedback';
 
-const points = (n: number) => n.toLocaleString('ru-RU');
 const medals = ['#ffda76', '#d0ebff', '#efa67a'];
 
 export function standings(entries: RunStanding[], daily: boolean, friends: boolean) {
@@ -15,6 +15,11 @@ export function standings(entries: RunStanding[], daily: boolean, friends: boole
   });
 }
 
+export function searchStandings(rows: ReturnType<typeof standings>, query: string) {
+  const term = query.trim().toLowerCase();
+  return term ? rows.filter(row => row.name.toLowerCase().includes(term)) : rows;
+}
+
 interface Props {
   player?: string;
   day?: string;
@@ -25,12 +30,14 @@ interface Props {
 
 export function Standings({ day, player, replay, score, over }: Props) {
   const [daily, setDaily] = useState(!!day);
+  const [query, setQuery] = useState('');
   const [friends, setFriends] = useState(false);
   const [board, setBoard] = useState<Extract<RunBoard, { day: string }>>();
   const [loading, setLoading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
   const own = useRef<HTMLLIElement>(null);
+  const revealOwn = useRef(false);
   const list = useRef<HTMLOListElement>(null);
   const request = useRef(0);
   const fetchBoard = async (publish = false) => {
@@ -49,6 +56,8 @@ export function Standings({ day, player, replay, score, over }: Props) {
     setBoard(result);
     if (!result.hasFriends) setFriends(false);
     if (publish) {
+      revealOwn.current = true;
+      setQuery('');
       setSubmitted(true);
       setDaily(!!day);
       setFriends(false);
@@ -59,48 +68,61 @@ export function Standings({ day, player, replay, score, over }: Props) {
     return () => { request.current++; };
   }, []);
   const entries = board?.entries ?? [];
-  const rows = standings(entries, daily, friends);
+  const rows = useMemo(() => standings(board?.entries ?? [], daily, friends), [board, daily, friends]);
+  const visible = searchStandings(rows, query);
   const self = rows.find(r => r.self);
   const next = self && rows[self.rank - 2];
   const best = entries.find(r => r.self && r.daily === !!day);
   const expired = day && board && day !== board.day;
   useEffect(() => {
     if (list.current) list.current.scrollTop = 0;
-    if (submitted) own.current?.scrollIntoView({ block: 'nearest' });
-  }, [daily, friends, submitted, board]);
+    if (revealOwn.current) {
+      own.current?.scrollIntoView({ block: 'center' });
+      revealOwn.current = false;
+    }
+  }, [daily, friends, board, query]);
 
   return <section className="run-board" aria-label="Рейтинг игроков">
     <header>
       <Trophy size={21} color="#ffda76"/><h3>Рейтинг игроков</h3>
       <button type="button" title="Только друзья и я" aria-label="Только друзья и я" aria-pressed={friends}
         onClick={() => setFriends(!friends)}><Users size={17}/>Друзья</button>
-      <button type="button" aria-label="Обновить рейтинг" title="Обновить рейтинг" disabled={loading}
+      <button type="button" aria-label="Обновить рейтинг" title="Обновить рейтинг" disabled={loading} aria-busy={loading}
         onClick={() => void fetchBoard()}><RefreshCw size={16}/></button>
     </header>
     <div className="run-tabs">
       <button type="button" aria-pressed={!daily} onClick={() => setDaily(false)}>Без финиша</button>
       <button type="button" aria-pressed={daily} onClick={() => setDaily(true)}>Забег дня</button>
     </div>
+    {board && <div className="run-find">
+      <Search size={16}/>
+      <input value={query} aria-label="Поиск игрока" placeholder="Найти игрока" maxLength={32}
+        autoComplete="off" spellCheck={false} onChange={event => setQuery(event.target.value)}/>
+      {query && <button type="button" aria-label="Очистить поиск" onClick={() => setQuery('')}><X size={14}/></button>}
+    </div>}
     <ol ref={list} aria-label={daily ? 'Забег дня' : 'Без финиша'}>
-      {rows.map((row, i) => <li key={i} data-self={row.self} ref={row.self ? own : undefined}>
+      {visible.map((row, i) => <li key={i} data-self={row.self} ref={row.self ? own : undefined}>
         <b style={{ color: medals[row.rank - 1] }}>#{row.rank}</b>
         <strong title={row.name}>{row.name}</strong>
         {row.self ? <small>Ты</small> : row.friend && <Users size={14}/>}
         <span>{daily ? '★'.repeat(row.stars) : points(row.metres) + ' м'}</span>
         <b>{points(row.score)}</b>
       </li>)}
-      {!rows.length && <li className="run-empty">
-        {loading ? 'Загружаем результаты…' : error || (friends
+      {!visible.length && <li className="run-empty">
+        {loading ? 'Загружаем результаты…' : error || (query.trim() ? 'Такого игрока в списке нет.' : friends
           ? board?.hasFriends ? 'У друзей пока нет результатов.' : 'Войди на сервер с TAB, чтобы загрузить список друзей.'
           : daily ? 'Кто первым пройдёт сегодняшние 400 м?' : 'Пока нет результатов. Займи первое место!')}
       </li>}
     </ol>
-    {self && <button type="button" className="run-self" onClick={() => own.current?.scrollIntoView({ block: 'center' })}>
+    {self && <button type="button" className="run-self" onClick={() => {
+      if (query) { revealOwn.current = true; setQuery(''); }
+      else own.current?.scrollIntoView({ block: 'center' });
+    }}>
       <b>Твоё место · #{self.rank}</b>
       <span>{next ? 'До #' + next.rank + ' ещё ' + points(next.score - self.score + 1) + ' оч.' : points(self.score) + ' оч.'}</span>
     </button>}
     <footer role="status">
-      {error && rows.length > 0 && <span>{error}</span>}
+      {error && visible.length > 0 && <span>{error}</span>}
       {!player ? 'Войди в Ely.by, чтобы публиковать результаты.'
         : expired ? 'Трасса дня уже сменилась.'
         : !over ? 'После забега можно опубликовать свой рекорд.'

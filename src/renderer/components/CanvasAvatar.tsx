@@ -24,7 +24,7 @@ interface Props {
 export function CanvasAvatar({ src, capeSrc, model, fallback, paused, reduced, run, onRun }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   const controller = useRef<ReturnType<typeof attachHomeAvatar> | null>(null);
-  const createView = useRef<((origin: DOMRect) => RunView) | null>(null);
+  const createView = useRef<((origin: DOMRect, reduced: boolean) => RunView) | null>(null);
 
   useLayoutEffect(() => {
     const canvas = ref.current;
@@ -81,7 +81,7 @@ export function CanvasAvatar({ src, capeSrc, model, fallback, paused, reduced, r
         ctx.fillRect(x, y + 8, 6, 6);
       }
     }, onRun);
-    createView.current = origin => canvasRunView(ctx, player, skinCanvas, cape, camera, origin);
+    createView.current = (origin, reduced) => canvasRunView(ctx, player, skinCanvas, cape, camera, origin, reduced);
     controller.current = view;
     const capeImage = new Image();
     capeImage.onload = () => {
@@ -122,6 +122,6 @@ export function CanvasAvatar({ src, capeSrc, model, fallback, paused, reduced, r
       role="button" tabIndex={paused ? -1 : 0} aria-disabled={paused} aria-hidden={Boolean(run)}
       title={run ? undefined : 'Двойной клик — забег · Один клик — реакция'}
       aria-label="Персонаж в 2D. Двойной клик или Enter — начать забег. Пробел — реакция"/>
-    {run && <Runner session={run} reduced={reduced} createView={() => createView.current!(run.origin)}/>}
+    {run && <Runner session={run} reduced={reduced} createView={() => createView.current!(run.origin, reduced)}/>}
   </>;
 }

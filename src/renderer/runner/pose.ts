@@ -28,9 +28,9 @@ export function runnerPose(player: PlayerObject) {
     const slide = run.crouch;
     const step = Math.sin(phase);
     const lean = MathUtils.clamp(run.lane - run.x, -1, 1);
-    const twist = (1 - slide) * (0.15 * step + 0.12 * lean);
+    const twist = (1 - slide) * (0.15 * step * (1 - jump) * (1 - fly) + 0.12 * lean);
     const swing = lerp(0.94 * step, 0.92, jump) * (1 - slide) * (1 - fly);
-    const bounce = stride * step * step * 1.5 * (1 - slide);
+    const bounce = stride * step * step * 1.5 * (1 - slide) * (1 - fly) * (1 - jump);
     const pitch = lerp(0.21 + 0.08 * jump + 0.29 * fly, -1.19, slide);
     const hip = -4 - 8.2 * slide;
     const neck = hip + 12 * Math.cos(pitch);
@@ -50,7 +50,7 @@ export function runnerPose(player: PlayerObject) {
       leg.rotation.set(-side * swing - slide * 1.43 + fly * 0.64, 0, side * (0.04 + 0.11 * slide));
     }
     cape.position.set(-2 * twist, neck, reach - 2);
-    cape.rotation.set(-0.65 + 0.11 * Math.cos(2 * phase) + 0.25 * slide, Math.PI + twist, 0, 'YXZ');
+    cape.rotation.set(-0.65 + 0.11 * Math.cos(2 * phase) + 0.25 * slide - 0.52 * fly - 0.23 * jump, Math.PI + twist, 0, 'YXZ');
     if (intro < 1) {
       for (const { part, rotation, position } of limbs) {
         part.position.lerp(position, 1 - stride);

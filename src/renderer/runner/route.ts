@@ -23,6 +23,7 @@ export const regions = [
 export type Region = typeof regions[number];
 export const lapSections = 34;
 export const lapLength = lapSections * sectionLength;
+export const checkpoints = regions.slice(1).map(region => region.start * sectionLength);
 
 export function routeAt(distance: number, daily = false) {
   const metres = Math.max(0, distance);
