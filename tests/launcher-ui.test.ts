@@ -7,6 +7,7 @@ import { lightingMode, resolveLighting } from '../src/renderer/utils/lighting';
 import { launchSummary } from '../src/renderer/utils/launch-summary';
 import { LaunchProgressBar } from '../src/renderer/components/LaunchProgressBar';
 import { LaunchControls, ServerLine } from '../src/renderer/components/LaunchControls';
+import { FriendsDialog } from '../src/renderer/components/FriendsDialog';
 import { LauncherHeader } from '../src/renderer/components/LauncherHeader';
 import { ADMIN_ALLOWED_UUIDS } from '../src/shared/constants';
 import { ReleaseNotes } from '../src/renderer/components/ReleaseNotes';
@@ -140,6 +141,26 @@ describe('Launcher navigation', () => {
     const empty = renderToStaticMarkup(createElement(ServerLine, { ping, showPlayers: noop, showFriends: noop }));
     expect(empty).toContain('0 / 25');
     expect(empty).toContain('Друзья');
+  });
+
+  it('shows the same ping on the home screen and in the player list, even when only status is available', () => {
+    const render = (latencyMs?: number, online = true) => {
+      const ping = { online, playersOnline: 2, playersMax: 25, latencyMs, checkedAt: new Date().toISOString() };
+      return [
+        renderToStaticMarkup(createElement(ServerLine, { ping, showPlayers: noop })),
+        renderToStaticMarkup(createElement(FriendsDialog, {
+          initial: 'players', canShowFriends: false, address: 'localhost', lastPing: ping, onClose: noop,
+        })),
+      ];
+    };
+    for (const view of render(232)) expect(view).toContain('232 мс');
+    for (const view of render(0)) expect(view).toContain('&lt;1 мс');
+    for (const view of render()) {
+      expect(view).toContain('Сервер онлайн');
+      expect(view).toContain('— мс');
+      expect(view).not.toContain('opacity="1"');
+    }
+    for (const view of render(232, false)) expect(view).not.toContain(' мс');
   });
 
   it('keeps the launch destination next to play and separates running controls from failure recovery', () => {

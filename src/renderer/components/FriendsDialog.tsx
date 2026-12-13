@@ -4,6 +4,7 @@ import type { FriendsSnapshot, ServerPingResult } from '../../shared/types';
 import { friendPresence } from '../../shared/friends';
 import { useDialogA11y } from '../hooks/useDialogA11y';
 import { PlayerHeadAvatar } from './PlayerHeadAvatar';
+import { ServerLatency } from './ServerLatency';
 
 const labels = { online: 'В сети', offline: 'Не в сети', unknown: 'Нет данных' };
 
@@ -90,7 +91,7 @@ export function FriendsDialog({ onClose, initial, canShowFriends, address, lastP
               {ping?.online ? 'Сервер онлайн' : loading ? 'Проверяем сервер…' : 'Сервер недоступен'}
             </span>
             {ping?.online && ping.playerCountKnown !== false && <span>{ping.playersOnline} / {ping.playersMax}</span>}
-            {ping?.online && ping.latencyMs != null && <span className="ml-auto text-zinc-300">{ping.latencyMs} мс</span>}
+            <ServerLatency ping={ping} className="ml-auto"/>
           </div>
           <ul className="overflow-y-auto divide-y divide-white/5 px-5">
             {ping?.online && ping.playersSample?.map(player => (

@@ -75,7 +75,6 @@ export async function pingMinecraftServer(
   timeoutMs = NETWORK_TIMEOUTS.pingMs,
 ): Promise<ServerPingResult> {
   const checkedAt = new Date().toISOString();
-  const startedAt = Date.now();
   const cleanHost = typeof host === 'string' ? host.trim() : '';
   if (!cleanHost || !Number.isInteger(port) || port < 1 || port > 65535) {
     return {
@@ -111,21 +110,19 @@ export async function pingMinecraftServer(
       resolve(res);
     };
 
-    const deadlineTimer = setTimeout(() => {
-      finish({
-        online: false,
-        playersOnline: 0,
-        playersMax: 0,
-        checkedAt,
-        error: 'Сервер не ответил',
-      });
-    }, timeoutMs);
+    // A valid status and a measured RTT are independent. Some proxies close
+    // after the status or omit the optional ping exchange entirely.
+    let pending: { status: ServerPingResult; sentAt: bigint } | undefined;
+    const fail = (error: string) => finish(pending?.status ?? {
+      online: false, playersOnline: 0, playersMax: 0, checkedAt, error,
+    });
+    const deadlineTimer = setTimeout(() => fail('Сервер не ответил'), timeoutMs);
 
-    socket.setTimeout(timeoutMs);
+    socket.setNoDelay(true);
     let buffer = Buffer.alloc(0);
 
     socket.on('connect', () => {
-      const hostBuf = Buffer.from(host, 'utf8');
+      const hostBuf = Buffer.from(cleanHost, 'utf8');
       const portBuf = Buffer.alloc(2);
       portBuf.writeUInt16BE(port, 0);
 
@@ -143,14 +140,9 @@ export async function pingMinecraftServer(
     });
 
     socket.on('data', (chunk) => {
+      if (done) return;
       if (buffer.length + chunk.length > MAX_SLP_FRAME_BYTES) {
-        finish({
-          online: false,
-          playersOnline: 0,
-          playersMax: 0,
-          checkedAt,
-          error: 'Ответ сервера превысил допустимый размер SLP',
-        });
+        fail('Ответ сервера превысил допустимый размер SLP');
         return;
       }
       buffer = Buffer.concat([buffer, chunk]);
@@ -160,20 +152,29 @@ export async function pingMinecraftServer(
         if (pktLen.value < 0 || pktLen.value > MAX_SLP_FRAME_BYTES) {
           throw new Error('Некорректная длина SLP-пакета');
         }
-        if (buffer.length < pktLen.nextOffset + pktLen.value) return;
+        const frameEnd = pktLen.nextOffset + pktLen.value;
+        if (buffer.length < frameEnd) return;
 
-        const pktId = decodeVarInt(buffer, pktLen.nextOffset);
+        const frame = buffer.subarray(pktLen.nextOffset, frameEnd);
+        const pktId = decodeVarInt(frame, 0);
+        if (pending) {
+          if (pktId?.value !== 0x01 || frame.length !== pktId.nextOffset + 8 ||
+              frame.readBigInt64BE(pktId.nextOffset) !== pending.sentAt) {
+            finish(pending.status);
+            return;
+          }
+          const latencyMs = Math.round(Number(process.hrtime.bigint() - pending.sentAt) / 1e6);
+          finish({ ...pending.status, latencyMs });
+          return;
+        }
         if (!pktId || pktId.value !== 0x00) {
           throw new Error('Unexpected SLP packet ID');
         }
-        const jsonLen = decodeVarInt(buffer, pktId.nextOffset);
-        if (!jsonLen) return;
-        if (jsonLen.value < 0 || jsonLen.nextOffset + jsonLen.value > buffer.length) {
+        const jsonLen = decodeVarInt(frame, pktId.nextOffset);
+        if (!jsonLen || jsonLen.value < 0 || jsonLen.nextOffset + jsonLen.value !== frame.length) {
           throw new Error('Некорректная длина JSON в SLP');
         }
-        const jsonStr = buffer
-          .subarray(jsonLen.nextOffset, jsonLen.nextOffset + jsonLen.value)
-          .toString('utf8');
+        const jsonStr = frame.subarray(jsonLen.nextOffset).toString('utf8');
 
         const payload = JSON.parse(jsonStr) as {
           version?: { name?: string };
@@ -195,7 +196,7 @@ export async function pingMinecraftServer(
               }))
           : undefined;
 
-        finish({
+        const status: ServerPingResult = {
           online: true,
           playerCountKnown: Number.isSafeInteger(payload.players?.online) && (payload.players?.online ?? -1) >= 0,
           playersOnline: payload.players?.online ?? 0,
@@ -203,58 +204,25 @@ export async function pingMinecraftServer(
           playersSample,
           version: payload.version?.name,
           motd: flattenMotd(payload.description),
-          latencyMs: Date.now() - startedAt,
           checkedAt,
-        });
+        };
+
+        // Match Minecraft's server list: exclude the connection, handshake,
+        // status download and JSON parsing. The server echoes this opaque long.
+        buffer = Buffer.alloc(0);
+        const ping = Buffer.alloc(10);
+        ping[0] = 9;
+        ping[1] = 0x01;
+        pending = { status, sentAt: process.hrtime.bigint() };
+        ping.writeBigInt64BE(pending.sentAt, 2);
+        socket.write(ping);
       } catch (err) {
-        finish({
-          online: false,
-          playersOnline: 0,
-          playersMax: 0,
-          checkedAt,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        fail(err instanceof Error ? err.message : String(err));
       }
     });
 
-    socket.on('timeout', () => {
-      finish({
-        online: false,
-        playersOnline: 0,
-        playersMax: 0,
-        checkedAt,
-        error: 'Сервер не ответил',
-      });
-    });
-
-    socket.on('end', () => {
-      finish({
-        online: false,
-        playersOnline: 0,
-        playersMax: 0,
-        checkedAt,
-        error: 'Сервер закрыл соединение до ответа',
-      });
-    });
-
-    socket.on('close', () => {
-      finish({
-        online: false,
-        playersOnline: 0,
-        playersMax: 0,
-        checkedAt,
-        error: 'Сервер не ответил',
-      });
-    });
-
-    socket.on('error', (err) => {
-      finish({
-        online: false,
-        playersOnline: 0,
-        playersMax: 0,
-        checkedAt,
-        error: formatPingError(err.message),
-      });
-    });
+    socket.on('end', () => fail('Сервер закрыл соединение до ответа'));
+    socket.on('close', () => fail('Сервер не ответил'));
+    socket.on('error', (err) => fail(formatPingError(err.message)));
   });
 }

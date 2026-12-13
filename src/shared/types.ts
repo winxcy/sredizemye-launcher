@@ -219,6 +219,7 @@ export interface ServerPingResult {
   playersSample?: ServerPlayerSample[];
   version?: string;
   motd?: string;
+  /** Minecraft status Ping/Pong round trip, absent if no matching Pong arrived. */
   latencyMs?: number;
   checkedAt: string;
   error?: string;

@@ -3,6 +3,7 @@ import type { LaunchProgress, ServerPingResult } from '../../shared/types';
 import { ButtonPines } from './ForestVignette';
 import { LaunchProgressBar } from './LaunchProgressBar';
 import { PlayerHeadAvatar } from './PlayerHeadAvatar';
+import { ServerLatency } from './ServerLatency';
 
 export function ServerLine({ ping, showPlayers, showFriends }: {
   ping: ServerPingResult | null; showPlayers: () => void; showFriends?: () => void;
@@ -19,14 +20,7 @@ export function ServerLine({ ping, showPlayers, showFriends }: {
         {sample.length > 0 && <span className="heads">{sample.map(p =>
           <PlayerHeadAvatar key={p.id || p.name} name={p.name} size={24}/>
         )}</span>}
-        {ping?.online && typeof ping.latencyMs === 'number' && <span className="ping">
-          <svg width="14" height="13" viewBox="0 0 14 13" fill="currentColor" aria-hidden="true">
-            {[3, 6, 9, 12].map((height, index) => (
-              <rect key={height} width="2.5" height={height} x={index * 3.8} y={12 - height}
-                opacity={ping.latencyMs! <= [Infinity, 250, 150, 80][index] ? 1 : 0.28}/>
-            ))}
-          </svg>{ping.latencyMs} мс
-        </span>}
+        <ServerLatency ping={ping}/>
         {ping && !ping.online && <span className="retry-link">Проверить</span>}
       </button>
       {showFriends && <button type="button" className="friends-link" onClick={showFriends} aria-haspopup="dialog">

@@ -847,7 +847,8 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     const packet = Buffer.concat([encodeVI(body.length), body]);
 
     const tcp = net.createServer((sock) => {
-      sock.once('data', () => sock.write(packet));
+      // A status-only server can close before a Ping/Pong exchange.
+      sock.once('data', () => sock.end(packet));
     });
     await new Promise<void>((resolve) => tcp.listen(0, '127.0.0.1', resolve));
     const port = (tcp.address() as net.AddressInfo).port;
@@ -858,6 +859,7 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     expect(ping.online).toBe(true);
     expect(ping.playersOnline).toBe(3);
     expect(ping.playersMax).toBe(25);
+    expect(ping.latencyMs).toBeUndefined();
     expect(ping.playersSample?.map((p) => p.name)).toEqual(['winxcy', 't0nuki']);
     expect(ping.motd).toBe('СРЕДИЗЕМЬЕ');
 
