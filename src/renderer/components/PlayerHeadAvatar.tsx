@@ -3,6 +3,7 @@ import { ELY_BY } from '../../shared/constants';
 
 interface Props {
   name: string;
+  skin?: string;
   size?: number;
 }
 
@@ -26,15 +27,15 @@ function hashName(name: string): number {
  * Renders a crisp pixel-cropped Minecraft player head (8×8 face + helmet overlay) from Ely.by
  * without canvas CORS restrictions, falling back gracefully to a voxel-style colored face.
  */
-export const PlayerHeadAvatar: React.FC<Props> = ({ name, size = 22 }) => {
+export const PlayerHeadAvatar: React.FC<Props> = ({ name, size = 22, skin }) => {
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [name]);
+  }, [name, skin]);
 
   const palette = AVATAR_PALETTES[hashName(name) % AVATAR_PALETTES.length];
-  const skinUrl = `${ELY_BY.skinsBase}/skins/${encodeURIComponent(name)}.png`;
+  const skinUrl = skin || `${ELY_BY.skinsBase}/skins/${encodeURIComponent(name)}.png`;
 
   return (
     <span
@@ -63,6 +64,7 @@ export const PlayerHeadAvatar: React.FC<Props> = ({ name, size = 22 }) => {
       {!imgFailed && (
         <>
           <img
+            loading="lazy"
             src={skinUrl}
             alt={name}
             onError={() => setImgFailed(true)}
@@ -77,6 +79,7 @@ export const PlayerHeadAvatar: React.FC<Props> = ({ name, size = 22 }) => {
             }}
           />
           <img
+            loading="lazy"
             src={skinUrl}
             alt=""
             aria-hidden="true"

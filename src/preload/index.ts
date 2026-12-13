@@ -30,6 +30,7 @@ const api: SredizemyeApi = {
   updateSettings: (patch: Partial<LauncherSettings>) => ipcRenderer.invoke('launcher:updateSettings', patch),
   selectProfile: (profileId: string) => ipcRenderer.invoke('launcher:selectProfile', profileId),
   checkForUpdates: () => ipcRenderer.invoke('launcher:checkForUpdates'),
+  getFriends: () => ipcRenderer.invoke('launcher:getFriends'),
   pingServer: () => ipcRenderer.invoke('launcher:pingServer'),
   play: () => ipcRenderer.invoke('launcher:play'),
   cancelLaunch: () => ipcRenderer.invoke('launcher:cancelLaunch'),
@@ -37,6 +38,8 @@ const api: SredizemyeApi = {
   clearCrash: () => ipcRenderer.invoke('launcher:clearCrash'),
   applyCrashQuickFix: (fixId: CrashQuickFixId, targetRamMb?: number) =>
     ipcRenderer.invoke('launcher:applyCrashQuickFix', fixId, targetRamMb),
+  getGraphicsStatus: () => ipcRenderer.invoke('launcher:getGraphicsStatus'),
+  restoreGraphics: () => ipcRenderer.invoke('launcher:restoreGraphics'),
   applyGraphicsPreset: (preset: GraphicsPreset) =>
     ipcRenderer.invoke('launcher:applyGraphicsPreset', preset),
   listScreenshots: (profileId?: string) => ipcRenderer.invoke('launcher:listScreenshots', profileId),

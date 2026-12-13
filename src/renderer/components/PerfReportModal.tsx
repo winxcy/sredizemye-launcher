@@ -1,3 +1,4 @@
+import { SessionTiming } from './SessionTiming';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
@@ -307,6 +308,8 @@ export const PerfReportModal: React.FC<Props> = ({
                   </div>
                 )}
 
+                {preview && <SessionTiming points={preview.timeline} />}
+
                 <div className="pt-1.5 border-t border-white/[0.06] flex items-center gap-1.5 text-[11px] text-zinc-400">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#64bd86] shrink-0" />
                   Токены Ely.by, пароли и имя пользователя ОС вырезаются; из фона пишутся только имена программ и объём RAM.
@@ -400,7 +403,7 @@ export const PerfReportModal: React.FC<Props> = ({
 
         {/* Footer */}
         {!sentResult && (
-          <div className="px-6 py-3.5 border-t border-white/[0.08] bg-[#111514] flex items-center justify-between gap-2 shrink-0">
+          <div className="px-6 py-3.5 border-t border-white/[0.08] bg-[#101d2c] flex items-center justify-between gap-2 shrink-0">
             <button
               type="button"
               disabled={sending || exporting}

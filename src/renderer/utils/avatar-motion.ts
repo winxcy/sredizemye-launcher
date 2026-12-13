@@ -35,6 +35,10 @@ export class AvatarMotion {
   private targetPitch = restPitch;
   private watching = false;
 
+  constructor(private readonly home = false) {
+    this.yaw.value = this.targetYaw = home ? -restYaw : restYaw;
+  }
+
   // Distances from the face in CSS pixels. Leave room for vertical motion
   // even when the cursor is all the way over by the play button.
   lookAt(dx: number, dy: number) {
@@ -46,7 +50,7 @@ export class AvatarMotion {
 
   relax() {
     this.watching = false;
-    this.targetYaw = restYaw;
+    this.targetYaw = this.home ? -restYaw : restYaw;
     this.targetPitch = restPitch;
   }
 
@@ -58,17 +62,20 @@ export class AvatarMotion {
     const shift = Math.sin(t * 0.83) * 0.6 + Math.sin(t * 0.51) * 0.4;
     const yaw = this.yaw.follow(this.targetYaw, dt) + (this.watching ? 0.009 : 0.065) * shift;
     const pitch = this.pitch.follow(this.targetPitch, dt) - breath * 0.013;
-    const twist = this.twist.follow((yaw - stance) * 0.34, dt);
+    const { home } = this;
+    const baseYaw = home ? -0.32 : stance;
+    const twist = this.twist.follow((yaw - baseYaw) * 0.34, dt);
     const lean = this.lean.follow((pitch - restPitch) * 0.15, dt);
     const { head, body, leftArm, rightArm, leftLeg, rightLeg } = player.skin;
 
     // Keep the soles fixed. Rotate the shoulders around the spine, not
     // around each arm's individual pivot. The neck follows the chest.
-    player.rotation.y = stance;
-    leftLeg.position.set(2.12, -12, 0.24);
-    rightLeg.position.set(-2.12, -12, -0.44);
-    leftLeg.rotation.y = 0.055;
-    rightLeg.rotation.y = -0.055;
+    player.position.set(0, 0, 0);
+    player.rotation.set(0, baseYaw, 0, 'ZXY');
+    leftLeg.position.set(2.12, -12, home ? 0.58 : 0.24);
+    rightLeg.position.set(-2.12, -12, home ? -0.62 : -0.44);
+    leftLeg.rotation.set(0, 0.055, home ? 0.035 : 0);
+    rightLeg.rotation.set(0, -0.055, home ? -0.055 : 0);
     const roll = 0.024 * shift - 0.05 * twist;
     const lift = breath * 0.144;
     const sin = Math.sin(twist);
@@ -78,7 +85,7 @@ export class AvatarMotion {
     head.position.set(-12 * roll, lift, 12 * lean);
     head.rotation.set(
       pitch,
-      yaw - stance,
+      yaw - baseYaw,
       roll + 0.024 * Math.sin(yaw) + 0.012 * breath - 0.016 * this.yaw.velocity,
       'YXZ',
     );
@@ -87,7 +94,7 @@ export class AvatarMotion {
       const arm = side === 1 ? leftArm : rightArm;
       arm.position.set(side * 5 * cos - 10 * roll, -2 + lift + side * 5 * roll, 10 * lean - side * 5 * sin);
       arm.rotation.set(
-        -0.04 + lean + side * (0.061 * shift + 0.17 * twist + 0.037 * follow),
+        (home ? -0.09 - side * 0.11 : -0.04) + lean + side * (0.061 * shift + 0.17 * twist + 0.037 * follow),
         twist,
         side * (0.105 + 0.021 * follow) + roll,
         'YXZ',
@@ -107,7 +114,7 @@ export class AvatarMotion {
   }
 }
 
-export type Gaze = ReturnType<AvatarMotion['step']>;
+export type Gaze = ReturnType<AvatarMotion['step']> & { anger?: number };
 
 export function attachAvatarMotion(viewer: SkinViewer, drawEyes: (gaze: Gaze) => void) {
   const { canvas, controls, camera } = viewer;

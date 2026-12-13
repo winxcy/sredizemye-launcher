@@ -56,10 +56,10 @@ export function sha1Buffer(data: Buffer | string): string {
   return crypto.createHash('sha1').update(data).digest('hex');
 }
 
-export async function sha256File(filePath: string): Promise<string> {
+export async function sha256File(filePath: string, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
+    const stream = fs.createReadStream(filePath, { signal });
     stream.on('data', (chunk) => hash.update(chunk));
     stream.on('end', () => resolve(hash.digest('hex')));
     stream.on('error', reject);

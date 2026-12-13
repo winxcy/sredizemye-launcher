@@ -58,7 +58,8 @@ export function prepareEyes(viewer: SkinViewer) {
     const dx = Math.round(2 * x);
     const dy = Math.round(y);
     const lid = Math.round(4 * Math.min(1, blink * 1.6));
-    const key = (dx + 2) * 15 + (dy + 1) * 5 + lid;
+    const brow = Math.round((gaze.anger ?? 0) * 2);
+    const key = brow * 75 + (dx + 2) * 15 + (dy + 1) * 5 + lid;
     if (key === last) return;
     last = key;
     const top = row * scale;
@@ -68,6 +69,14 @@ export function prepareEyes(viewer: SkinViewer) {
       const start = left * scale;
       ctx.drawImage(source, outer, row, 1, 1, start, top, 8, 4);
       ctx.drawImage(source, inner, row, 1, 1, start + 2 + dx, top + Math.max(0, dy), 4, 4 - Math.abs(dy));
+      // Furrow the inner corners within the detected eye pixels only.
+      if (brow) {
+        ctx.fillStyle = '#36202a';
+        const innerStart = left === 9 ? 5 : 0;
+        ctx.fillRect(start + (left === 9 ? 1 : 0), top, 7, 1);
+        ctx.fillRect(start + innerStart, top + 1, 3, 1);
+        if (brow === 2) ctx.fillRect(start + (left === 9 ? 7 : 0), top + 2, 1, 1);
+      }
       if (lid) ctx.drawImage(source, inner, row + 1, 1, 1, start, top, 8, lid);
     }
     map.needsUpdate = true;

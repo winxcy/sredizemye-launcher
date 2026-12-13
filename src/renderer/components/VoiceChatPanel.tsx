@@ -342,9 +342,9 @@ export const VoiceChatPanel: React.FC<Props> = ({ voiceState, onBack }) => {
   const activeGroup = voiceState.groups.find((g) => g.id === voiceState.joinedGroupId) ?? null;
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#0d1110]">
+    <div className="workspace-panel flex-1 flex flex-col min-h-0">
       {/* Top Toolbar */}
-      <div className="h-11 px-4 bg-[#111514] border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+      <div className="workspace-toolbar px-4 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
@@ -355,7 +355,7 @@ export const VoiceChatPanel: React.FC<Props> = ({ voiceState, onBack }) => {
             Назад
           </button>
           <Headphones className="w-4 h-4 text-[#64bd86] shrink-0" />
-          <span className="text-xs font-bold text-white truncate">Голосовой чат</span>
+          <span className="text-sm font-bold text-white truncate">Голосовой чат</span>
           <span
             className={`text-[11px] px-2 py-0.5 border shrink-0 ${
               voiceState.status === 'connected'
@@ -379,10 +379,11 @@ export const VoiceChatPanel: React.FC<Props> = ({ voiceState, onBack }) => {
           type="button"
           onClick={() => window.sredizemye.voiceConnect()}
           className="mc-btn-matte px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:text-white flex items-center gap-1.5"
+          disabled={voiceState.status === 'connecting'}
           title="Переподключиться и обновить список групп"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${voiceState.status === 'connecting' ? 'animate-spin' : ''}`} />
-          Обновить
+          {voiceState.status === 'connected' ? 'Обновить' : voiceState.status === 'connecting' ? 'Подключение…' : 'Подключиться'}
         </button>
       </div>
 
@@ -418,18 +419,20 @@ export const VoiceChatPanel: React.FC<Props> = ({ voiceState, onBack }) => {
               Группы на сервере
             </h2>
             <span className="text-xs text-zinc-400">
-              {voiceState.groups.length === 0
-                ? 'Нет групп'
-                : `Активных групп: ${voiceState.groups.length}`}
+              {voiceState.status === 'connected' && voiceState.groups.length > 0 && `Активных групп: ${voiceState.groups.length}`}
             </span>
           </div>
 
           {voiceState.status === 'connecting' && voiceState.groups.length === 0 ? (
-            <div className="bg-[#111514] border border-white/[0.07] p-8 text-center text-xs text-zinc-400">
+            <div className="bg-[#162536] rounded-lg border border-white/[0.08] p-8 text-center text-xs text-zinc-400">
               Подключение к серверу и проверка Ely.by…
             </div>
+          ) : voiceState.status !== 'connected' ? (
+            <div className="bg-[#162536] rounded-lg border border-white/[0.08] p-8 text-center text-sm text-zinc-300">
+              Подключитесь к голосовому чату, чтобы увидеть доступные группы.
+            </div>
           ) : voiceState.groups.length === 0 ? (
-            <div className="bg-[#111514] border border-white/[0.07] p-8 text-center space-y-1.5">
+            <div className="bg-[#162536] rounded-lg border border-white/[0.08] p-8 text-center space-y-1.5">
               <div className="text-sm font-semibold text-zinc-200">Сейчас на сервере нет активных групп</div>
               <div className="text-xs text-zinc-400">
                 Как только ребята создадут группу в Simple Voice Chat, она сразу появится здесь.

@@ -20,6 +20,7 @@ import type {
 import { LauncherLogger, redactSecrets } from '../src/main/logger';
 import { MirrorNetworkClient, orderUrlsForMode } from '../src/main/sync/mirror-net';
 import {
+  canUseLocalDevPack,
   computePackDiff,
   ManifestService,
   validatePackManifest,
@@ -145,6 +146,28 @@ describe('Crypto & Redaction', () => {
 });
 
 describe('Manifest Security Validation', () => {
+  it('skips stale development builds without overriding the last verified channel', () => {
+    const root = mkTempDir('srz-local-');
+    const state = path.join(root, 'state');
+    const channels = path.join(root, 'dist-pack', 'channels');
+    for (const dir of [state, channels, path.join(root, 'pack')]) fs.mkdirSync(dir, { recursive: true });
+    const channel = { sequence: 185, schema: 1 };
+    const local = path.join(channels, 'stable.json');
+    const max = path.join(state, 'max-sequence.json');
+    expect(canUseLocalDevPack(root, state)).toBe(false);
+    fs.writeFileSync(path.join(root, 'pack', 'sequence.json'), JSON.stringify({ sequence: 184 }));
+    fs.writeFileSync(local, JSON.stringify({ sequence: 132 }));
+    expect(canUseLocalDevPack(root, state)).toBe(false);
+    fs.writeFileSync(local, JSON.stringify(channel));
+    expect(canUseLocalDevPack(root, state)).toBe(true);
+    fs.writeFileSync(max, JSON.stringify({ sequence: 186 }));
+    expect(canUseLocalDevPack(root, state)).toBe(false);
+    fs.writeFileSync(max, JSON.stringify({ sequence: 185, channelDigest: sha256Buffer(canonicalJson(channel)) }));
+    expect(canUseLocalDevPack(root, state)).toBe(true);
+    fs.writeFileSync(local, JSON.stringify({ ...channel, publishedAt: 'different' }));
+    expect(canUseLocalDevPack(root, state)).toBe(false);
+  });
+
   const baseManifest: PackManifest = {
     schema: 1,
     packId: 'test-pack',
@@ -173,6 +196,53 @@ describe('Manifest Security Validation', () => {
       },
     ],
   };
+
+  it('cancels during verification without downloading missing mods or changing the game directory', async () => {
+    const root = mkTempDir('srz-cancel-');
+    const game = path.join(root, 'game');
+    fs.mkdirSync(path.join(game, 'mods'), { recursive: true });
+    const jar = path.join(game, 'mods', 'test.jar');
+    fs.writeFileSync(jar, '0123456789');
+    const logger = new LauncherLogger();
+    const net = new MirrorNetworkClient(logger);
+    let downloads = 0;
+    net.downloadFile = async () => { downloads++; throw new Error('Unexpected download'); };
+    const syncer = new PackSyncer(root, net, logger);
+    const controller = new AbortController();
+    let cancellable = false;
+    const pending = syncer.sync(baseManifest, 'test', game, {
+      signal: controller.signal, forceVerify: true,
+      onProgress: (progress) => { cancellable = Boolean(progress.cancellable); },
+    });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cancellable).toBe(true);
+    expect(downloads).toBe(0);
+    expect(fs.readFileSync(jar, 'utf8')).toBe('0123456789');
+    expect(syncer.getInstalledManifest(baseManifest.instanceId)).toBeNull();
+  });
+
+  it('counts concurrent downloads once even when a mirror restarts a file', async () => {
+    const root = mkTempDir('srz-progress-');
+    const logger = new LauncherLogger();
+    const net = new MirrorNetworkClient(logger);
+    const bytes: number[] = [];
+    net.downloadFile = async ({ onProgress, destPath, expectedSha256 }) => {
+      onProgress?.(7, 10, 'A');
+      await Promise.resolve();
+      onProgress?.(2, 10, 'B');
+      onProgress?.(10, 10, 'B');
+      fs.writeFileSync(destPath, '0123456789');
+      return { sourceLabel: 'B', size: 10, sha256: expectedSha256! };
+    };
+    const files = ['a', 'b'].map((name) => ({
+      ...baseManifest.files[0], path: `mods/${name}.jar`, sha256: sha256Buffer(name),
+    }));
+    await new PackSyncer(root, net, logger).sync({ ...baseManifest, files }, 'test', path.join(root, 'game'), {
+      onProgress: (p) => { if (p.bytesDownloaded !== undefined) bytes.push(p.bytesDownloaded); },
+    });
+    expect(bytes).toEqual([7, 14, 9, 17, 12, 20]);
+  });
 
   it('accepts valid manifest and rejects path traversal, reserved names, duplicates, and userPreserved overwrites', () => {
     expect(() => validatePackManifest(baseManifest, '1.0.0')).not.toThrow();
@@ -477,6 +547,27 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     const cachedBundle = await manifestSvc.fetchPackBundle([baseUrl], 'main');
     expect(cachedBundle.fromCache).toBe(true);
     expect(cachedBundle.manifest.sequence).toBe(2);
+
+    // A slow poll starts before Play, then finishes after Play has accepted a newer channel.
+    const racingSvc = new ManifestService(mkTempDir('srz-race-'), netClient, logger, keys.publicKeyPem, '1.0.0');
+    const slow = publishRelease(3, '1.2.0', r1.m.files);
+    let resume!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      routes.set(`/manifests/${slow.mSha}.json`, (_req, res) => {
+        resume = () => res.end(JSON.stringify(slow.m));
+        resolve();
+      });
+    });
+    const poll = racingSvc.fetchPackBundle([baseUrl], 'main');
+    await delayed;
+    publishRelease(4, '1.3.0', r1.m.files);
+    try {
+      expect((await racingSvc.fetchPackBundle([baseUrl], 'main')).channel.sequence).toBe(4);
+    } finally {
+      resume();
+    }
+    await expect(poll).rejects.toThrow(/Откат канала/);
+    expect(racingSvc.getCachedChannel()?.sequence).toBe(4);
 
     // Season migration test (copyUserPrefsFrom)
     const season2Dir = path.join(tmp, 'instances', 's2');
@@ -1544,13 +1635,43 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     expect(deadRes.error).not.toMatch(/отменено/i);
   });
 
+  it('keeps client graphics, audio, translations, TAB and diagnostics when comparing with the server', () => {
+    const clientMods = [
+      'BadOptimizations', 'Presence-Footsteps', 'WI-Zoom', 'cloth-config', 'colorwheel', 'colorwheel_patcher',
+      'dynamic-fps', 'iris', 'lambdynamiclights', 'moreculling', 'notenoughanimations', 'particlerain',
+      'skinlayers3d', 'sound-physics-remastered', 'spark', 'sredizemye-ru', 'sredizemye-tab',
+    ].map((name, i) => ({
+      path: `mods/${name}-2.1.1.jar`, policy: 'managed' as const, size: 100,
+      sha256: sha256Buffer(String(i)), urls: [`https://example.org/${name}.jar`],
+    }));
+    const plan = classifyServerMods({
+      serverMods: [
+        { filename: 'spark-2.1.1.jar', size: 100, modifiedMs: 1, sha1: 'c'.repeat(40), sha256: sha256Buffer('14') },
+        { filename: 'sredizemye-tab-2.1.0.jar', size: 90, modifiedMs: 1, sha1: 'd'.repeat(40), sha256: sha256Buffer('older') },
+      ],
+      currentClientFiles: clientMods, modrinthBySha1: {},
+    });
+    expect(plan.toRemove).toEqual([]);
+    expect(plan.serverOnlySkipped).toEqual([]);
+    expect(plan.unchangedCount).toBe(1);
+    expect(plan.resultingFiles).toHaveLength(clientMods.length);
+    const tab = { ...clientMods.at(-1)!, path: 'mods/sredizemye-tab-2.1.2.jar', sha256: sha256Buffer('newer') };
+    const bridge = { ...tab, path: 'mods/sredizemye-voice-bridge-1.0.0.jar' };
+    const selected = applyModSyncSelections({
+      syncPlan: plan, currentClientMods: clientMods, includedOptional: {}, removedServerMods: {},
+      addedCustomEntries: { tab, bridge },
+    });
+    expect(selected.filter((entry) => entry.path.includes('sredizemye-tab'))).toEqual([tab]);
+    expect(selected).not.toContain(bridge);
+  });
+
   it('classifies server mods accurately, excludes client-unsupported mods even if forced, and handles removals', () => {
     const plan = classifyServerMods({
       profileId: 'aeronautics-s1',
       serverMods: [
         { filename: 'create-1.21.1.jar', size: 1000, modifiedMs: 1, sha1: 'a'.repeat(40), sha256: '1'.repeat(64) },
         { filename: 'newmod-1.0.jar', size: 2000, modifiedMs: 1, sha1: 'b'.repeat(40), sha256: '2'.repeat(64) },
-        { filename: 'spark-neoforge.jar', size: 3000, modifiedMs: 1, sha1: 'c'.repeat(40), sha256: '3'.repeat(64) },
+        { filename: 'antixray-neoforge.jar', size: 3000, modifiedMs: 1, sha1: 'c'.repeat(40), sha256: '3'.repeat(64) },
         { filename: 'serveronly-lib-1.0.jar', size: 3200, modifiedMs: 1, sha1: 'f'.repeat(40), sha256: '7'.repeat(64) },
         { filename: 'unknownside-1.0.jar', size: 3500, modifiedMs: 1, sha1: 'e'.repeat(40), sha256: '6'.repeat(64) },
         { filename: 'private-mod.jar', size: 4000, modifiedMs: 1, sha1: 'd'.repeat(40), sha256: '4'.repeat(64) },
@@ -1563,7 +1684,7 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
       modrinthBySha1: {
         ['a'.repeat(40)]: { projectId: 'create', title: 'Create', url: 'https://cdn.modrinth.com/create.jar', clientSide: 'required' },
         ['b'.repeat(40)]: { projectId: 'newmod', title: 'New Mod', url: 'https://cdn.modrinth.com/newmod.jar', clientSide: 'required' },
-        ['c'.repeat(40)]: { projectId: 'spark', title: 'spark', url: 'https://cdn.modrinth.com/spark.jar', clientSide: 'optional' },
+        ['c'.repeat(40)]: { projectId: 'antixray', title: 'AntiXray', url: 'https://cdn.modrinth.com/antixray.jar', clientSide: 'optional' },
         ['f'.repeat(40)]: { projectId: 'srvonly', title: 'ServerOnly', url: 'https://cdn.modrinth.com/srvonly.jar', clientSide: 'unsupported' },
         ['e'.repeat(40)]: { projectId: 'unk', title: 'Unknown', url: 'https://cdn.modrinth.com/unk.jar', clientSide: undefined },
       },
@@ -1573,7 +1694,7 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     expect(plan.toAdd.map((m) => m.filename)).toEqual(['newmod-1.0.jar']);
     expect(plan.toRemove.map((m) => m.filename)).toEqual(['removed-old.jar']);
     expect(plan.serverOnlySkipped.map((m) => m.filename)).toEqual([
-      'spark-neoforge.jar',
+      'antixray-neoforge.jar',
       'serveronly-lib-1.0.jar',
       'unknownside-1.0.jar',
     ]);
@@ -1587,7 +1708,7 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
       includedOptional: {
         'unknownside-1.0.jar': true,
         'serveronly-lib-1.0.jar': true,
-        'spark-neoforge.jar': true,
+        'antixray-neoforge.jar': true,
       },
       removedServerMods: { 'removed-old.jar': true },
       addedCustomEntries: {},
@@ -1694,7 +1815,7 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
       }
       if (url.includes('/version_files') && req.method === 'POST') {
         const body = JSON.parse(bodyStr) as { hashes?: string[] };
-        const map: Record<string, { id: string; project_id: string }> = {};
+        const map: Record<string, unknown> = {};
         for (const h of body.hashes ?? []) {
           if (h === '1'.repeat(40)) {
             map[h] = { id: 'pinned-ver-1', project_id: 'pinned-lib' };
@@ -1702,6 +1823,15 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
             map[h] = { id: 'pinned-ver-2', project_id: 'pinned-lib' };
           } else if (h === '3'.repeat(40)) {
             map[h] = { id: 'existing-ver', project_id: 'needs-dep' };
+          } else if (h === '4'.repeat(40)) {
+            map[h] = {
+              id: 'v4', project_id: 'addon',
+              files: [{ url: 'https://cdn.modrinth.com/addon.jar', hashes: { sha1: h } }],
+              dependencies: [
+                { dependency_type: 'required', project_id: 'missing-lib' },
+                { dependency_type: 'optional', project_id: 'optional-lib' },
+              ],
+            };
           }
         }
         res.end(JSON.stringify(map));
@@ -1709,6 +1839,7 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
       }
       if (url.includes('/projects?ids=')) {
         res.end(JSON.stringify([
+          { id: 'addon', title: 'Addon', client_side: 'required', server_side: 'optional' },
           { id: 'missing-lib', title: 'MissingLib', client_side: 'required' },
           { id: 'pinned-lib', title: 'PinnedLib', client_side: 'required' },
         ]));
@@ -1728,6 +1859,15 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
       const pub = new AdminGitHubPublisher(secrets, logger, {
         githubApiBase: `http://127.0.0.1:${port}`,
         modrinthApiBase: `http://127.0.0.1:${port}`,
+      });
+
+      const digest = '4'.repeat(40);
+      const metadata = await pub.lookupModMetadata([
+        { filename: 'addon.jar', size: 128, sha1: digest, sha256: 'a'.repeat(64), modifiedMs: 0 },
+      ], []);
+      expect(metadata[digest]).toMatchObject({
+        projectId: 'addon', versionId: 'v4', clientSide: 'required', serverSide: 'optional',
+        required: [{ projectId: 'missing-lib', title: 'MissingLib', clientSide: 'required' }],
       });
 
       const remote = await pub.loadRemotePackState('aeronautics-s1');

@@ -169,7 +169,8 @@
   .fox-head { transition: transform .24s var(--ease-settle); }
   .forest-slot:hover .fox-head { transform: translateY(-2px); }
   .forest-slot:hover .fox-tail { animation: srz-wag .65s ease-in-out 2; }
-  .launch-scene[data-paused="true"] :is(.skin-landscape, .valley, .open-sky, .snowfall) * {
+  [data-resting="true"] :is(.skin-landscape, .valley) *,
+  .launch-scene[data-paused="true"] :is(.open-sky, .snowfall) * {
     animation-play-state: paused;
   }
   .launch-scene :is(.skin-landscape, .valley) [fill] { transition: fill .5s; }
@@ -198,11 +199,11 @@
 .button-pines svg + svg { transform-origin: bottom right; }
 .button-pines {
   position: absolute;
-  inset: auto 0 2px;
+  inset: auto 0 7px;
   display: flex;
   justify-content: space-between;
-  color: #062b20;
-  opacity: .38;
+  color: #03372a;
+  opacity: .36;
   z-index: -1;
   pointer-events: none;
   transition: opacity .3s, transform .4s var(--ease-settle);
@@ -233,7 +234,7 @@
   pointer-events: none;
   mask-image: linear-gradient(to top, black, #0009 52%, #0006);
 }
-.launch-workspace > .snowfall i:nth-child(5n) {
+.landscape > .snowfall i:nth-child(5n) {
   width: 5px;
   height: 5px;
   opacity: .54;
@@ -249,8 +250,8 @@
   [data-light="night"] .polar-sky::before {
     content: '';
     position: absolute;
-    left: 51%;
-    top: 4%;
+    left: 72%;
+    top: 6%;
     width: 52px;
     height: 2px;
     background: linear-gradient(90deg, #fff 4%, #b4d8ef7d 8%, transparent);

@@ -2,13 +2,13 @@ import type { AdminModSyncPlan, PackFileEntry } from './types';
 
 export const SERVER_ONLY_MOD_PREFIXES = [
   'alternate_current-',
+  'antixray-',
   'bluemap-',
   'chunky-',
   'clumps-',
   'krypton_fnp-',
   'lithostitched-',
   'servercore-',
-  'spark-',
   'sredizemye-voice-bridge',
   'tectonic-',
   'terralith_',
@@ -67,7 +67,16 @@ export function applyModSyncSelections(params: {
   }
 
   for (const entry of Object.values(addedCustomEntries)) {
-    byPath.set(entry.path.toLowerCase(), entry);
+    const key = entry.path.toLowerCase();
+    if (isKnownServerOnlyModFilename(key.slice('mods/'.length))) continue;
+    // Local JARs have no Modrinth project ID. Never ship two versions of our own mod.
+    const family = /^mods\/sredizemye-(?:tab|ru)-(?=\d)/.exec(key)?.[0];
+    if (family) {
+      for (const prev of byPath.keys()) {
+        if (prev.startsWith(family)) byPath.delete(prev);
+      }
+    }
+    byPath.set(key, entry);
   }
 
   return [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));

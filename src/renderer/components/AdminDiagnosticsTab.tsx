@@ -1,3 +1,4 @@
+import { SessionTiming } from './SessionTiming';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -351,36 +352,36 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
     <div className="space-y-3">
       {/* KPI Header */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-        <div className="bg-[#121615] border border-white/[0.08] px-3 py-2">
+        <div className="desk-surface border border-white/[0.08] px-3 py-2">
           <div className="text-[10px] text-zinc-400">Отчётов / тестеров</div>
           <div className="text-sm font-bold text-white font-mono mt-0.5">
             {totalCount} <span className="text-zinc-500 text-xs">/ {kpis.uniqueUsers}</span>
           </div>
         </div>
-        <div className="bg-[#121615] border border-white/[0.08] px-3 py-2">
+        <div className="desk-surface border border-white/[0.08] px-3 py-2">
           <div className="text-[10px] text-zinc-400">Средний FPS по БТ</div>
           <div className="text-sm font-bold text-[#64bd86] font-mono mt-0.5">
             {kpis.avgFps !== null ? `${kpis.avgFps} FPS` : '—'}
           </div>
         </div>
-        <div className="bg-[#121615] border border-white/[0.08] px-3 py-2">
+        <div className="desk-surface border border-white/[0.08] px-3 py-2">
           <div className="text-[10px] text-zinc-400">Худший 1% Low</div>
           <div className="text-sm font-bold text-amber-300 font-mono mt-0.5">
             {kpis.worstLow1 !== null ? `${kpis.worstLow1} FPS` : '—'}
           </div>
         </div>
-        <div className="bg-[#121615] border border-white/[0.08] px-3 py-2">
+        <div className="desk-surface border border-white/[0.08] px-3 py-2">
           <div className="text-[10px] text-zinc-400">Отчётов с крашем</div>
           <div className="text-sm font-bold text-red-300 font-mono mt-0.5">{kpis.crashCount}</div>
         </div>
-        <div className="bg-[#121615] border border-white/[0.08] px-3 py-2">
+        <div className="desk-surface border border-white/[0.08] px-3 py-2">
           <div className="text-[10px] text-zinc-400">Со Spark Flamegraph</div>
           <div className="text-sm font-bold text-[#dfaa4c] font-mono mt-0.5">{kpis.sparkCount}</div>
         </div>
       </div>
 
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-[#121615] border border-white/[0.08] p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 desk-surface border border-white/[0.08] p-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -389,7 +390,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Ник, GPU, CPU, заметка…"
-              className="bg-[#0b0e0d] border border-white/10 focus:border-[#64bd86] pl-8 pr-2.5 py-1 text-xs text-white w-48"
+              className="bg-[#0b1726] border border-white/10 focus:border-[#64bd86] pl-8 pr-2.5 py-1 text-xs text-white w-48"
             />
           </div>
           {(
@@ -416,7 +417,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as DiagSort)}
-            className="bg-[#0b0e0d] border border-white/10 px-2 py-1 text-[11px] text-zinc-200"
+            className="bg-[#0b1726] border border-white/10 px-2 py-1 text-[11px] text-zinc-200"
           >
             <option value="newest">Сначала новые</option>
             <option value="fps-asc">Сначала низкий FPS</option>
@@ -462,7 +463,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
       {/* Split Master-Detail */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-[420px]">
         {/* Left: Report list */}
-        <div className="lg:col-span-5 bg-[#121615] border border-white/[0.08] flex flex-col max-h-[62vh]">
+        <div className="lg:col-span-5 desk-surface border border-white/[0.08] flex flex-col max-h-[62vh]">
           <div className="px-3 py-2 border-b border-white/[0.07] text-[11px] font-semibold text-zinc-400 flex items-center justify-between">
             <span>Входящие БТ-отчёты ({filteredReports.length})</span>
             <span className="font-mono text-[10px]">хранятся на сервере</span>
@@ -551,7 +552,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
         </div>
 
         {/* Right: Detailed inspector */}
-        <div className="lg:col-span-7 bg-[#121615] border border-white/[0.08] flex flex-col max-h-[62vh]">
+        <div className="lg:col-span-7 desk-surface border border-white/[0.08] flex flex-col max-h-[62vh]">
           {loadingDetail ? (
             <div className="flex-1 flex items-center justify-center text-xs text-zinc-400 p-8">
               Расшифровка и распаковка отчёта…
@@ -735,7 +736,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
                     )}
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      <div className="bg-[#0d1110] border border-white/[0.07] p-3 space-y-1.5">
+                      <div className="bg-[#0d1927] border border-white/[0.07] p-3 space-y-1.5">
                         <div className="text-[11px] font-bold text-[#dfaa4c]">Железо и настройки</div>
                         <div className="space-y-1 text-[11px] text-zinc-300">
                           <div>
@@ -776,7 +777,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      <div className="bg-[#0d1110] border border-white/[0.07] p-3 space-y-1.5">
+                      <div className="bg-[#0d1927] border border-white/[0.07] p-3 space-y-1.5">
                         <div className="text-[11px] font-bold text-[#64bd86]">
                           Производительность клиента
                         </div>
@@ -878,7 +879,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
                         ];
 
                         return (
-                          <div className="bg-[#0d1110] border border-white/[0.07] p-3 space-y-2.5">
+                          <div className="bg-[#0d1927] border border-white/[0.07] p-3 space-y-2.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="text-[11px] font-bold text-sky-300 flex items-center gap-1.5">
                                 <Gauge className="w-3.5 h-3.5" />
@@ -986,10 +987,12 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
                         );
                       })()}
 
+                    <SessionTiming points={selectedDetail.report.performance?.timeline} />
+
                     {/* Visual FPS Timeline */}
                     {selectedDetail.report.performance?.timeline &&
                       selectedDetail.report.performance.timeline.length > 0 && (
-                        <div className="bg-[#0d1110] border border-white/[0.07] p-3 space-y-2">
+                        <div className="bg-[#0d1927] border border-white/[0.07] p-3 space-y-2">
                           <div className="text-[11px] font-bold text-zinc-200">
                             Таймлайн FPS по минутам (зелёный = avg, жёлтый = 1% low)
                           </div>
@@ -1035,7 +1038,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
 
                     {/* Top Repeated Log Signatures */}
                     {selectedDetail.report.logs.topSignatures.length > 0 && (
-                      <div className="bg-[#0d1110] border border-white/[0.07] p-3 space-y-1.5">
+                      <div className="bg-[#0d1927] border border-white/[0.07] p-3 space-y-1.5">
                         <div className="text-[11px] font-bold text-zinc-200">
                           Топ повторяющихся ошибок / предупреждений в latest.log
                         </div>

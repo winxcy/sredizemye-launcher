@@ -17,7 +17,8 @@ export function memoryBudget(totalMb: number, packMb = 6144) {
 
 export function presetMemoryMb(totalMb: number, preset: GraphicsPreset) {
   const budget = memoryBudget(totalMb);
+  if (preset === 'economy') return Math.min(budget.normalMb, 3072);
   if (preset === 'low') return Math.min(budget.normalMb, 4096);
-  if (preset === 'shaders') return Math.min(budget.upperMb, totalMb >= 15000 ? 8192 : 6144);
+  if (preset === 'quality' || preset === 'shaders') return Math.min(budget.upperMb, totalMb >= 15000 ? 8192 : 6144);
   return budget.normalMb;
 }

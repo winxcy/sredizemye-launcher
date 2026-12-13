@@ -850,7 +850,9 @@ export class XmclGameEngine {
       hostCpuThreads,
       userJvmArgs: userJvm,
     });
-    extraJVMArgs.push(...gcArgs, ...userJvm);
+    extraJVMArgs.push(...gcArgs, ...userJvm,
+      `-Dsredizemye.profileId=${params.manifest.profileId}`,
+      `-Dsredizemye.serverAddress=${params.manifest.server.host}:${params.manifest.server.port}`);
     // Only pass the live Ely token when authlib-injector online auth is actually active!
     const effectiveToken = useElyOnline && params.accessToken ? params.accessToken : '0';
     const quickPlay =

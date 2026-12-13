@@ -43,6 +43,7 @@ import type {
   AdminWorkflowRunInfo,
   PackFileEntry,
 } from '../../shared/types';
+import { reviewMods, type CompatibilityReport } from '../../shared/mod-compatibility';
 import { applyModSyncSelections } from '../../shared/admin-mod-plan';
 import { PlayerHeadAvatar } from './PlayerHeadAvatar';
 import { AdminDiagnosticsTab } from './AdminDiagnosticsTab';
@@ -136,6 +137,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [packConfig, setPackConfig] = useState<AdminPackEditableConfig | null>(null);
   const [currentClientMods, setCurrentClientMods] = useState<PackFileEntry[]>([]);
   const [serverMods, setServerMods] = useState<AdminServerModEntry[]>([]);
+  const [blockedRelease, setBlockedRelease] = useState<CompatibilityReport | null>(null);
   const [syncPlan, setSyncPlan] = useState<AdminModSyncPlan | null>(null);
   const [includedOptional, setIncludedOptional] = useState<Record<string, boolean>>({});
   const [addedCustomEntries, setAddedCustomEntries] = useState<Record<string, PackFileEntry>>({});
@@ -648,7 +650,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const buildFinalPublishMods = (): PackFileEntry[] | undefined => {
+  const candidate = useMemo(() => {
     if (!syncPlan && Object.keys(addedCustomEntries).length === 0) return undefined;
     return applyModSyncSelections({
       syncPlan,
@@ -657,7 +659,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       removedServerMods,
       addedCustomEntries,
     });
-  };
+  }, [syncPlan, currentClientMods, includedOptional, removedServerMods, addedCustomEntries]);
+  const preview = useMemo(() => candidate
+    ? reviewMods(candidate, serverMods.length || syncPlan ? serverMods : undefined, syncPlan?.metadata)
+    : null, [candidate, serverMods, syncPlan]);
+  useEffect(() => setBlockedRelease(null), [preview]);
+  const review = blockedRelease ?? preview;
 
   const handlePublishMods = async () => {
     if (!canPublishToRepo || !baseRevisionSha) {
@@ -677,7 +684,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
     setBusyAction('publish-mods');
     try {
-      const updatedMods = buildFinalPublishMods();
+      const updatedMods = candidate;
       const res = await api.adminPublishChanges({
         expectedBaseSha: baseRevisionSha,
         profileId: targetServerProfileId,
@@ -687,6 +694,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         commitMessage: `admin: publish modpack v${trimmedVersion || packConfig?.version || 'update'}`,
       });
       if (!res.ok) {
+        if (res.compatibility) setBlockedRelease(res.compatibility);
         onToast(res.error || 'Ошибка публикации в GitHub');
         return;
       }
@@ -885,9 +893,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     : workflows[0];
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#0b0e0d]">
+    <div className="workspace-panel flex-1 flex flex-col min-h-0">
       {/* Header */}
-      <div className="h-11 px-4 bg-[#111514] border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+      <div className="workspace-toolbar px-4 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
@@ -898,7 +906,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             Назад
           </button>
           <Shield className="w-4 h-4 text-[#dfaa4c] shrink-0" />
-          <span className="text-xs font-bold text-white truncate">Админ-панель Средиземья</span>
+          <span className="text-sm font-bold text-white truncate">Админ-панель</span>
           {packConfig && (
             <span className="text-[11px] font-mono text-zinc-400 shrink-0">
               [{packConfig.profileId} · v{packConfig.version}]
@@ -947,17 +955,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           const idx = tabItems.findIndex((item) => item.id === tab);
           const next = tabItems[(idx + (e.key === 'ArrowRight' ? 1 : -1) + tabItems.length) % tabItems.length];
           setTab(next.id);
+          e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[tabItems.indexOf(next)]?.focus();
           if (next.id === 'console' && secretsStatus?.hasPterodactylKey) {
             loadPterodactylOverview();
           }
         }}
-        className="px-4 pt-2 bg-[#0e1211] border-b border-white/[0.07] flex items-center gap-1 shrink-0 overflow-x-auto"
+        className="px-4 pt-2 bg-[#101e2d] border-b border-white/[0.07] flex items-center gap-1 shrink-0 overflow-x-auto"
       >
         {tabItems.map((t) => (
           <button
             key={t.id}
             type="button"
             role="tab"
+            tabIndex={tab === t.id ? 0 : -1}
             aria-selected={tab === t.id}
             onClick={() => {
               setTab(t.id);
@@ -967,7 +977,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             }}
             className={`px-3 py-2 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition whitespace-nowrap ${
               tab === t.id
-                ? 'border-[#64bd86] text-white bg-white/[0.04]'
+                ? 'border-[#83ebcb] text-white bg-white/[0.05]'
                 : 'border-transparent text-zinc-400 hover:text-zinc-200'
             }`}
           >
@@ -1009,7 +1019,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )}
 
       {/* Active Tab Content */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div key={tab} className="flex-1 overflow-y-auto p-4 space-y-4">
         {/* ================= DIAGNOSTICS TAB ================= */}
         {tab === 'diagnostics' && (
           <AdminDiagnosticsTab
@@ -1022,26 +1032,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {/* ================= PLAYERS TAB ================= */}
         {tab === 'players' && (
           <>
-            <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
-              <div className="bg-[#121715] border border-white/[0.08] px-3 py-2">
+            <div className="grid grid-cols-5 gap-2">
+              <div className="desk-surface border border-white/[0.08] px-3 py-2">
                 <div className="text-[10px] text-zinc-400 uppercase">Онлайн</div>
                 <div className="text-sm font-bold text-white mt-0.5">
                   {metrics ? `${metrics.onlineCount} / ${metrics.maxPlayers}` : '—'}
                 </div>
               </div>
-              <div className="bg-[#121715] border border-white/[0.08] px-3 py-2">
+              <div className="desk-surface border border-white/[0.08] px-3 py-2">
                 <div className="text-[10px] text-zinc-400 uppercase">TPS / MSPT</div>
                 <div className="text-sm font-bold text-[#64bd86] mt-0.5">
                   {metrics ? `${metrics.tps.toFixed(1)} · ${metrics.mspt.toFixed(0)}мс` : '—'}
                 </div>
               </div>
-              <div className="bg-[#121715] border border-white/[0.08] px-3 py-2">
+              <div className="desk-surface border border-white/[0.08] px-3 py-2">
                 <div className="text-[10px] text-zinc-400 uppercase">Память JVM</div>
                 <div className="text-sm font-bold text-zinc-100 mt-0.5">
                   {metrics ? `${(metrics.ramUsedMb / 1024).toFixed(1)} / ${(metrics.ramMaxMb / 1024).toFixed(0)} ГБ` : '—'}
                 </div>
               </div>
-              <div className="bg-[#121715] border border-white/[0.08] px-3 py-2 flex items-center justify-between">
+              <div className="desk-surface border border-white/[0.08] px-3 py-2 flex items-center justify-between">
                 <div>
                   <div className="text-[10px] text-zinc-400 uppercase">Whitelist</div>
                   <div className="text-xs font-bold text-zinc-200 mt-0.5">
@@ -1076,7 +1086,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 type="button"
                 onClick={handleRefreshSnapshot}
                 disabled={busyAction === 'snap'}
-                className="bg-[#121715] hover:bg-[#19201d] border border-white/[0.08] px-3 py-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-zinc-200 transition"
+                className="desk-surface border border-white/[0.08] px-3 py-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-zinc-200 transition"
               >
                 <RefreshCw className={`w-3.5 h-3.5 text-[#64bd86] ${busyAction === 'snap' ? 'animate-spin' : ''}`} />
                 Обновить
@@ -1089,7 +1099,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={broadcastText}
                   onChange={(e) => setBroadcastText(e.target.value)}
                   placeholder="Объявление в игровой чат…"
-                  className="flex-1 bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#64bd86]"
+                  className="flex-1 desk-surface border border-white/10 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#64bd86]"
                 />
                 <button
                   type="submit"
@@ -1106,7 +1116,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={manualNick}
                   onChange={(e) => setManualNick(e.target.value)}
                   placeholder="Ник для ручного бана / WL…"
-                  className="flex-1 bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#64bd86]"
+                  className="flex-1 desk-surface border border-white/10 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#64bd86]"
                 />
                 <button
                   type="button"
@@ -1221,7 +1231,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className={`px-2.5 py-1 text-xs font-semibold border transition ${
                       playerFilter === key
                         ? 'bg-[#2f7d4e]/25 border-[#64bd86]/45 text-white'
-                        : 'bg-[#121715] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                        : 'desk-surface border-white/[0.08] text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
                     {label}
@@ -1235,14 +1245,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={playerQuery}
                   onChange={(e) => setPlayerQuery(e.target.value)}
                   placeholder="Поиск по нику / UUID…"
-                  className="w-full bg-[#121715] border border-white/10 pl-8 pr-2.5 py-1 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#64bd86]"
+                  className="w-full desk-surface border border-white/10 pl-8 pr-2.5 py-1 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#64bd86]"
                 />
               </div>
             </div>
 
             <div className="space-y-1.5">
               {filteredPlayers.length === 0 && (
-                <div className="p-6 text-center text-xs text-zinc-400 bg-[#121715] border border-white/[0.06]">
+                <div className="p-6 text-center text-xs text-zinc-400 desk-surface border border-white/[0.06]">
                   {adminState.status !== 'connected'
                     ? 'Подключите админ-мост к запущенному серверу для просмотра игроков.'
                     : 'Игроки по фильтру не найдены.'}
@@ -1254,7 +1264,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 return (
                   <div
                     key={pl.uuid || pl.name}
-                    className="bg-[#121715] border border-white/[0.08] px-3 py-2 flex items-center justify-between gap-3"
+                    className="desk-surface border border-white/[0.08] px-3 py-2 flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <PlayerHeadAvatar name={pl.name} size={28} />
@@ -1401,7 +1411,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {tab === 'mods' && (
           <>
             {(trackedWorkflow || pendingDeploySha) && (
-              <div className="bg-[#121715] border border-white/[0.08] px-3 py-2 flex items-center justify-between gap-2 text-xs">
+              <div className="desk-surface border border-white/[0.08] px-3 py-2 flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
                   {pendingDeploySha || (trackedWorkflow && trackedWorkflow.status !== 'completed') ? (
                     <RefreshCw className="w-3.5 h-3.5 text-[#64bd86] animate-spin shrink-0" />
@@ -1461,17 +1471,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             {(syncPlan || Object.keys(addedCustomEntries).length > 0) && (
-              <div className="bg-[#121715] border border-[#64bd86]/35 p-3 space-y-3">
+              <div className="desk-surface border border-[#64bd86]/35 p-3 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="text-xs font-bold text-white">
                     План обновления сборки для всех игроков
                   </div>
                   <div className="text-[11px] text-zinc-400">
                     {syncPlan
-                      ? `Без изменений: ${syncPlan.unchangedCount} · FPS-моды сохранены: ${syncPlan.clientOnlyKept.length}`
+                      ? `Без изменений: ${syncPlan.unchangedCount} · Сохранено клиентских модов: ${syncPlan.clientOnlyKept.length}`
                       : `Добавлено вручную: ${Object.keys(addedCustomEntries).length}`}
                   </div>
                 </div>
+
+                {review && (
+                  <section className="border border-white/10 bg-black/20 p-3 space-y-1.5 text-[11px]" aria-live="polite">
+                    <div className="font-semibold text-zinc-100">
+                      Совместимость · {review.serverChecked ? `${review.identical} совпадений по SHA-256` : 'локальная проверка'}
+                    </div>
+                    <p className="text-zinc-400">
+                      {blockedRelease ? 'Сервер изменился или обнаружены новые ошибки. Повторите сверку.'
+                        : 'Перед публикацией лаунчер заново запросит список файлов сервера.'}
+                    </p>
+                    {review.errors.map((issue, i) => <p key={i} className="text-red-300 break-words">{issue}</p>)}
+                    {review.warnings.length > 0 && (
+                      <details className="text-amber-200" open={review.warnings.length < 4}>
+                        <summary className="cursor-pointer">Проверьте вручную · {review.warnings.length}</summary>
+                        {review.warnings.map((issue, i) => <p key={i} className="break-words mt-1">{issue}</p>)}
+                      </details>
+                    )}
+                    {review.renamed.length > 0 && (
+                      <details className="text-[#8ad7a7]">
+                        <summary className="cursor-pointer">Разные имена, одинаковые файлы · {review.renamed.length}</summary>
+                        {review.renamed.map((issue, i) => <p key={i} className="break-words mt-1">{issue}</p>)}
+                      </details>
+                    )}
+                  </section>
+                )}
 
                 {syncPlan && syncPlan.toAdd.length > 0 && (
                   <div>
@@ -1595,7 +1630,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <button
                     type="button"
                     onClick={handlePublishMods}
-                    disabled={!canPublishToRepo || busyAction === 'publish-mods'}
+                    disabled={!canPublishToRepo || Boolean(busyAction) || Boolean(review?.errors.length)}
                     className="mc-btn-play px-4 py-2 text-xs font-bold text-white disabled:opacity-45 flex items-center gap-1.5"
                   >
                     <Rocket className="w-3.5 h-3.5" />
@@ -1605,7 +1640,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             )}
 
-            <div className="bg-[#121715] border border-white/[0.08] p-3 space-y-2.5">
+            <div className="desk-surface border border-white/[0.08] p-3 space-y-2.5">
               <div className="text-xs font-bold text-white">Добавить мод с Modrinth (на сервер + игрокам)</div>
               <form onSubmit={handleSearchModrinth} className="flex gap-2">
                 <input
@@ -1658,7 +1693,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             {serverMods.length > 0 && (
-              <div className="bg-[#121715] border border-white/[0.08] p-3 space-y-2">
+              <div className="desk-surface border border-white/[0.08] p-3 space-y-2">
                 <div className="text-xs font-bold text-zinc-200">Файлы в /mods/ на сервере ({serverMods.length})</div>
                 {confirmDeleteMod && (
                   <div className="p-2.5 bg-red-950/40 border border-red-500/40 flex items-center justify-between gap-2 text-xs">
@@ -1724,7 +1759,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   id="admin-brand-name"
                   value={brandName}
                   onChange={(e) => setBrandName(e.target.value)}
-                  className="w-full bg-[#121715] border border-white/10 px-3 py-1.5 text-xs text-white"
+                  className="w-full desk-surface border border-white/10 px-3 py-1.5 text-xs text-white"
                 />
               </div>
               <div>
@@ -1735,7 +1770,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   id="admin-brand-subtitle"
                   value={brandSubtitle}
                   onChange={(e) => setBrandSubtitle(e.target.value)}
-                  className="w-full bg-[#121715] border border-white/10 px-3 py-1.5 text-xs text-white"
+                  className="w-full desk-surface border border-white/10 px-3 py-1.5 text-xs text-white"
                 />
               </div>
               <div className="col-span-2">
@@ -1746,12 +1781,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   id="admin-brand-announcement"
                   value={brandAnnouncement}
                   onChange={(e) => setBrandAnnouncement(e.target.value)}
-                  className="w-full bg-[#121715] border border-white/10 px-3 py-1.5 text-xs text-white"
+                  className="w-full desk-surface border border-white/10 px-3 py-1.5 text-xs text-white"
                 />
               </div>
             </div>
 
-            <div className="bg-[#121715] border border-white/[0.08] p-3 space-y-3">
+            <div className="desk-surface border border-white/[0.08] p-3 space-y-3">
               <div className="text-xs font-bold text-white">Фон, видео и логотип (без пересборки .exe / .dmg)</div>
 
               <div className="space-y-1.5">
@@ -1930,7 +1965,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   id="admin-server-host"
                   value={brandServerHost}
                   onChange={(e) => setBrandServerHost(e.target.value)}
-                  className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
+                  className="w-full desk-surface border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
                 />
               </div>
               <div>
@@ -1942,7 +1977,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={brandServerPort}
                   onChange={(e) => setBrandServerPort(e.target.value)}
                   inputMode="numeric"
-                  className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
+                  className="w-full desk-surface border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
                 />
               </div>
               <div>
@@ -1954,7 +1989,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={brandMinLauncher}
                   onChange={(e) => setBrandMinLauncher(e.target.value)}
                   placeholder="1.1.0"
-                  className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
+                  className="w-full desk-surface border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
                 />
               </div>
               <div>
@@ -1966,7 +2001,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={brandRamMb}
                   onChange={(e) => setBrandRamMb(e.target.value)}
                   inputMode="numeric"
-                  className="w-full bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
+                  className="w-full desk-surface border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
                 />
               </div>
             </div>
@@ -1988,7 +2023,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {/* ================= CONSOLE & SERVER TAB ================= */}
         {tab === 'console' && (
           <div className="space-y-3">
-            <div className="bg-[#121715] border border-white/[0.08] p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="desk-surface border border-white/[0.08] p-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs">
                 <Server className="w-4 h-4 text-[#64bd86]" />
                 <span className="font-bold text-white">Управление сервером</span>
@@ -2100,7 +2135,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             )}
 
-            <div className="bg-[#090c0b] border border-white/[0.08] p-2.5 space-y-2">
+            <div className="bg-[#091421] border border-white/[0.08] p-2.5 space-y-2">
               <div className="flex items-center justify-between text-[11px] text-zinc-400">
                 <span>latest.log (последние строки)</span>
                 <button
@@ -2138,7 +2173,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={commandInput}
                   onChange={(e) => setCommandInput(e.target.value)}
                   placeholder="Введите команду Minecraft (например: list, save-all, weather clear)…"
-                  className="flex-1 bg-[#121715] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
+                  className="flex-1 desk-surface border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
                 />
                 <button
                   type="submit"
@@ -2151,7 +2186,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             {secretsStatus?.hasPterodactylKey && (
-              <div className="bg-[#121715] border border-white/[0.08] p-3 space-y-2">
+              <div className="desk-surface border border-white/[0.08] p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <div className="text-xs font-bold text-white flex items-center gap-1.5">
                     <Database className="w-3.5 h-3.5 text-[#64bd86]" />
@@ -2206,7 +2241,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             )}
 
-            <div className="bg-[#121715] border border-white/[0.08] p-3.5 space-y-3">
+            <div className="desk-surface border border-white/[0.08] p-3.5 space-y-3">
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-xs font-bold text-white">GitHub для публикаций модов и оформления</div>
@@ -2280,7 +2315,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
 
-            <div className="bg-[#121715] border border-white/[0.08] p-3.5 space-y-3">
+            <div className="desk-surface border border-white/[0.08] p-3.5 space-y-3">
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-xs font-bold text-white">InCloudGame Pterodactyl API (опционально)</div>

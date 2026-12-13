@@ -1,4 +1,5 @@
 import fs from 'fs';
+import type { ModMetadata } from '../../shared/mod-compatibility';
 import path from 'path';
 import crypto from 'crypto';
 import yaml from 'js-yaml';
@@ -30,9 +31,27 @@ const SHA1_HEX_RE = /^[a-f0-9]{40}$/i;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const SHA512_HEX_RE = /^[a-f0-9]{128}$/i;
 
+// Preserve these client dependencies even when the server omits them or runs a
+// different custom build. Shared mods can still be updated by Modrinth project ID.
 export const CLIENT_ONLY_MOD_PREFIXES = [
   'sodium-',
-  'entityculling-',
+  'iris-',
+  'colorwheel-',
+  'colorwheel_patcher-',
+  'moreculling-',
+  'badoptimizations-',
+  'dynamic-fps-',
+  'cloth-config-',
+  'lambdynamiclights-',
+  'particlerain-',
+  'presence-footsteps-',
+  'sound-physics-remastered-',
+  'skinlayers3d-',
+  'notenoughanimations-',
+  'wi-zoom-',
+  'sredizemye-ru-',
+  'sredizemye-tab-',
+  'spark-',
   'immediatelyfast-',
   'jade-',
   'sablejade-',
@@ -45,11 +64,9 @@ export const CLIENT_ONLY_MOD_PREFIXES = [
   'appleskin-',
 ];
 
-export interface ModrinthVersionLookupEntry {
-  projectId: string;
+export interface ModrinthVersionLookupEntry extends ModMetadata {
   title?: string;
   url: string;
-  clientSide?: string;
 }
 
 export function isClientOnlyModFilename(filename: string): boolean {
@@ -515,6 +532,14 @@ export class AdminGitHubPublisher {
     const { modsLock, activeProfile } = await this.fetchPackAndMods(requestedProfileId);
     const currentClientFiles = modsLock.profiles[activeProfile.profileId] ?? [];
 
+    const modrinthBySha1 = await this.lookupModMetadata(serverMods, currentClientFiles);
+    const plan = classifyServerMods({
+      serverMods, currentClientFiles, modrinthBySha1, profileId: activeProfile.profileId,
+    });
+    return { ...plan, metadata: modrinthBySha1 };
+  }
+
+  async lookupModMetadata(serverMods: AdminServerModEntry[], currentClientFiles: PackFileEntry[]) {
     const sha1Set = new Set<string>();
     for (const m of serverMods) {
       const h = m.sha1?.trim().toLowerCase();
@@ -544,18 +569,25 @@ export class AdminGitHubPublisher {
       const verMap = (await verResp.json()) as Record<
         string,
         {
+          id?: string;
           project_id?: string;
+          dependencies?: Array<{ dependency_type?: string; project_id?: string; version_id?: string }>;
           files?: Array<{ url?: string; hashes?: { sha1?: string } }>;
         }
       >;
 
       const projectIds = new Set<string>();
       for (const [hash, ver] of Object.entries(verMap)) {
-        const matchedFile =
-          ver.files?.find((f) => f.hashes?.sha1?.toLowerCase() === hash.toLowerCase()) ?? ver.files?.[0];
+        const matchedFile = ver.files?.find((f) => f.hashes?.sha1?.toLowerCase() === hash.toLowerCase());
         if (ver.project_id && matchedFile?.url) {
           projectIds.add(ver.project_id);
+          const required = (ver.dependencies ?? [])
+            .filter(d => d.dependency_type === 'required' && (d.project_id || d.version_id))
+            .map(d => ({ projectId: d.project_id || undefined, versionId: d.version_id || undefined }));
+          for (const dep of required) if (dep.projectId) projectIds.add(dep.projectId);
           modrinthBySha1[hash.toLowerCase()] = {
+            versionId: ver.id,
+            required,
             projectId: ver.project_id,
             url: matchedFile.url,
           };
@@ -577,6 +609,7 @@ export class AdminGitHubPublisher {
           id: string;
           title?: string;
           client_side?: string;
+          server_side?: string;
         }>;
         const byId = new Map(projects.map((p) => [p.id, p]));
         for (const entry of Object.values(modrinthBySha1)) {
@@ -584,17 +617,21 @@ export class AdminGitHubPublisher {
           if (p) {
             entry.title = p.title;
             entry.clientSide = p.client_side;
+            entry.serverSide = p.server_side;
+          }
+          for (const dep of entry.required ?? []) {
+            const depProject = dep.projectId && byId.get(dep.projectId);
+            if (depProject) {
+              dep.title = depProject.title;
+              dep.clientSide = depProject.client_side;
+              dep.serverSide = depProject.server_side;
+            }
           }
         }
       }
     }
 
-    return classifyServerMods({
-      serverMods,
-      currentClientFiles,
-      modrinthBySha1,
-      profileId: activeProfile.profileId,
-    });
+    return modrinthBySha1;
   }
 
   async searchModrinthMods(

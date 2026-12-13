@@ -41,7 +41,6 @@ import { pingMinecraftServer } from '../src/main/network/server-ping';
 import {
   diagnoseMinecraftCrash,
   LauncherOrchestrator,
-  writeSsrdDistance,
 } from '../src/main/orchestrator';
 import { splitJvmArgs, validateCustomJvmArgs, XmclGameEngine } from '../src/main/runtime/xmcl-engine';
 import { AdminSecretsStore } from '../src/main/admin/admin-secrets';
@@ -654,6 +653,17 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
       ).rejects.toThrow();
       expect(fs.existsSync(`${dest}.resume`)).toBe(true);
 
+      // A failed mirror must not throw away bytes saved by an earlier attempt.
+      const partial = fs.readFileSync(`${dest}.resume`);
+      await expect(netClient.downloadFile({
+        urls: [`${baseUrl}/unavailable.bin`],
+        destPath: dest,
+        expectedSize: fullPayload.length,
+        expectedSha256: fullSha,
+        resumable: true,
+      })).rejects.toThrow(/404/);
+      expect(fs.readFileSync(`${dest}.resume`)).toEqual(partial);
+
       // Attempt 2 resumes via Range and verifies full SHA-256
       const res = await netClient.downloadFile({
         urls: [`${baseUrl}/large.bin`],
@@ -663,7 +673,7 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
         resumable: true,
       });
       expect(rangeReqCount).toBe(2);
-      expect(sawRangeHeader).toMatch(/^bytes=\d+-$/);
+    expect(sawRangeHeader).toBe(`bytes=${partial.length}-`);
       expect(res.sha256).toBe(fullSha);
       expect(fs.readFileSync(dest).equals(fullPayload)).toBe(true);
       expect(fs.existsSync(`${dest}.resume`)).toBe(false);
@@ -682,6 +692,25 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
       srv.closeAllConnections();
       await new Promise<void>((r) => srv.close(() => r()));
     }
+  });
+
+  it('migrates only known server addresses, never unrelated servers with default or matching names', () => {
+    const dat = path.join(mkTempDir('srz-address-'), 'servers.dat');
+    const others = [
+      { ip: 'friends.example', name: 'Minecraft Server' },
+      { ip: 'local.example', name: 'Средиземье' },
+      { ip: 'creative.example', name: 'Create Aeronautics' },
+    ];
+    const original = buildServersDat(others);
+    fs.writeFileSync(dat, original);
+    expect(ensureServerEntryName(dat, 'new.example:25565', 'Средиземье', [], ['old.example'])).toBe(false);
+    expect(fs.readFileSync(dat)).toEqual(original);
+
+    fs.writeFileSync(dat, buildServersDat([...others, { ip: 'old.example', name: 'Мой сезон' }]));
+    expect(ensureServerEntryName(dat, 'new.example:25565', 'Средиземье', [], ['old.example'])).toBe(true);
+    expect(readServerEntriesFromBuffer(fs.readFileSync(dat))).toEqual([
+      ...others, { ip: 'new.example:25565', name: 'Мой сезон' },
+    ]);
   });
 
   it('rejects missing SHA-256 in launcher updater and clears stale verified manifest (M5)', async () => {
@@ -866,22 +895,16 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
 
     const lowRes = await orch.applyGraphicsPreset('low');
     expect(lowRes.ok).toBe(true);
-    expect(lowRes.ssrdDistance).toBe(24);
     expect(readActiveShader(gameDir)).toBeNull();
-    expect(fs.readFileSync(path.join(gameDir, 'config', 'ssrd-common.toml'), 'utf8')).toContain(
-      'physicsRenderDistance = 24',
-    );
+    const obsoleteConfig = path.join(gameDir, 'config', 'ssrd-common.toml');
+    expect(fs.existsSync(obsoleteConfig)).toBe(false);
+    fs.writeFileSync(obsoleteConfig, '# legacy player file');
 
     const shadersRes = await orch.applyGraphicsPreset('shaders');
     expect(shadersRes.ok).toBe(true);
-    expect(shadersRes.ssrdDistance).toBe(48);
     expect(shadersRes.shadersChanged).toBe('BSL.zip');
     expect(readActiveShader(gameDir)).toBe('BSL.zip');
-
-    writeSsrdDistance(gameDir, 32);
-    expect(fs.readFileSync(path.join(gameDir, 'config', 'ssrd-common.toml'), 'utf8')).toContain(
-      'physicsRenderDistance = 32',
-    );
+    expect(fs.readFileSync(obsoleteConfig, 'utf8')).toBe('# legacy player file');
 
     const fixRes = await orch.applyCrashQuickFix('raise-ram', 6144);
     expect(fixRes.ok).toBe(true);

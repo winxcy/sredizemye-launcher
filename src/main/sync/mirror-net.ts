@@ -500,6 +500,7 @@ export class MirrorNetworkClient {
       let outStream: fs.WriteStream | null = null;
       let shouldDiscardResumeOnError = false;
       let downloaded = 0;
+      let hasSavedPartial = false;
 
       try {
         let resumeOffset = 0;
@@ -531,6 +532,7 @@ export class MirrorNetworkClient {
               }
             } else {
               resumeOffset = st.size;
+              hasSavedPartial = true;
               if (meta.url === url) {
                 ifRangeHeader = meta.etag || meta.lastModified;
               }
@@ -758,7 +760,9 @@ export class MirrorNetworkClient {
           await waitStreamClosed(outStream);
           outStream = null;
         }
-        if (!useResume || shouldDiscardResumeOnError || downloaded === 0) {
+        // A mirror may fail before the first byte (HTTP error, timeout, cancellation).
+        // Keep the previously validated partial and its validators for the next attempt.
+        if (!useResume || shouldDiscardResumeOnError || (!hasSavedPartial && downloaded === 0)) {
           try {
             unlinkSyncWithRetry(partPath);
           } catch {

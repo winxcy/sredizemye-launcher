@@ -259,6 +259,26 @@ interface SequenceRecord {
   updatedAt: string;
 }
 
+// A leftover dev build must not shadow the configured remote feed. The regular
+// signature and rollback checks still apply when the local server is selected.
+export function canUseLocalDevPack(projectDir: string, stateDir: string): boolean {
+  try {
+    const channelPath = path.join(projectDir, 'dist-pack', 'channels', 'stable.json');
+    const channel = JSON.parse(fs.readFileSync(channelPath, 'utf8')) as ChannelPointer;
+    if (!Number.isSafeInteger(channel.sequence) || channel.sequence < 1) return false;
+    for (const file of [path.join(projectDir, 'pack', 'sequence.json'), path.join(stateDir, 'max-sequence.json')]) {
+      if (!fs.existsSync(file)) continue;
+      const seen = JSON.parse(fs.readFileSync(file, 'utf8')) as SequenceRecord;
+      if (channel.sequence < seen.sequence) return false;
+      if (channel.sequence === seen.sequence && seen.channelDigest &&
+          sha256Buffer(canonicalJson(channel)) !== seen.channelDigest) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class ManifestService {
   private channelCachePath: string;
   private channelSigCachePath: string;
@@ -325,6 +345,18 @@ export class ManifestService {
     return { sequence: 0, channelDigest: '', updatedAt: '' };
   }
 
+  private assertCurrentSequence(sequence: number, digest: string): void {
+    const known = this.readMaxSequence();
+    if (sequence < known.sequence) {
+      throw new ManifestSecurityError(
+        `Откат канала отклонён (получен sequence ${sequence} < известного ${known.sequence})`,
+      );
+    }
+    if (sequence === known.sequence && known.channelDigest && digest !== known.channelDigest) {
+      throw new ManifestSecurityError(`Подмена канала при совпадающем sequence=${sequence} отклонена (разные хеши).`);
+    }
+  }
+
   private writeMaxSequence(seq: number, channelDigest: string): void {
     const tmp = `${this.maxSeqPath}.tmp-${process.pid}`;
     fs.writeFileSync(
@@ -352,12 +384,7 @@ export class ManifestService {
         : null;
       this.verifyChannelSignature(parsed, raw, sig);
 
-      const rec = this.readMaxSequence();
-      const digest = sha256Buffer(canonicalJson(parsed));
-      if (parsed.sequence < rec.sequence) return null;
-      if (parsed.sequence === rec.sequence && rec.channelDigest && digest !== rec.channelDigest) {
-        return null;
-      }
+      this.assertCurrentSequence(parsed.sequence, sha256Buffer(canonicalJson(parsed)));
       return parsed;
     } catch {
       return null;
@@ -425,7 +452,6 @@ export class ManifestService {
         let candidateChannel: ChannelPointer | null = null;
         let candidateRaw: string | null = null;
         let candidateSig: string | null = null;
-        let candidateDigest: string | null = null;
         let effectiveEtag = res.etag;
         let effectiveSourceLabel = res.sourceLabel;
 
@@ -466,25 +492,10 @@ export class ManifestService {
           throw new Error('Некорректный формат channels/stable.json');
         }
 
+        const candidateDigest = sha256Buffer(canonicalJson(candidateChannel));
         if (candidateRaw !== null) {
           this.verifyChannelSignature(candidateChannel, candidateRaw, candidateSig);
-          candidateDigest = sha256Buffer(canonicalJson(candidateChannel));
-
-          const maxRec = this.readMaxSequence();
-          if (candidateChannel.sequence < maxRec.sequence) {
-            throw new ManifestSecurityError(
-              `Откат канала отклонён (получен sequence ${candidateChannel.sequence} < известного ${maxRec.sequence})`,
-            );
-          }
-          if (
-            candidateChannel.sequence === maxRec.sequence &&
-            maxRec.channelDigest &&
-            candidateDigest !== maxRec.channelDigest
-          ) {
-            throw new ManifestSecurityError(
-              `Подмена канала при совпадающем sequence=${candidateChannel.sequence} отклонена (разные хеши).`,
-            );
-          }
+          this.assertCurrentSequence(candidateChannel.sequence, candidateDigest);
         }
 
         if (
@@ -508,7 +519,11 @@ export class ManifestService {
         // Resolve manifest & engineLock BEFORE committing new channel pointer to disk!
         const { manifest, engineLock } = await this.resolveManifestAndLock(profileRef, opts?.signal);
 
-        if (candidateRaw !== null && candidateDigest !== null) {
+        // A concurrent launch or background poll may have advanced the channel
+        // while we were awaiting the manifest. Recheck immediately before commit.
+        opts?.signal?.throwIfAborted();
+        this.assertCurrentSequence(candidateChannel.sequence, candidateDigest);
+        if (candidateRaw !== null) {
           if (candidateSig !== null) {
             const sigTmp = `${this.channelSigCachePath}.tmp-${process.pid}`;
             fs.writeFileSync(sigTmp, candidateSig, 'utf8');

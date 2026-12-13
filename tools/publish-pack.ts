@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { reviewMods } from '../src/shared/mod-compatibility';
 import path from 'path';
 import yaml from 'js-yaml';
 import type {
@@ -88,6 +89,7 @@ function renderProfileTemplate(relPosix: string, rawData: Buffer, prof: PackYaml
 async function resolveModsFromDirectory(
   modsDir: string,
   existingEntries: PackFileEntry[] = [],
+  dryRunLock = false,
 ): Promise<PackFileEntry[]> {
   const jars = fs
     .readdirSync(modsDir)
@@ -117,6 +119,17 @@ async function resolveModsFromDirectory(
       sha1: sha1Buffer(buf),
       sha256: sha256Buffer(buf),
     });
+  }
+
+  // For a dry run, re-hash every JAR locally. An unchanged set needs no Modrinth request.
+  // Real releases still check the API, as do dry runs containing new or changed files.
+  if (dryRunLock && localMeta.every((m) => {
+    const pinned = existingBySha256.get(m.sha256);
+    return pinned?.path === `mods/${m.file}` && pinned.policy === 'managed' &&
+      pinned.sha1 === m.sha1 && pinned.size === m.size && pinned.urls.every((u) => /^https:\/\//i.test(u));
+  })) {
+    console.log(`  ✓ Совпадений с mods-lock.json по SHA-256, SHA-1 и размеру — ${localMeta.length}`);
+    return localMeta.map((m) => existingBySha256.get(m.sha256)!);
   }
 
   const resp = await fetch('https://api.modrinth.com/v2/version_files', {
@@ -202,18 +215,16 @@ function walkFiles(rootDir: string): string[] {
   return out.sort();
 }
 
-function normalizePermissionsRecursive(dir: string): void {
-  if (!fs.existsSync(dir)) return;
-  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) {
-      normalizePermissionsRecursive(full);
-    } else if (ent.isFile()) {
-      try {
-        fs.chmodSync(full, 0o644);
-      } catch {
-        // non-POSIX / Windows ignore
-      }
+function copyBranding(srcDir: string, dstDir: string): void {
+  // Use individual copies for Windows paths containing Cyrillic characters.
+  for (const src of walkFiles(srcDir)) {
+    const dest = path.join(dstDir, path.relative(srcDir, src));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+    try {
+      fs.chmodSync(dest, 0o644);
+    } catch {
+      // non-POSIX / Windows ignore
     }
   }
 }
@@ -528,8 +539,7 @@ async function main(): Promise<void> {
   const brandingSrcDir = path.join(root, 'pack', 'branding');
   if (fs.existsSync(brandingSrcDir)) {
     const brandingDstDir = path.join(outDir, 'branding');
-    fs.cpSync(brandingSrcDir, brandingDstDir, { recursive: true });
-    normalizePermissionsRecursive(brandingDstDir);
+    copyBranding(brandingSrcDir, brandingDstDir);
     const todDir = path.join(brandingDstDir, 'time-of-day');
     const todFiles = fs.existsSync(todDir)
       ? fs.readdirSync(todDir).filter((f) => f.endsWith('.webm')).sort()
@@ -547,10 +557,11 @@ async function main(): Promise<void> {
     let modEntries: PackFileEntry[];
 
     if (fs.existsSync(resolvedModsSource) && fs.statSync(resolvedModsSource).isDirectory()) {
-      console.log(`→ Сканирование модов из ${resolvedModsSource} и сверка с Modrinth API…`);
+      console.log(`→ Проверка модов из ${resolvedModsSource}…`);
       modEntries = await resolveModsFromDirectory(
         resolvedModsSource,
         modsLock.profiles[prof.profileId] ?? [],
+        dryRunLock,
       );
       if (!dryRunLock) {
         modsLock.profiles[prof.profileId] = modEntries;
@@ -588,13 +599,16 @@ async function main(): Promise<void> {
       }
     }
 
+    const allFiles = [...modEntries, ...extraEntries].sort((a, b) => a.path.localeCompare(b.path));
+    const compatibility = reviewMods(allFiles);
+    if (compatibility.errors.length) throw new Error(compatibility.errors.join('\n'));
+
     const lockCacheFile = path.join(lockCacheDir, `${prof.profileId}-java${prof.javaMajor}.json`);
     const engineLock = await resolveEngineLock(prof, lockCacheFile, dryRunLock);
     const engineLockJson = JSON.stringify(engineLock, null, 2);
     const engineLockSha = sha256Buffer(engineLockJson);
     fs.writeFileSync(path.join(outDir, 'locks', `${engineLockSha}.json`), engineLockJson, 'utf8');
 
-    const allFiles = [...modEntries, ...extraEntries].sort((a, b) => a.path.localeCompare(b.path));
     const manifest: PackManifest = {
       schema: 1,
       packId: cfg.packId,

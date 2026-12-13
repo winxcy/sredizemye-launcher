@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, ShieldCheck, ExternalLink, User, KeyRound, WifiOff, Info, Eye, EyeOff } from 'lucide-react';
+import logo from '../assets/logo.png';
+import { X, ExternalLink, User, KeyRound, WifiOff, Info, Eye, EyeOff } from 'lucide-react';
 import { ELY_BY } from '../../shared/constants';
 import type { AuthMode, LoginResult } from '../../shared/types';
 import { useDialogA11y } from '../hooks/useDialogA11y';
@@ -199,9 +200,7 @@ export const LoginModal: React.FC<Props> = ({
         </button>
 
         <div className="flex items-center gap-3 mb-5">
-          <div className="w-9 h-9 bg-[#2f7d4e]/20 border border-[#dfaa4c]/35 flex items-center justify-center">
-            <ShieldCheck className="w-5 h-5 text-[#dfaa4c]" />
-          </div>
+          <img src={logo} alt="" width="38" height="38" className="rounded-md" draggable={false}/>
           <div>
             <h2 id="login-modal-title" className="text-lg font-bold text-white">
               Вход в Средиземье

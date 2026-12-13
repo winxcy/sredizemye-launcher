@@ -59,14 +59,13 @@ const PERF_OPTIONS_KEYS = new Set([
 const CONFIG_CANDIDATES: string[] = [
   'config/sodium-options.json',
   'config/iris.properties',
-  'config/ssrd-common.toml',
   'config/sound_physics_remastered/soundphysics.properties',
   'config/soundphysics.properties',
   'config/particlerain/config.json',
   'config/particlerain.json',
   'config/particlerain.toml',
   'config/lambdynlights.toml',
-  'config/entityculling.json',
+  'config/create-client.toml',
   'config/moreculling.toml',
   'config/dynamic_fps.json',
   'config/immediatelyfast.json',
@@ -350,6 +349,9 @@ export function readClientPerfTelemetry(gameDir: string): DiagPerformanceSnapsho
     if (!parsed || typeof parsed !== 'object') return null;
     return {
       ...parsed,
+      timeline: Array.isArray(parsed.timeline)
+        ? parsed.timeline.slice(-20).filter(p => p && Number.isSafeInteger(p.tsMs) && p.tsMs > 0 && p.tsMs < 8.64e15)
+        : undefined,
       avgFps: typeof parsed.avgFps === 'number' ? parsed.avgFps : -1,
       onePercentLowFps: typeof parsed.onePercentLowFps === 'number' ? parsed.onePercentLowFps : -1,
       p99FrameMs: typeof parsed.p99FrameMs === 'number' ? parsed.p99FrameMs : -1,
@@ -634,6 +636,13 @@ function collectCrashSnapshot(
   };
 }
 
+export function matchingSystemLoad(perf: DiagPerformanceSnapshot | null, load: DiagSystemLoadSnapshot | null) {
+  if (!perf || !load) return load;
+  if (perf.capturedAtMs && perf.capturedAtMs < load.startedAtMs) return null;
+  if (perf.sessionStartedAtMs && perf.sessionStartedAtMs > load.endedAtMs) return null;
+  return load;
+}
+
 export interface CollectReportContext {
   gameDir: string;
   logger: LauncherLogger;
@@ -657,7 +666,7 @@ export async function collectDiagnosticsReport(
   const secrets = ctx.extraSecrets ?? [];
   const hardware = await collectHardwareInfo(ctx.settings.ramMb, ctx.displayRefreshHz);
   const performance = readClientPerfTelemetry(ctx.gameDir);
-  const systemLoad = ctx.liveSystemLoad ?? readSavedSystemLoad(ctx.gameDir);
+  const systemLoad = matchingSystemLoad(performance, ctx.liveSystemLoad ?? readSavedSystemLoad(ctx.gameDir));
   const configs = collectPerformanceConfigs(ctx.gameDir, secrets);
   const crash = collectCrashSnapshot(ctx.gameDir, ctx.lastCrash, secrets);
 
@@ -727,7 +736,7 @@ export async function buildDiagnosticsPreview(params: {
 }): Promise<DiagPreviewInfo> {
   const hardware = await collectHardwareInfo(params.settings.ramMb, params.displayRefreshHz);
   const perf = readClientPerfTelemetry(params.gameDir);
-  const sysLoad = params.liveSystemLoad ?? readSavedSystemLoad(params.gameDir);
+  const sysLoad = matchingSystemLoad(perf, params.liveSystemLoad ?? readSavedSystemLoad(params.gameDir));
   const mcLatestPath = path.join(params.gameDir, 'logs', 'latest.log');
   const rawMcLog = readTailText(mcLatestPath, 256 * 1024);
   const { logs, sparkUrlFromLog } = analyzeMinecraftLog(rawMcLog, '');
@@ -759,6 +768,7 @@ export async function buildDiagnosticsPreview(params: {
     cannotUploadReason,
     username: params.account?.username ?? null,
     hardware,
+    timeline: perf?.timeline,
     hasTelemetry: Boolean(perf && (perf.avgFps >= 0 || (perf.totalFrames ?? 0) > 0)),
     avgFps: perf && perf.avgFps >= 0 ? perf.avgFps : null,
     onePercentLowFps: perf && perf.onePercentLowFps >= 0 ? perf.onePercentLowFps : null,

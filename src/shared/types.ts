@@ -143,7 +143,7 @@ export interface AccountProfile {
   capeDataUrl?: string;
 }
 
-export type GraphicsPreset = 'low' | 'balanced' | 'shaders';
+export type GraphicsPreset = 'economy' | 'low' | 'balanced' | 'quality' | 'shaders';
 export type GraphicsPresetSetting = GraphicsPreset | 'custom';
 
 export interface LauncherSettings {
@@ -157,6 +157,9 @@ export interface LauncherSettings {
   hideToTrayOnLaunch?: boolean;
   quickPlayOnLaunch?: boolean;
   graphicsPreset?: GraphicsPresetSetting;
+  graphicsAuto?: boolean;
+  createOptimized?: boolean;
+  shaderChoice?: string;
   timeOfDayBackground?: boolean;
   fixedBackground?: 'day' | 'night';
   btTelemetryAutoSend?: boolean;
@@ -165,7 +168,7 @@ export interface LauncherSettings {
 }
 
 export interface WeakPcAdvice {
-  recommendedPreset: 'low';
+  recommendedPreset: 'low' | 'economy';
   reason: string;
   gpuName?: string;
   totalRamMb: number;
@@ -203,7 +206,13 @@ export interface ServerPlayerSample {
   id: string;
 }
 
+export interface FriendsSnapshot {
+  updatedAt: number;
+  friends: Array<{ uuid: string; name: string; badge: string }>;
+}
+
 export interface ServerPingResult {
+  playerCountKnown?: boolean;
   online: boolean;
   playersOnline: number;
   playersMax: number;
@@ -236,7 +245,6 @@ export interface CrashDiagnosis {
 export interface GraphicsPresetResult {
   ok: boolean;
   ramMb: number;
-  ssrdDistance: number;
   maxFps?: number;
   shadersChanged?: string;
   error?: string;
@@ -548,6 +556,7 @@ export interface AdminModSyncItem {
 }
 
 export interface AdminModSyncPlan {
+  metadata?: Record<string, import('./mod-compatibility').ModMetadata>;
   profileId?: string;
   toAdd: AdminModSyncItem[];
   toRemove: AdminModSyncItem[];
@@ -638,6 +647,7 @@ export interface AdminPublishRequest {
 }
 
 export interface AdminPublishResult {
+  compatibility?: import('./mod-compatibility').CompatibilityReport;
   ok: boolean;
   error?: string;
   commitSha?: string;
@@ -694,6 +704,12 @@ export interface DiagHardwareInfo {
 }
 
 export interface DiagTimelinePoint {
+  partial?: boolean;
+  gcPauseMs?: number;
+  pingMs?: number;
+  serverSamples?: number;
+  serverTps?: number;
+  serverMspt?: number;
   tsMs: number;
   avgFps: number;
   onePercentLowFps: number;
@@ -916,6 +932,7 @@ export interface DiagReportSummary {
 }
 
 export interface DiagPreviewInfo {
+  timeline?: DiagTimelinePoint[];
   canUpload: boolean;
   cannotUploadReason?: string;
   username: string | null;
@@ -961,6 +978,7 @@ export interface SredizemyeApi {
   updateSettings: (patch: Partial<LauncherSettings>) => Promise<LauncherSettings>;
   selectProfile: (profileId: string) => Promise<AppBootstrapState>;
   checkForUpdates: () => Promise<AppBootstrapState>;
+  getFriends: () => Promise<FriendsSnapshot | null>;
   pingServer: () => Promise<ServerPingResult>;
   play: () => Promise<PlayResult>;
   cancelLaunch: () => Promise<void>;
@@ -970,6 +988,8 @@ export interface SredizemyeApi {
     fixId: CrashQuickFixId,
     targetRamMb?: number,
   ) => Promise<{ ok: boolean; error?: string }>;
+  getGraphicsStatus: () => Promise<import('./graphics').GraphicsStatus>;
+  restoreGraphics: () => Promise<LauncherSettings>;
   applyGraphicsPreset: (preset: GraphicsPreset) => Promise<GraphicsPresetResult>;
   listScreenshots: (profileId?: string) => Promise<ScreenshotItem[]>;
   copyScreenshotToClipboard: (

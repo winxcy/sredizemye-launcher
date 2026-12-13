@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { reviewMods } from '../shared/mod-compatibility';
 import path from 'path';
 import http from 'http';
 import crypto from 'crypto';
@@ -36,6 +37,8 @@ import type {
 } from '../shared/types';
 import { createElectronSafeStorageCipher } from './auth/token-store';
 import { LauncherOrchestrator } from './orchestrator';
+import { canUseLocalDevPack } from './sync/manifest';
+import { isKnownServerOnlyModFilename } from '../shared/admin-mod-plan';
 import { listScreenshotsInGameDir, resolveSafeScreenshotPath } from './screenshots';
 import {
   APP_PROTOCOL_ORIGIN,
@@ -323,10 +326,10 @@ function loadEmbeddedFeedConfig(): EmbeddedFeedConfig {
   return {};
 }
 
-async function maybeStartLocalDistPackServer(): Promise<string | null> {
+async function maybeStartLocalDistPackServer(dataDir: string): Promise<string | null> {
   if (app.isPackaged || process.env.SREDIZEMYE_FEED_URL) return null;
   const distPackDir = path.join(process.cwd(), 'dist-pack');
-  if (!fs.existsSync(path.join(distPackDir, 'channels', 'stable.json'))) return null;
+  if (!canUseLocalDevPack(process.cwd(), path.join(dataDir, 'state'))) return null;
 
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
@@ -423,6 +426,7 @@ function createWindow(): BrowserWindow {
     backgroundColor: '#111611',
     frame: false,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 25 } : undefined,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.cjs'),
@@ -591,11 +595,7 @@ if (!gotSingleLock) {
     const dataDir = path.join(app.getPath('appData'), 'SredizemyeLauncher');
     const keys = loadEmbeddedPublicKeys();
     const feedConfig = loadEmbeddedFeedConfig();
-    const localFeed = await maybeStartLocalDistPackServer();
-
-    const feedOverride = localFeed
-      ? [localFeed, ...(feedConfig.feedBaseUrls ?? [])]
-      : feedConfig.feedBaseUrls;
+    const localFeed = await maybeStartLocalDistPackServer(dataDir);
 
     orchestrator = new LauncherOrchestrator({
       dataDir,
@@ -605,7 +605,8 @@ if (!gotSingleLock) {
       launcherPublicKeyPem: keys.launcherPublicKeyPem,
       requireSignature: app.isPackaged,
       isPackaged: app.isPackaged,
-      defaultFeedOverride: feedOverride,
+      defaultFeedOverride: feedConfig.feedBaseUrls,
+      localDevFeed: localFeed ?? undefined,
       launcherManifestUrls: feedConfig.launcherManifestUrls,
       getWindowMaximized: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()),
       getDisplayRefreshRateHz: () => {
@@ -711,6 +712,7 @@ if (!gotSingleLock) {
     );
     handleTrusted('launcher:selectProfile', (id) => orchestrator!.selectProfile(String(id)));
     handleTrusted('launcher:checkForUpdates', () => orchestrator!.checkForUpdates());
+    handleTrusted('launcher:getFriends', () => orchestrator!.getFriends());
     handleTrusted('launcher:pingServer', () => orchestrator!.pingServer());
     handleTrusted('launcher:play', () => orchestrator!.play());
     handleTrusted('launcher:cancelLaunch', () => orchestrator!.cancelLaunch());
@@ -722,6 +724,8 @@ if (!gotSingleLock) {
         typeof targetRamMb === 'number' ? targetRamMb : undefined,
       ),
     );
+    handleTrusted('launcher:getGraphicsStatus', () => orchestrator!.getGraphicsStatus());
+    handleTrusted('launcher:restoreGraphics', () => orchestrator!.restoreGraphics());
     handleTrusted('launcher:applyGraphicsPreset', (preset) =>
       orchestrator!.applyGraphicsPreset(preset as GraphicsPreset),
     );
@@ -1304,6 +1308,9 @@ if (!gotSingleLock) {
           filename,
           optProfile(expectedProfileId),
         );
+        if (isKnownServerOnlyModFilename(up.filename)) {
+          return { ok: true, ...up, warning: `${up.filename} установлен только на сервере. Раздача игрокам не требуется.` };
+        }
         let downloadUrl: string | undefined;
         let warning: string | undefined;
         if (orchestrator!.adminSecrets.getStatus().hasGithubToken) {
@@ -1408,6 +1415,19 @@ if (!gotSingleLock) {
       try {
         await assertAdmin();
         const r = (req ?? {}) as AdminPublishRequest;
+        let compatibility;
+        if (r.updatedMods !== undefined) {
+          if (!Array.isArray(r.updatedMods)) throw new Error('Некорректный список модов');
+          const profile = optProfile(r.profileId);
+          if (!profile) throw new Error('Для сверки модов выберите профиль');
+          // Re-read the bridge and validate the submitted files, including manual overrides.
+          const server = await orchestrator!.adminBridge.listServerMods(profile);
+          const metadata = await orchestrator!.adminPublisher.lookupModMetadata(server, r.updatedMods);
+          compatibility = reviewMods(r.updatedMods, server, metadata);
+          if (compatibility.errors.length) {
+            return { ok: false, compatibility, error: 'Публикация остановлена. ' + compatibility.errors[0] };
+          }
+        }
         const resolvedBackgroundFilePath = resolveApprovedPickerHandle(r.backgroundFileHandle, 'image');
         const resolvedBackgroundVideoFilePath = resolveApprovedPickerHandle(r.backgroundVideoFileHandle, 'video');
         const resolvedWordmarkFilePath = resolveApprovedPickerHandle(r.wordmarkFileHandle, 'wordmark');
@@ -1424,7 +1444,7 @@ if (!gotSingleLock) {
             r.wordmarkFileHandle,
           ]);
         }
-        return res;
+        return { ...res, compatibility };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }

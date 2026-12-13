@@ -6,6 +6,9 @@ import { diagnoseMinecraftCrash } from '../src/main/orchestrator';
 import { lightingMode, resolveLighting } from '../src/renderer/utils/lighting';
 import { launchSummary } from '../src/renderer/utils/launch-summary';
 import { LaunchProgressBar } from '../src/renderer/components/LaunchProgressBar';
+import { LaunchControls, ServerLine } from '../src/renderer/components/LaunchControls';
+import { LauncherHeader } from '../src/renderer/components/LauncherHeader';
+import { ADMIN_ALLOWED_UUIDS } from '../src/shared/constants';
 import { ReleaseNotes } from '../src/renderer/components/ReleaseNotes';
 
 const guest = {
@@ -48,7 +51,25 @@ describe('Player-facing launch states', () => {
     expect(html).not.toMatch(/Игра запущена|aria-valuenow|100%/);
   });
 
-  it('previews only three headlines without the technical body', () => {
+  it('shows transfer progress and time together without guessing an ETA for unknown speeds', () => {
+    const render = (speedBps?: number) => renderToStaticMarkup(createElement(LaunchProgressBar, {
+      opening: false,
+      progress: { stage: 'syncing-pack', message: 'Моды', percent: 40, bytesTotal: 1000, bytesDownloaded: 400, speedBps },
+    }));
+    expect(render(20)).toContain('40% · ≈ 30 сек');
+    expect(render(0)).toContain('40%');
+    expect(render()).not.toContain('≈');
+  });
+
+  it('preserves the next action for guests with a generic idle message', () => {
+    const progress = { ...guest.progress, message: 'Готово' };
+    expect(launchSummary({ ...guest, progress, packBytes: 1 }).status).toContain('После входа');
+    expect(launchSummary({ ...guest, progress, firstInstall: false }).status).toContain('Ely.by');
+    expect(launchSummary({ ...guest, progress: { ...progress, message: 'Загрузка отменена' } }).status)
+      .toBe('Загрузка отменена');
+  });
+
+  it('previews only the latest headline without the technical body', () => {
     const html = renderToStaticMarkup(
       createElement(ReleaseNotes, {
         items: ['Полёт (v2.3): подробности', 'Карта', 'Графика', 'Архив'],
@@ -60,7 +81,7 @@ describe('Player-facing launch states', () => {
     );
     expect(html).toContain('Полёт');
     expect(html).toContain('Все изменения');
-    expect(html).not.toMatch(/подробности|Архив/);
+    expect(html).not.toMatch(/подробности|Карта|Графика|Архив/);
   });
 
   it('keeps 8 GiB advice consistent between presets, settings and crash recovery', () => {
@@ -79,6 +100,64 @@ describe('Player-facing launch states', () => {
     expect(crash.quickFix?.targetRamMb).toBe(8192);
     expect(crash.quickFix?.label).toContain('с 6 до 8 ГБ');
     expect(crash.suggestion).toContain(memoryBudget(16384).label);
+  });
+});
+
+describe('Launcher navigation', () => {
+  const noop = () => {};
+  const header = {
+    isMac: true, maximized: false, workspace: 'home' as const, account: null, hasMap: false, gallery: false,
+    navigate: noop, showGallery: noop, showSettings: noop, showAccount: noop, showHelp: noop, toggleMaximize: noop,
+  };
+
+  it('renders only the tools available for this account, manifest and OS', () => {
+    const guestNav = renderToStaticMarkup(createElement(LauncherHeader, header));
+    expect(guestNav).toContain('Войти в аккаунт');
+    expect(guestNav).not.toMatch(/Карта мира|Админ-панель|Голосовой чат|Свернуть/);
+    const account = { username: 'Player', uuid: ADMIN_ALLOWED_UUIDS[0], skinModel: 'classic' as const };
+    const offlineNav = renderToStaticMarkup(createElement(LauncherHeader, {
+      ...header, hasMap: true, isMac: false, account: { ...account, type: 'offline' },
+    }));
+    expect(offlineNav).toContain('Профиль Player');
+    expect(offlineNav).toContain('Карта мира');
+    expect(offlineNav).toContain('Свернуть');
+    expect(offlineNav).not.toMatch(/Админ-панель|Голосовой чат/);
+    const admin = renderToStaticMarkup(createElement(LauncherHeader, {
+      ...header, account: { ...account, type: 'ely' }, workspace: 'admin',
+    }));
+    expect(admin).toContain('Админ-панель');
+    expect(admin).toContain('Голосовой чат');
+    expect(admin.match(/aria-current="page"/g)).toHaveLength(1);
+  });
+
+  it('distinguishes an unknown count from an empty server, and hides friends for guests', () => {
+    const ping = { online: true, playersOnline: 0, playersMax: 25, checkedAt: new Date().toISOString() };
+    const unknown = renderToStaticMarkup(createElement(ServerLine, {
+      ping: { ...ping, playerCountKnown: false }, showPlayers: noop,
+    }));
+    expect(unknown).toContain('Сервер онлайн');
+    expect(unknown).not.toMatch(/0 \/ 25|Друзья/);
+    const empty = renderToStaticMarkup(createElement(ServerLine, { ping, showPlayers: noop, showFriends: noop }));
+    expect(empty).toContain('0 / 25');
+    expect(empty).toContain('Друзья');
+  });
+
+  it('keeps the launch destination next to play and separates running controls from failure recovery', () => {
+    const props = {
+      busy: false, opening: false, running: false, checking: false, confirmKill: false, setConfirmKill: noop,
+      onError: noop, onPlay: noop, onOptions: noop, onLogs: noop, retry: false, action: 'Играть',
+      headline: 'Готов к запуску', progress: guest.progress,
+    };
+    const idle = renderToStaticMarkup(createElement(LaunchControls, { ...props, mode: 'server' }));
+    expect(idle).toContain('Способ запуска');
+    expect(idle).toContain('Сразу на сервер');
+    const running = renderToStaticMarkup(createElement(LaunchControls, { ...props, running: true, confirmKill: true }));
+    expect(running).toContain('Закрыть принудительно?');
+    expect(running).not.toMatch(/Способ запуска|Играть/);
+    const error = renderToStaticMarkup(createElement(LaunchControls, {
+      ...props, headline: 'Сбой', progress: { stage: 'error', message: 'Сбой', percent: 0 },
+    }));
+    expect(error).toContain('Открыть журнал');
   });
 });
 

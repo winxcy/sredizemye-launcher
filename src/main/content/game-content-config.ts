@@ -99,7 +99,7 @@ function unescapePropertiesValue(val: string): string {
   return out;
 }
 
-function escapePropertiesValue(val: string): string {
+export function escapePropertiesValue(val: string): string {
   let out = '';
   for (let i = 0; i < val.length; i++) {
     const ch = val[i];
@@ -116,7 +116,7 @@ function escapePropertiesValue(val: string): string {
   return out;
 }
 
-export function readActiveShader(gameDir: string): string | null {
+export function readActiveShader(gameDir: string, includeDisabled = false): string | null {
   const irisPath = assertNoSymlinkSegments(gameDir, ['config', 'iris.properties']);
   if (!fs.existsSync(irisPath)) return null;
 
@@ -143,7 +143,7 @@ export function readActiveShader(gameDir: string): string | null {
     }
   }
 
-  if (enableShaders === false) return null;
+  if (enableShaders === false && !includeDisabled) return null;
   if (!shaderPack || shaderPack === '(internal)' || shaderPack.trim().toLowerCase() === 'off') {
     return null;
   }

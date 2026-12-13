@@ -57,7 +57,9 @@ export function useDialogA11y(
     const rafId = requestAnimationFrame(focusInitial);
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
       if (e.key === 'Escape') {
+        if (e.repeat) return;
         e.preventDefault();
         e.stopPropagation();
         onCloseRef.current();

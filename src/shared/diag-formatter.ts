@@ -1,3 +1,4 @@
+import { limitedByFps } from './graphics';
 import type {
   DiagBottleneckKind,
   DiagPerformanceSnapshot,
@@ -128,6 +129,24 @@ export function detectBottleneck(report: DiagReportPayload): DiagBottleneckVerdi
     };
   }
 
+  if (perf && (perf.totalFrames === 0 || !(perf.avgFps > 0))) {
+    return { kind: 'unknown', label: 'Недостаточно игровых кадров', detail: 'Нужен замер в игровом мире.' };
+  }
+  const recent = Array.isArray(perf?.timeline) ? perf.timeline.slice(-3) : [];
+  const server = recent.find(p => p && ((p.serverMspt ?? 0) > 50 || (p.serverTps ?? 20) < 18));
+  if (server) {
+    return { kind: 'unknown', label: 'Задержки на сервере',
+      detail: 'Проверьте серверные тики за тот же период. TPS ' + (server.serverTps ?? '—') + ', MSPT ' + (server.serverMspt ?? '—') };
+  }
+  const network = recent.find(p => p && (p.pingMs ?? 0) >= 250);
+  if (network) {
+    return { kind: 'unknown', label: 'Высокий пинг', detail: 'Задержка до сервера ' + network.pingMs + ' мс.' };
+  }
+  if (perf && limitedByFps(perf, report.hardware?.displayRefreshHz)) {
+    return { kind: 'balanced', label: 'Достигнут лимит FPS',
+      detail: 'Средняя частота ' + perf.avgFps + ' FPS близка к ограничению кадров или VSync.' };
+  }
+
   if (
     load &&
     (load.gpuAvgPct >= 88 ||
@@ -171,8 +190,8 @@ export function detectBottleneck(report: DiagReportPayload): DiagBottleneckVerdi
   ) {
     return {
       kind: 'cpu-render-thread',
-      label: 'Упор в 1 поток CPU / Render-thread',
-      detail: `FPS ${perf.avgFps} avg (${perf.onePercentLowFps} 1% low), но GPU загружена лишь на ${load.gpuAvgPct}% и CPU на ${load.sysCpuAvgPct}% — однопоточный упор модов (нужен Spark)`,
+      label: 'Возможна перегрузка потока рендеринга',
+      detail: `FPS ${perf.avgFps} avg (${perf.onePercentLowFps} 1% low), но GPU загружена лишь на ${load.gpuAvgPct}% и CPU на ${load.sysCpuAvgPct}% — проверьте нагрузку по потокам в Spark`,
     };
   }
 
@@ -218,7 +237,7 @@ export function detectHardwareRedFlags(
   const renderer = (perf?.gpuRenderer || '').toLowerCase();
   const physicalGpus = (Array.isArray(hw.gpus) ? hw.gpus : []).map((g) => (g?.name || '').toLowerCase());
 
-  const hasDiscrete = physicalGpus.some((g) => /nvidia|geforce|rtx|gtx|radeon rx|arc a\d/i.test(g));
+  const hasDiscrete = physicalGpus.some((g) => /nvidia|geforce|rtx|gtx|radeon rx|arc(?:\(tm\)|™)? [ab]\d/i.test(g));
   const runningOnIntegrated =
     Boolean(renderer) &&
     /intel.*(uhd|hd graphics|iris xe|iris plus)|microsoft basic|llvmpipe|amd radeon\(tm\) graphics/i.test(renderer);
@@ -228,14 +247,14 @@ export function detectHardwareRedFlags(
     );
   }
 
-  if (perf?.shadersEnabled && perf.avgFps > 0 && perf.avgFps < 45) {
+  if (perf?.shadersEnabled && perf.avgFps > 0 && perf.avgFps < 45 && !limitedByFps(perf, hw.displayRefreshHz)) {
     flags.push(
       `Включены шейдеры Iris (${perf.shaderPack}) при низком FPS (${perf.avgFps} avg / ${perf.onePercentLowFps} 1% low).`,
     );
   }
 
   const isTightRamHost = hw.ramTotalMb > 0 && hw.ramTotalMb <= 9500;
-  const minExpectedRamMb = isTightRamHost ? 2560 : 4096;
+  const minExpectedRamMb = hw.ramTotalMb > 0 && hw.ramTotalMb < 6000 ? 2048 : isTightRamHost || report.meta?.graphicsPreset === 'economy' ? 2560 : 4096;
   if (hw.ramAllocatedMb > 8192) {
     flags.push(
       `Выделено слишком много RAM (${hw.ramAllocatedMb} МБ) — возможно увеличение пауз GC.`,
@@ -328,7 +347,7 @@ export function detectHardwareRedFlags(
     );
   }
 
-  if (perf && perf.renderDistance >= 14 && perf.avgFps > 0 && perf.avgFps < 45) {
+  if (perf && perf.renderDistance >= 14 && perf.avgFps > 0 && perf.avgFps < 45 && !limitedByFps(perf, hw.displayRefreshHz)) {
     flags.push(
       `Высокая дальность прорисовки (${perf.renderDistance} чанков) при низком FPS (${perf.avgFps}).`,
     );
@@ -503,13 +522,16 @@ export function formatDiagReportForAi(
 
     if (perf.timeline && perf.timeline.length > 0) {
       lines.push('');
-      lines.push('### Таймлайн по минутам');
-      lines.push('| Время | Avg FPS | 1% Low | Фризы >100мс | Heap МБ | Entities | Particles | Измерение |');
-      lines.push('|---|---:|---:|---:|---:|---:|---:|---|');
+      lines.push('### Игра и сервер по минутам');
+      lines.push('Время окончания интервала в UTC. Звёздочкой отмечен текущий интервал. Прочерк означает отсутствие замера.');
+      if (!perf.timeline.some(pt => Number.isFinite(pt.serverTps))) lines.push('Данные тиков сервера недоступны.');
+      lines.push('');
+      lines.push('| Время | Avg FPS | 1% Low | Фризы >100мс | Heap МБ | GC мс | Пинг мс | TPS | MSPT | Замеры сервера | Entities | Particles | Измерение |');
+      lines.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|');
       for (const pt of perf.timeline) {
         const t = new Date(pt.tsMs).toISOString().slice(11, 19);
         lines.push(
-          `| ${t} | ${pt.avgFps} | ${pt.onePercentLowFps} | ${pt.stutter100ms} | ${pt.heapUsedMb} | ${pt.entityCount} | ${pt.particleCount} | ${pt.dimension || 'menu'} |`,
+          `| ${t}${pt.partial ? '*' : ''} | ${pt.avgFps} | ${pt.onePercentLowFps} | ${pt.stutter100ms} | ${pt.heapUsedMb} | ${fmtNum(pt.gcPauseMs)} | ${fmtNum(pt.pingMs)} | ${fmtNum(pt.serverTps)} | ${fmtNum(pt.serverMspt)} | ${fmtNum(pt.serverSamples)} | ${pt.entityCount} | ${pt.particleCount} | ${pt.dimension || 'menu'} |`,
         );
       }
     }

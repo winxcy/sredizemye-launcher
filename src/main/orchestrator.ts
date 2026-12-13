@@ -1,3 +1,4 @@
+import { isGraphicsPreset, presetFps } from '../shared/graphics';
 import { memoryBudget, presetMemoryMb } from '../shared/memory';
 import fs from 'fs';
 import path from 'path';
@@ -15,7 +16,6 @@ import type {
   EngineLock,
   GraphicsPreset,
   GraphicsPresetResult,
-  GraphicsPresetSetting,
   LauncherSettings,
   LauncherUpdateInfo,
   LaunchProgress,
@@ -43,24 +43,13 @@ import { PackSyncer } from './sync/pack-syncer';
 import { ensureServerEntryName } from './sync/servers-dat';
 import { JavaRuntimeManager } from './runtime/java-manager';
 import { validateCustomJvmArgs, XmclGameEngine } from './runtime/xmcl-engine';
+import { readFriends } from './friends';
 import { pingMinecraftServer } from './network/server-ping';
 import { Ed25519LauncherUpdater } from './updater/ed25519-updater';
 import { VoiceBridgeClient } from './voice/voice-bridge-client';
 import { ModrinthContentManager } from './content/modrinth-content';
-import {
-  assertNoSymlinkSegments,
-  readActiveShader,
-  setActiveShader,
-} from './content/game-content-config';
-import {
-  applyBaselineWeakPcTuningOnce,
-  applyDisplayFpsCapOnce,
-  applyGraphicsPresetConfigs,
-  applyUltraWeakMigrationOnce,
-  evaluateWeakPcHardware,
-  healSodiumRenderAheadLimit,
-  isUltraWeakHardware,
-} from './content/graphics-presets';
+import { evaluateWeakPcHardware, isUltraWeakHardware } from './content/graphics-presets';
+import { GraphicsProfile } from './content/graphics-profile';
 import { AdminSecretsStore } from './admin/admin-secrets';
 import { AdminBridgeClient } from './admin/admin-bridge-client';
 import { AdminGitHubPublisher } from './admin/admin-github-publisher';
@@ -82,47 +71,13 @@ export interface OrchestratorOptions {
   requireSignature?: boolean;
   isPackaged?: boolean;
   defaultFeedOverride?: string[];
+  localDevFeed?: string;
   launcherManifestUrls?: string[];
   onCloseForLaunch?: () => void;
   onGameStarted?: (settings: LauncherSettings) => void;
   onGameExited?: () => void;
   getWindowMaximized?: () => boolean;
   getDisplayRefreshRateHz?: () => number | undefined;
-}
-
-export function presetSsrdDistance(preset: GraphicsPreset): number {
-  return preset === 'low' ? 24 : 48;
-}
-
-export function writeSsrdDistance(gameDir: string, distance: number): void {
-  const safeDist = Math.max(16, Math.min(256, Math.round(distance)));
-  const tomlPath = assertNoSymlinkSegments(gameDir, ['config', 'ssrd-common.toml']);
-  fs.mkdirSync(path.dirname(tomlPath), { recursive: true });
-  let nextContent: string;
-  if (fs.existsSync(tomlPath)) {
-    const raw = fs.readFileSync(tomlPath, 'utf8');
-    if (/^\s*physicsRenderDistance\s*=/m.test(raw)) {
-      nextContent = raw.replace(
-        /^(\s*physicsRenderDistance\s*=\s*).*$/m,
-        `$1${safeDist}`,
-      );
-    } else {
-      nextContent = `${raw.replace(/\s*$/, '')}\nphysicsRenderDistance = ${safeDist}\n`;
-    }
-  } else {
-    nextContent = [
-      '#The render distance for physics objects (SubLevels) in chunks.',
-      '# Default: 128',
-      '# Range: 1 ~ 1000000',
-      `physicsRenderDistance = ${safeDist}`,
-      'minPhysicsRenderDistance = 16',
-      'maxPhysicsRenderDistance = 4096',
-      '',
-    ].join('\n');
-  }
-  const tmp = `${tomlPath}.srz-tmp-${process.pid}`;
-  fs.writeFileSync(tmp, nextContent, 'utf8');
-  renameSyncWithRetry(tmp, tomlPath);
 }
 
 export function diagnoseMinecraftCrash(
@@ -246,9 +201,9 @@ export class LauncherOrchestrator {
   private offlineModeBanner: string | null = null;
   private displacedMods: string[] = [];
   private lastCrash: CrashDiagnosis | null = null;
-  private hadSavedSettingsOnBoot = false;
   private detectedWeakPcAdvice: WeakPcAdvice | null = null;
-  private hardwareDetectStarted = false;
+  private hardwareDetection?: Promise<void>;
+  private graphicsWarning?: string;
 
   private progress: LaunchProgress = {
     stage: 'idle',
@@ -381,6 +336,7 @@ export class LauncherOrchestrator {
     const envFeed = process.env.SREDIZEMYE_FEED_URL?.trim();
     const raw: string[] = [];
     if (envFeed) raw.push(envFeed);
+    if (!this.opts.isPackaged && this.opts.localDevFeed) raw.push(this.opts.localDevFeed);
     if (this.opts.defaultFeedOverride && this.opts.defaultFeedOverride.length > 0) {
       raw.push(...this.opts.defaultFeedOverride);
     }
@@ -402,7 +358,6 @@ export class LauncherOrchestrator {
 
     try {
       if (fs.existsSync(this.settingsPath)) {
-        this.hadSavedSettingsOnBoot = true;
         const saved = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) as Partial<LauncherSettings>;
         const cleanedSavedFeeds = Array.isArray(saved.feedBaseUrls)
           ? saved.feedBaseUrls.filter((u) => typeof u === 'string' && !this.isPlaceholderFeed(u))
@@ -410,6 +365,10 @@ export class LauncherOrchestrator {
         return {
           ...defaults,
           ...saved,
+          graphicsAuto: typeof saved.graphicsAuto === 'boolean' ? saved.graphicsAuto : defaults.graphicsAuto,
+          createOptimized: saved.createOptimized === true,
+          graphicsPreset: isGraphicsPreset(saved.graphicsPreset) || saved.graphicsPreset === 'custom'
+            ? saved.graphicsPreset : defaults.graphicsPreset,
           feedBaseUrls: cleanedSavedFeeds.length > 0 ? cleanedSavedFeeds : defaults.feedBaseUrls,
           ramMb: Math.min(Math.max(saved.ramMb ?? defaults.ramMb, 2048), memoryBudget(totalRamMb).maxMb),
         };
@@ -451,7 +410,7 @@ export class LauncherOrchestrator {
       this.startPollTimer = null;
       this.checkForUpdates().catch(() => {});
       this.pingServer().catch(() => {});
-      this.detectWeakPcHardwareAsync().catch(() => {});
+      this.hardwareDetection ??= this.detectWeakPcHardwareAsync();
       // Clean up already-installed launcher .exe/.dmg leftovers after installer exits
       setTimeout(() => {
         try {
@@ -547,8 +506,6 @@ export class LauncherOrchestrator {
   }
 
   private async detectWeakPcHardwareAsync(): Promise<void> {
-    if (this.hardwareDetectStarted) return;
-    this.hardwareDetectStarted = true;
     try {
       const gpus = await detectPhysicalGpus();
       const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
@@ -562,23 +519,7 @@ export class LauncherOrchestrator {
       this.detectedWeakPcAdvice = advice;
 
       if (advice) {
-        const gameDir = this.getInstanceGameDir();
-        const isFreshInstall =
-          !this.hadSavedSettingsOnBoot && !fs.existsSync(path.join(gameDir, 'options.txt'));
-        if (isFreshInstall && !this.isBusy && !this.currentGameProc) {
-          const res = await this.applyGraphicsPreset('low');
-          if (res.ok) {
-            this.logger.info(
-              'hardware',
-              `Автоопределение слабого ПК (${advice.reason}${advice.gpuName ? `: ${advice.gpuName}` : ''}) — применён пресет «Слабый ПК».`,
-            );
-          }
-          return;
-        }
-        this.logger.info(
-          'hardware',
-          `Обнаружен слабый ПК (${advice.reason}${advice.gpuName ? `: ${advice.gpuName}` : ''}) — показана рекомендация пресета «Слабый ПК».`,
-        );
+        this.logger.info('hardware', advice.reason + ' · ' + advice.recommendedPreset);
         this.emitState();
       }
     } catch {
@@ -615,7 +556,8 @@ export class LauncherOrchestrator {
       lastCrash: this.lastCrash,
       weakPcAdvice:
         this.detectedWeakPcAdvice &&
-        this.settings.graphicsPreset !== 'low' &&
+        this.settings.graphicsPreset !== 'economy' &&
+        this.settings.graphicsPreset !== this.detectedWeakPcAdvice.recommendedPreset &&
         !this.settings.weakPcAdviceDismissed
           ? this.detectedWeakPcAdvice
           : null,
@@ -801,8 +743,7 @@ export class LauncherOrchestrator {
       next.keepVoiceBridgeOnLaunch = patch.keepVoiceBridgeOnLaunch;
     }
     if (patch.graphicsPreset !== undefined) {
-      const allowedPresets: GraphicsPresetSetting[] = ['low', 'balanced', 'shaders', 'custom'];
-      if (!allowedPresets.includes(patch.graphicsPreset)) {
+      if (!isGraphicsPreset(patch.graphicsPreset) && patch.graphicsPreset !== 'custom') {
         throw new Error(`Недопустимый пресет графики: ${String(patch.graphicsPreset)}`);
       }
       next.graphicsPreset = patch.graphicsPreset;
@@ -845,105 +786,91 @@ export class LauncherOrchestrator {
       }
     }
 
-    // Only explicit preset choices change game files. Validate the whole form first.
-    if (patch.graphicsPreset && patch.graphicsPreset !== 'custom') {
-      const result = this.configureGraphics(patch.graphicsPreset);
-      if (!result.ok) throw new Error(result.error || 'Не удалось настроить графику');
-      if (patch.ramMb === undefined) next.ramMb = result.ramMb;
+    for (const key of ['graphicsAuto', 'createOptimized'] as const) {
+      if (patch[key] !== undefined) {
+        if (typeof patch[key] !== 'boolean') throw new Error('Некорректное значение ' + key);
+        next[key] = patch[key];
+      }
+    }
+    if (patch.shaderChoice !== undefined && (patch.graphicsPreset !== 'shaders' || typeof patch.shaderChoice !== 'string')) {
+      throw new Error('Выберите пакет шейдеров.');
+    }
+    if (patch.graphicsAuto === undefined && (patch.graphicsPreset || next.graphicsPreset !== this.settings.graphicsPreset)) {
+      next.graphicsAuto = false;
     }
     if (next.hideToTrayOnLaunch) next.closeOnLaunch = false;
-    this.settings = next;
-    this.net.setMode(next.mirrorMode);
-    this.saveSettings();
-    this.emitState();
-    return { ...this.settings };
-  }
-
-  async applyGraphicsPreset(preset: GraphicsPreset): Promise<GraphicsPresetResult> {
-    const result = this.configureGraphics(preset);
-    if (result.ok) {
-      this.settings = { ...this.settings, ramMb: result.ramMb, graphicsPreset: preset };
-      this.saveSettings();
-      this.emitState();
-    }
-    return result;
-  }
-
-  private configureGraphics(preset: GraphicsPreset): GraphicsPresetResult {
-    if (preset !== 'low' && preset !== 'balanced' && preset !== 'shaders') {
-      return {
-        ok: false,
-        ramMb: this.settings.ramMb,
-        ssrdDistance: 48,
-        error: `Неизвестный пресет графики: ${String(preset)}`,
-      };
-    }
-    if (this.isBusy || this.applyingLauncherUpdate || this.currentGameProc) {
-      return {
-        ok: false,
-        ramMb: this.settings.ramMb,
-        ssrdDistance: presetSsrdDistance(preset),
-        error: 'Закройте Minecraft и дождитесь завершения загрузок перед сменой пресета.',
-      };
-    }
-
-    try {
-      const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
-      const cpuThreads = Math.max(1, (os.cpus() || []).length);
-      const ramMb = presetMemoryMb(totalRamMb, preset);
-      const ssrdDistance = presetSsrdDistance(preset);
-
+    const preset = isGraphicsPreset(patch.graphicsPreset) ? patch.graphicsPreset : undefined;
+    if (preset || Boolean(next.createOptimized) !== Boolean(this.settings.createOptimized)) {
+      this.assertGraphicsUnlocked();
+      if (preset && patch.ramMb === undefined) next.ramMb = presetMemoryMb(totalRamMb, preset);
       const gameDir = this.getInstanceGameDir();
       if (this.activeManifest?.copyUserPrefsFrom) {
         const prevDir = path.join(this.opts.dataDir, 'instances', this.activeManifest.copyUserPrefsFrom);
         this.syncer.migrateUserPrefsIfNewInstance(prevDir, gameDir);
       }
-
-      const displayRefreshHz = this.getDisplayRefreshRateHz();
-      writeSsrdDistance(gameDir, ssrdDistance);
-      const presetPatch = applyGraphicsPresetConfigs(gameDir, preset, {
-        totalRamMb,
-        cpuThreads,
-        displayRefreshHz,
+      this.graphicsProfile(gameDir).apply(this.settings, next, this.commitSettings, {
+        createOnly: !preset, shaderChoice: patch.shaderChoice,
       });
+      this.graphicsWarning = undefined;
+    } else {
+      this.commitSettings(next);
+    }
+    this.net.setMode(next.mirrorMode);
+    this.emitState();
+    return { ...this.settings };
+  }
 
-      let shadersChanged: string | undefined;
-      if (preset === 'low' || preset === 'balanced') {
-        const hadActive = readActiveShader(gameDir) !== null;
-        // Always ensure enableShaders=false even when shaderPack is empty (prevents Iris overhead)
-        setActiveShader(gameDir, null);
-        if (hadActive) {
-          shadersChanged = 'disabled';
-        }
-      } else {
-        const currentShader = readActiveShader(gameDir);
-        if (!currentShader) {
-          const shadersDir = assertNoSymlinkSegments(gameDir, ['shaderpacks']);
-          if (fs.existsSync(shadersDir)) {
-            const firstPack = fs
-              .readdirSync(shadersDir)
-              .filter((f) => !f.startsWith('.') && f.toLowerCase().endsWith('.zip'))
-              .sort((a, b) => a.localeCompare(b))[0];
-            if (firstPack) {
-              setActiveShader(gameDir, firstPack);
-              shadersChanged = firstPack;
-            }
-          }
-        }
-      }
+  private commitSettings = (next: LauncherSettings) => {
+    const previous = this.settings;
+    this.settings = next;
+    try { this.saveSettings(); }
+    catch (error) {
+      this.settings = previous;
+      throw error;
+    }
+  };
 
-      this.logger.info(
-        'settings',
-        `Применён пресет графики «${preset}»: RAM=${ramMb} МиБ, SSRD=${ssrdDistance}, maxFps=${presetPatch.maxFps}${displayRefreshHz ? ` (монитор ${displayRefreshHz} Гц)` : ''}${shadersChanged ? `, шейдеры=${shadersChanged}` : ''}${presetPatch.appliedAreas.length > 0 ? `, конфиги=${presetPatch.appliedAreas.join('; ')}` : ''}`,
-      );
-      return { ok: true, ramMb, ssrdDistance, maxFps: presetPatch.maxFps, shadersChanged };
-    } catch (err) {
+  private assertGraphicsUnlocked() {
+    if (this.isBusy || this.applyingLauncherUpdate || this.currentGameProc) {
+      throw new Error('Закройте Minecraft и дождитесь завершения загрузок перед сменой пресета.');
+    }
+  }
+
+  private graphicsProfile(gameDir = this.getInstanceGameDir()) {
+    const hw = {
+      totalRamMb: Math.floor(os.totalmem() / (1024 * 1024)),
+      cpuThreads: Math.max(1, os.cpus().length),
+      displayRefreshHz: this.getDisplayRefreshRateHz(),
+    };
+    const fallback = this.detectedWeakPcAdvice?.recommendedPreset ??
+      (isUltraWeakHardware(hw).isUltraWeak ? 'economy' : 'balanced');
+    return new GraphicsProfile(gameDir, path.dirname(this.settingsPath), hw, fallback);
+  }
+
+  getGraphicsStatus() {
+    return { ...this.graphicsProfile().status(this.settings), warning: this.graphicsWarning };
+  }
+
+  restoreGraphics() {
+    this.assertGraphicsUnlocked();
+    this.graphicsProfile().restore(this.settings, this.commitSettings);
+    this.graphicsWarning = undefined;
+    this.emitState();
+    return { ...this.settings };
+  }
+
+  async applyGraphicsPreset(preset: GraphicsPreset): Promise<GraphicsPresetResult> {
+    try {
+      if (!isGraphicsPreset(preset)) throw new Error('Неизвестный пресет графики');
+      const before = this.getGraphicsStatus();
+      const { ramMb } = this.updateSettings({ graphicsPreset: preset });
+      const active = preset === 'shaders' ? before.selectedShader : null;
       return {
-        ok: false,
-        ramMb: this.settings.ramMb,
-        ssrdDistance: presetSsrdDistance(preset),
-        error: err instanceof Error ? err.message : String(err),
+        ok: true, ramMb, maxFps: presetFps(preset, before.cpuThreads, before.displayHz),
+        shadersChanged: before.activeShader === active ? undefined : active ?? 'disabled',
       };
+    } catch (err) {
+      return { ok: false, ramMb: this.settings.ramMb, error: err instanceof Error ? err.message : String(err) };
     }
   }
 
@@ -983,6 +910,7 @@ export class LauncherOrchestrator {
       return this.getBootstrapState();
     }
     this.selectionGeneration++;
+    this.serverPing = null;
     this.adminBridge.disconnect(true);
     this.voiceBridge.disconnect(true);
     this.settings.selectedProfileId = profileId;
@@ -1112,11 +1040,20 @@ export class LauncherOrchestrator {
     return this.getBootstrapState();
   }
 
+  getFriends() {
+    const profile = this.activeManifest;
+    const account = this.auth.getCurrentAccount();
+    if (!account || !profile || profile.profileId !== this.settings.selectedProfileId) return null;
+    return readFriends(this.getInstanceGameDir(profile.instanceId), account.uuid, profile.profileId, profile.server);
+  }
+
   async pingServer(): Promise<ServerPingResult> {
     const gen = this.selectionGeneration;
     const srv = this.activeManifest?.server ?? DEFAULT_SERVER;
     const res = await pingMinecraftServer(srv.host, srv.port);
-    if (gen === this.selectionGeneration) {
+    const current = this.activeManifest?.server ?? DEFAULT_SERVER;
+    if (gen === this.selectionGeneration && current.host === srv.host && current.port === srv.port &&
+        (!this.serverPing || res.checkedAt >= this.serverPing.checkedAt)) {
       this.serverPing = res;
       this.emitState();
     }
@@ -1301,73 +1238,6 @@ export class LauncherOrchestrator {
       this.displacedMods = syncRes.displacedMods;
       this.updateDiff = computePackDiff(manifest, manifest, bundle.fromCache);
 
-      // Re-apply saved graphics preset SSRD distance after PackSyncer resets managed ssrd-common.toml (#28)
-      const activePreset = this.settings.graphicsPreset;
-      if (activePreset === 'low' || activePreset === 'balanced' || activePreset === 'shaders') {
-        try {
-          writeSsrdDistance(gameDir, presetSsrdDistance(activePreset));
-        } catch (err) {
-          this.logger.warn(
-            'sync',
-            `Не удалось применить ssrdDistance пресета ${activePreset}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-
-      // One-time zero-visual-loss baseline tuning (Xaero, SoundPhysics, ParticleRain, LambDynLights)
-      try {
-        if (applyBaselineWeakPcTuningOnce(gameDir)) {
-          this.logger.info('sync', 'Применены базовые оптимизации клиентских конфигов (Xaero / SoundPhysics / ParticleRain).');
-        }
-      } catch (err) {
-        this.logger.warn(
-          'sync',
-          `Не удалось применить базовые оптимизации конфигов: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-
-      // One-time automatic migration for existing <=8 GiB RAM / <=4-thread CPU hosts on `low` preset:
-      // trims RAM 4 GB -> 3 GB (stops Windows 11 swapping), caps Sodium chunk builder threads to 1,
-      // lowers RD 8 -> 6, and ensures Iris enableShaders=false.
-      if (activePreset === 'low') {
-        try {
-          const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
-          const cpuThreads = Math.max(1, (os.cpus() || []).length);
-          const displayRefreshHz = this.getDisplayRefreshRateHz();
-          const ultra = isUltraWeakHardware({ totalRamMb, cpuThreads });
-          if (
-            ultra.isUltraWeak &&
-            applyUltraWeakMigrationOnce(gameDir, { totalRamMb, cpuThreads, displayRefreshHz })
-          ) {
-            setActiveShader(gameDir, null);
-            if (ultra.isTightRam && this.settings.ramMb >= 4096) {
-              this.settings = { ...this.settings, ramMb: 3072 };
-              this.saveSettings();
-              this.emitState();
-            }
-            this.logger.info(
-              'sync',
-              `Применена авто-оптимизация для слабого ПК (${totalRamMb} МиБ RAM, ${cpuThreads} потоков): RAM=${this.settings.ramMb} МиБ, RD=6, Sodium chunk_builder_threads=${ultra.isLowThreadCpu ? 1 : 0}.`,
-            );
-          }
-          const fpsCapRes = applyDisplayFpsCapOnce(gameDir, displayRefreshHz);
-          if (fpsCapRes.applied) {
-            this.logger.info(
-              'sync',
-              `Авто-лимит FPS по герцовке экрана (${displayRefreshHz} Гц): maxFps ${fpsCapRes.previousMaxFps ?? 'default'} -> ${fpsCapRes.targetMaxFps}.`,
-            );
-          }
-          if (healSodiumRenderAheadLimit(gameDir)) {
-            this.logger.info('sync', 'Sodium cpu_render_ahead_limit скорректирован 1 -> 2 (убирает glClientWaitSync на встройках Intel).');
-          }
-        } catch (err) {
-          this.logger.warn(
-            'sync',
-            `Не удалось применить авто-оптимизацию для ≤8 ГБ / ≤4 потоков: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-
       try {
         const hostPort = `${manifest.server.host}:${manifest.server.port}`;
         const legacyHostPorts = [
@@ -1402,6 +1272,21 @@ export class LauncherOrchestrator {
         this.emitState();
         return { ok: true };
       }
+
+      // Config seeds arrive during sync. Complete only newly available files on later launches.
+      try {
+        if (!fs.existsSync(path.join(gameDir, 'options.txt')) || this.settings.graphicsAuto) {
+          await (this.hardwareDetection ??= this.detectWeakPcHardwareAsync());
+        }
+        checkAborted();
+        this.graphicsProfile(gameDir).prepareForLaunch(this.settings, this.commitSettings);
+        this.graphicsWarning = undefined;
+      } catch (err) {
+        checkAborted();
+        this.graphicsWarning = 'Не удалось применить графику. ' + (err instanceof Error ? err.message : String(err));
+        this.logger.warn('sync', this.graphicsWarning);
+      }
+      checkAborted();
 
       // 7. Preflight: authlib-injector only when ely-online
       this.emitProgress({

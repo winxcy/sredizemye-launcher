@@ -2,6 +2,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { GraphicsPreset, WeakPcAdvice } from '../../shared/types';
+import { randomUUID } from 'node:crypto';
+import { GRAPHICS, computeTargetMaxFps, presetFps } from '../../shared/graphics';
+export { computeTargetMaxFps } from '../../shared/graphics';
 import { renameSyncWithRetry } from '../sync/mirror-net';
 import { assertNoSymlinkSegments } from './game-content-config';
 
@@ -14,26 +17,7 @@ export interface PresetHardwareHints {
   totalRamMb?: number;
   cpuThreads?: number;
   displayRefreshHz?: number;
-}
-
-/**
- * Computes an optimal Minecraft `maxFps` slider step (multiples of 10, clamped 60..240)
- * from the detected display refresh rate in Hz. Avoids wasting laptop GPU/TDP headroom
- * rendering 90–120 FPS on 60 Hz screens while allowing 120/150/170/240 FPS on high-Hz displays.
- * Falls back to 120 when refresh rate is unknown/invalid.
- */
-export function computeTargetMaxFps(displayRefreshHz?: number): number {
-  if (
-    typeof displayRefreshHz !== 'number' ||
-    !Number.isFinite(displayRefreshHz) ||
-    displayRefreshHz < 30 ||
-    displayRefreshHz > 480
-  ) {
-    return 120;
-  }
-  const hz = Math.round(displayRefreshHz);
-  const stepped = Math.ceil(hz / 10) * 10;
-  return Math.min(240, Math.max(60, stepped));
+  createOptimized?: boolean;
 }
 
 export function isUltraWeakHardware(hw: { totalRamMb: number; cpuThreads: number }): {
@@ -61,7 +45,7 @@ const INTEGRATED_GPU_RE =
 
 /**
  * Pure hardware classifier for weak PCs / integrated GPUs.
- * - Never flags Apple Silicon (M1/M2/M3/M4) or gaming systems with discrete GPUs (RTX/GTX/RX/Arc).
+ * - Recognizes dedicated GPUs before considering integrated graphics. Low RAM or CPU budgets still apply.
  * - Flags <=8 GiB RAM hosts, integrated-only GPUs (AMD Radeon Vega / Intel UHD/HD/Iris),
  *   and ultra-entry office GPUs (GT 710/730/1030, MX110-330).
  */
@@ -75,17 +59,21 @@ export function evaluateWeakPcHardware(params: {
     (g) => g && typeof g.name === 'string' && g.name.trim() && !VIRTUAL_GPU_RE.test(g.name),
   );
 
-  if (params.totalRamMb > 0 && params.totalRamMb <= 9216) {
+  if (params.totalRamMb > 0 && params.totalRamMb <= 9500) {
     return {
-      recommendedPreset: 'low',
-      reason: 'На ПК ≤ 8 ГБ ОЗУ',
+      recommendedPreset: 'economy',
+      reason: params.totalRamMb <= 8192 ? 'На ПК до 8 ГБ ОЗУ' : 'Небольшой запас ОЗУ',
       gpuName: realGpus[0]?.name,
       totalRamMb: params.totalRamMb,
     };
   }
 
+  if (params.cpuCores > 0 && params.cpuCores <= 4) {
+    return { recommendedPreset: 'economy', reason: 'До четырёх потоков CPU', totalRamMb: params.totalRamMb };
+  }
+  const normalized = (name: string) => name.replace(/\((?:tm|r)\)|[®™]/gi, '').replace(/\s+/g, ' ');
   const hasStrongDiscrete = realGpus.some(
-    (g) => DISCRETE_GPU_RE.test(g.name) && !WEAK_DISCRETE_GPU_RE.test(g.name),
+    (g) => DISCRETE_GPU_RE.test(normalized(g.name)) && !WEAK_DISCRETE_GPU_RE.test(normalized(g.name)),
   );
   if (hasStrongDiscrete) {
     return null;
@@ -94,7 +82,7 @@ export function evaluateWeakPcHardware(params: {
   const weakGpu = realGpus.find(
     (g) =>
       INTEGRATED_GPU_RE.test(g.name) ||
-      WEAK_DISCRETE_GPU_RE.test(g.name) ||
+      WEAK_DISCRETE_GPU_RE.test(normalized(g.name)) ||
       (typeof g.vramMb === 'number' && g.vramMb > 0 && g.vramMb <= 1024),
   );
   if (weakGpu) {
@@ -106,22 +94,18 @@ export function evaluateWeakPcHardware(params: {
     };
   }
 
-  if (realGpus.length === 0 && params.cpuCores > 0 && params.cpuCores <= 4) {
-    return {
-      recommendedPreset: 'low',
-      reason: 'Слабый процессор (≤ 4 потоков)',
-      totalRamMb: params.totalRamMb,
-    };
-  }
-
   return null;
 }
 
-function writeAtomicUtf8(targetPath: string, content: string): void {
+export function writeAtomicUtf8(targetPath: string, content: string): void {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const tmp = `${targetPath}.srz-tmp-${process.pid}`;
-  fs.writeFileSync(tmp, content, 'utf8');
-  renameSyncWithRetry(tmp, targetPath);
+  const tmp = `${targetPath}.srz-tmp-${randomUUID()}`;
+  try {
+    fs.writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    renameSyncWithRetry(tmp, targetPath);
+  } finally {
+    if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+  }
 }
 
 /**
@@ -133,89 +117,10 @@ export function patchOptionsTxt(
   entries: Record<string, string>,
   createIfMissing = true,
 ): boolean {
-  const filePath = assertNoSymlinkSegments(gameDir, ['options.txt']);
-  const exists = fs.existsSync(filePath);
-  if (!exists && !createIfMissing) return false;
-
-  const lines = exists ? fs.readFileSync(filePath, 'utf8').split(/\r?\n/) : [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-
-  for (const line of lines) {
-    const idx = line.indexOf(':');
-    if (idx > 0) {
-      const key = line.slice(0, idx).trim();
-      if (Object.prototype.hasOwnProperty.call(entries, key)) {
-        if (!seen.has(key)) {
-          out.push(`${key}:${entries[key]}`);
-          seen.add(key);
-        }
-        continue;
-      }
-    }
-    out.push(line);
-  }
-
-  // Trim trailing blank lines before appending missing keys
-  while (out.length > 0 && out[out.length - 1] === '') {
-    out.pop();
-  }
-  for (const [key, value] of Object.entries(entries)) {
-    if (!seen.has(key)) {
-      out.push(`${key}:${value}`);
-    }
-  }
-  out.push('');
-  writeAtomicUtf8(filePath, out.join('\n'));
-  return true;
-}
-
-/**
- * Surgically patch `key=value` or `key = value` lines in .properties / .cfg files.
- */
-export function patchKeyEqualsFile(
-  gameDir: string,
-  relSegments: string[],
-  entries: Record<string, string>,
-  opts: { spaced?: boolean; createIfMissing?: boolean } = {},
-): boolean {
-  const filePath = assertNoSymlinkSegments(gameDir, relSegments);
-  const exists = fs.existsSync(filePath);
-  if (!exists && !opts.createIfMissing) return false;
-
-  const sep = opts.spaced ? ' = ' : '=';
-  const lines = exists ? fs.readFileSync(filePath, 'utf8').split(/\r?\n/) : [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed && !trimmed.startsWith('#')) {
-      const eq = line.indexOf('=');
-      if (eq > 0) {
-        const key = line.slice(0, eq).trim();
-        if (Object.prototype.hasOwnProperty.call(entries, key)) {
-          if (!seen.has(key)) {
-            out.push(`${key}${sep}${entries[key]}`);
-            seen.add(key);
-          }
-          continue;
-        }
-      }
-    }
-    out.push(line);
-  }
-
-  while (out.length > 0 && out[out.length - 1] === '') {
-    out.pop();
-  }
-  for (const [key, value] of Object.entries(entries)) {
-    if (!seen.has(key)) {
-      out.push(`${key}${sep}${value}`);
-    }
-  }
-  out.push('');
-  writeAtomicUtf8(filePath, out.join('\n'));
+  const file = configPath(gameDir, 'options.txt');
+  const original = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  if (original === null && !createIfMissing) return false;
+  writeAtomicUtf8(file, editConfig('options.txt', original, entries).text);
   return true;
 }
 
@@ -237,40 +142,12 @@ export function patchTomlKeys(
   const filePath = assertNoSymlinkSegments(gameDir, relSegments);
   if (!fs.existsSync(filePath)) return false;
 
-  const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
-  const lookup = new Map<string, string>();
-  for (const p of patches) {
-    lookup.set(`${p.section ?? ''}::${p.key}`, p.value);
-  }
-
-  let currentSection = '';
-  let changed = false;
-  const out = lines.map((line) => {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) return line;
-    const secMatch = trimmed.match(/^\[([^\]]+)\]$/);
-    if (secMatch) {
-      currentSection = secMatch[1].trim();
-      return line;
-    }
-    const kvMatch = line.match(/^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(.*)$/);
-    if (kvMatch) {
-      const [, indent, key, eqSep] = kvMatch;
-      const mapKey = `${currentSection}::${key}`;
-      if (lookup.has(mapKey)) {
-        const nextVal = lookup.get(mapKey)!;
-        const nextLine = `${indent}${key}${eqSep}${nextVal}`;
-        if (nextLine !== line) changed = true;
-        return nextLine;
-      }
-    }
-    return line;
-  });
-
-  if (changed) {
-    writeAtomicUtf8(filePath, out.join('\n'));
-  }
-  return changed;
+  const original = fs.readFileSync(filePath, 'utf8');
+  const patch = Object.fromEntries(patches.map(p => [p.section ? p.section + '.' + p.key : p.key, p.value]));
+  const { text } = editConfig(relSegments.join('/'), original, patch);
+  if (original === text) return false;
+  writeAtomicUtf8(filePath, text);
+  return true;
 }
 
 function deepMergeObjects(
@@ -312,11 +189,10 @@ export function patchJsonFile(
   if (exists) {
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        base = parsed as Record<string, unknown>;
-      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+      base = parsed as Record<string, unknown>;
     } catch {
-      base = {};
+      throw new Error('Повреждён JSON в ' + relSegments.join('/') + '. Файл оставлен без изменений.');
     }
   }
 
@@ -325,590 +201,178 @@ export function patchJsonFile(
   return true;
 }
 
-/**
- * One-time zero-visual-loss baseline optimization for existing instances:
- * removes Xaero glMapBuffer/biome-blending stalls, trims SoundPhysics ray counts,
- * reduces SubtleEffects/ParticleRain background tick overhead, and sets LambDynLights fast.
- * NEVER touches options.txt (player's renderDistance, graphicsMode, keybinds, shaders remain intact).
- */
-export function applyBaselineWeakPcTuningOnce(gameDir: string): boolean {
-  let didWork = false;
-  const cfgDir = path.join(gameDir, 'config');
+export type Values = Record<string, string | number | boolean | null>;
+export type GraphicsPlan = Record<string, Values>;
+export const IRIS = 'config/iris.properties';
+export const SODIUM = 'config/sodium-options.json';
+const MAP = 'config/xaero/world-map/profiles/default.cfg';
+const MAP_CLIENT = 'config/xaero/world-map/client.cfg';
+const RAIN = 'config/particlerain/config.json';
+const SOUND = 'config/sound_physics_remastered/soundphysics.properties';
+const LIGHT = 'config/lambdynlights.toml';
+const CREATE = 'config/create-client.toml';
+const FLYWHEEL = 'config/flywheel-client.toml';
 
-  const markerPath = assertNoSymlinkSegments(gameDir, [BASELINE_OPT_MARKER]);
-  if (!fs.existsSync(markerPath)) {
-    if (fs.existsSync(cfgDir)) {
-      patchKeyEqualsFile(
-        gameDir,
-        ['config', 'sound_physics_remastered', 'soundphysics.properties'],
-        {
-          environment_evaluation_ray_count: '16',
-          environment_evaluation_ray_bounces: '2',
-          max_occlusion_rays: '8',
-          max_sound_processing_distance: '128.0',
-        },
-        { spaced: false },
-      );
-      patchJsonFile(gameDir, ['config', 'particlerain', 'config.json'], {
-        perf: {
-          particleAmount: 800,
-          particleStormDensity: 1.25,
-          particleDistance: 14,
-          surfaceRange: 72,
-        },
-      });
-      patchTomlKeys(gameDir, ['config', 'subtle_effects', 'general.toml'], [
-        { key: 'particleRenderDistance', value: '4' },
-        { key: 'leavesLandOnWater', value: 'false' },
-        { key: 'leavesLandingOnWaterRipples', value: 'false' },
-        { key: 'fallenLeavesLifeTime', value: '20' },
-      ]);
-      patchTomlKeys(gameDir, ['config', 'subtle_effects', 'entities.toml'], [
-        { key: 'entityUpdateFrequency', value: '10' },
-        { section: 'dustClouds', key: 'mobRunning', value: 'false' },
-        { section: 'splashes', key: 'secondarySplash', value: 'false' },
-        { section: 'splashes', key: 'secondarySplashRipples', value: 'false' },
-      ]);
-      patchTomlKeys(gameDir, ['config', 'subtle_effects', 'environment.toml'], [
-        { section: 'fireflies', key: 'onlyAllowInHabitatBiomes', value: 'true' },
-        { section: 'fireflies', key: 'defaultDensity', value: '2' },
-        { section: 'waterfalls', key: 'waterfallUpdateFrequency', value: '12' },
-        { section: 'waterfalls', key: 'mediumWaterfallParticleDensity', value: '0.6' },
-        { section: 'waterfalls', key: 'largeWaterfallParticleDensity', value: '0.6' },
-      ]);
-      patchTomlKeys(gameDir, ['config', 'lambdynlights.toml'], [
-        { key: 'mode', value: '"fast"' },
-        { key: 'chunk_rebuild_scheduler', value: '"culling"' },
-      ]);
-      didWork = true;
-    }
-    writeAtomicUtf8(markerPath, `appliedAt=${new Date().toISOString()}\n`);
-  }
+// Defaults of the four configs delivered by pack/seed-once before mods have run.
+export const SEED_FILES = [RAIN, LIGHT, SOUND, CREATE];
 
-  // Patch Xaero World Map / Minimap once their configs have been created by the mod.
-  // NEVER change visual rendering flags (terrain_slopes, biome_blending, flowers, etc.) — changing them
-  // invalidates Xaero's cached regions and forces heavy glMapBuffer re-uploads + flat map visuals!
-  const xaeroMarkerPath = assertNoSymlinkSegments(gameDir, [XAERO_OPT_MARKER]);
-  if (!fs.existsSync(xaeroMarkerPath)) {
-    const wmProfile = assertNoSymlinkSegments(gameDir, [
-      'config',
-      'xaero',
-      'world-map',
-      'profiles',
-      'default.cfg',
-    ]);
-    const mmProfile = assertNoSymlinkSegments(gameDir, [
-      'config',
-      'xaero',
-      'minimap',
-      'profiles',
-      'default.cfg',
-    ]);
-    if (fs.existsSync(wmProfile) || fs.existsSync(mmProfile)) {
-      patchKeyEqualsFile(
-        gameDir,
-        ['config', 'xaero', 'world-map', 'client.cfg'],
-        { update_notifications: 'false', max_loaded_regions: '150' },
-        { spaced: true },
-      );
-      patchKeyEqualsFile(
-        gameDir,
-        ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
-        {
-          biome_blending: 'true',
-          terrain_slopes: '2',
-          update_chunks: 'true',
-          cave_mode_allowed: 'true',
-          footsteps: 'true',
-          adjust_height_for_short_blocks: 'true',
-          display_flowers: 'true',
-          display_stained_glass: 'true',
-          map_writing_distance: '10',
-          cave_mode_depth: '20',
-        },
-        { spaced: true },
-      );
-      patchKeyEqualsFile(
-        gameDir,
-        ['config', 'xaero', 'minimap', 'client.cfg'],
-        { update_notifications: 'false' },
-        { spaced: true },
-      );
-      patchKeyEqualsFile(
-        gameDir,
-        ['config', 'xaero', 'minimap', 'profiles', 'default.cfg'],
-        {
-          minimap_biome_blending: 'true',
-          minimap_terrain_slopes: '2',
-          minimap_anti_aliasing: 'true',
-          radar_smooth_dots: 'true',
-          minimap_cave_mode_allowed: 'true',
-          minimap_cave_mode_depth: '20',
-          minimap_display_flowers: 'true',
-          minimap_block_transparency: 'true',
-          minimap_display_stained_glass: 'true',
-          minimap_adjust_height_for_short_blocks: 'true',
-        },
-        { spaced: true },
-      );
-      writeAtomicUtf8(xaeroMarkerPath, `appliedAt=${new Date().toISOString()}\n`);
-      didWork = true;
-    }
-  }
-
-  return didWork;
+export function graphicsPlan(preset: GraphicsPreset, hw: PresetHardwareHints = {}): GraphicsPlan {
+  const threads = hw.cpuThreads ?? os.cpus().length;
+  const economy = preset === 'economy';
+  const lean = economy || preset === 'low';
+  const rich = preset === 'quality' || preset === 'shaders';
+  const spec = GRAPHICS[preset];
+  const base = Boolean(hw.createOptimized);
+  const plan: GraphicsPlan = {
+    'options.txt': {
+      enableVsync: 'false', maxFps: String(presetFps(preset, threads, hw.displayRefreshHz)),
+      renderDistance: String(spec.distance), simulationDistance: String(spec.simulation),
+      entityDistanceScaling: spec.entities === 1 ? '1.0' : String(spec.entities),
+      graphicsMode: economy ? '0' : '1', renderClouds: economy ? '"false"' : rich ? '"true"' : '"fast"',
+      particles: economy ? '2' : lean ? '1' : '0', entityShadows: String(!economy),
+      mipmapLevels: '4', biomeBlendRadius: economy ? '0' : lean ? '1' : '2',
+    },
+    [SODIUM]: {
+      'quality.weather_quality': economy ? 'FAST' : 'DEFAULT',
+      'quality.leaves_quality': economy ? 'FAST' : 'DEFAULT',
+      'quality.enable_vignette': !economy,
+      'advanced.cpu_render_ahead_limit': lean ? 2 : 3,
+      'performance.chunk_builder_threads': lean && threads <= 4 ? 1 : 0,
+      'performance.animate_only_visible_textures': true, 'performance.use_entity_culling': true,
+      'performance.use_fog_occlusion': true, 'performance.use_block_face_culling': true,
+    },
+    [RAIN]: {
+      'perf.particleAmount': lean ? 350 : rich ? 1000 : 800,
+      'perf.particleStormDensity': lean ? 1 : 1.25, 'perf.particleDistance': lean ? 12 : rich ? 16 : 14,
+      'perf.surfaceRange': lean ? 48 : rich ? 80 : 72,
+    },
+    [LIGHT]: {
+      mode: rich ? '"fancy"' : '"fast"', chunk_rebuild_scheduler: '"culling"',
+      'adaptive_ticking.slow': lean ? '4' : '5', 'adaptive_ticking.slower': lean ? '6' : '8',
+    },
+    [SOUND]: {
+      environment_evaluation_ray_count: lean ? '12' : '16', environment_evaluation_ray_bounces: '2',
+      max_occlusion_rays: lean ? '6' : '8', strict_occlusion: String(lean),
+      max_sound_processing_distance: lean ? '96.0' : '128.0',
+    },
+    [MAP_CLIENT]: { max_loaded_regions: lean ? '100' : rich ? '200' : '150' },
+    [MAP]: { map_writing_distance: String(spec.distance) },
+    [FLYWHEEL]: { 'flw_backends.lightSmoothness': base || lean ? '"TRI_LINEAR"' : '"SMOOTH"' },
+    'config/sable-client.toml': { sub_level_dynamic_shading: String(!lean), sub_level_water_occlusion: String(!lean) },
+    [CREATE]: {
+      'client.fanParticleDensity': base ? '0.125' : lean ? '0.25' : '0.5',
+      'client.filterItemRenderDistance': base ? '4.0' : lean ? '6.0' : '10.0',
+    },
+  };
+  return plan;
 }
 
-/**
- * Applies full graphics & mod performance preset when the user explicitly selects
- * "Слабый ПК" (low), "Баланс" (balanced), or "Шейдеры" (shaders) in Settings.
- */
-export function applyGraphicsPresetConfigs(
-  gameDir: string,
-  preset: GraphicsPreset,
-  hw?: PresetHardwareHints,
-): { appliedAreas: string[]; maxFps: number } {
-  const appliedAreas: string[] = [];
-  const totalRamMb = hw?.totalRamMb ?? Math.floor(os.totalmem() / (1024 * 1024));
-  const cpuThreads = hw?.cpuThreads ?? Math.max(1, (os.cpus() || []).length);
-  const { isUltraWeak, isLowThreadCpu } = isUltraWeakHardware({ totalRamMb, cpuThreads });
-  const targetMaxFps = computeTargetMaxFps(hw?.displayRefreshHz);
+export function createPlan(preset: GraphicsPreset, hw: PresetHardwareHints): GraphicsPlan {
+  const plan = graphicsPlan(preset, hw);
+  return { [CREATE]: plan[CREATE], [FLYWHEEL]: plan[FLYWHEEL] };
+}
 
-  if (preset === 'low') {
-    const targetRd = isUltraWeak ? '6' : '8';
-    const targetSim = isUltraWeak ? '5' : '6';
-    const targetEntityDist = isUltraWeak ? '0.6' : '0.8';
-    patchOptionsTxt(
-      gameDir,
-      {
-        enableVsync: 'false',
-        maxFps: String(targetMaxFps),
-        renderDistance: targetRd,
-        simulationDistance: targetSim,
-        entityDistanceScaling: targetEntityDist,
-        graphicsMode: '1',
-        renderClouds: isUltraWeak ? '"fast"' : '"true"',
-        particles: '1',
-        entityShadows: 'true',
-        mipmapLevels: '4',
-        biomeBlendRadius: isUltraWeak ? '1' : '2',
-      },
-      true,
-    );
-    appliedAreas.push(
-      `options.txt (RD=${targetRd}, ${targetMaxFps} FPS, Fancy, VSync выкл${isUltraWeak ? ', ультра-слабый ПК' : ''})`,
-    );
+export function configPath(root: string, rel: string) {
+  return assertNoSymlinkSegments(root, rel.split('/'));
+}
 
-    patchJsonFile(
-      gameDir,
-      ['config', 'sodium-options.json'],
-      {
-        quality: {
-          weather_quality: 'DEFAULT',
-          leaves_quality: 'DEFAULT',
-          enable_vignette: true,
-        },
-        advanced: {
-          cpu_render_ahead_limit: 2,
-        },
-        performance: {
-          chunk_builder_threads: isLowThreadCpu ? 1 : 0,
-          animate_only_visible_textures: true,
-          use_entity_culling: true,
-          use_fog_occlusion: true,
-          use_block_face_culling: true,
-        },
-      },
-      true,
-    );
-    appliedAreas.push(isLowThreadCpu ? 'Sodium (1 поток чанков)' : 'Sodium');
-
-    patchTomlKeys(gameDir, ['config', 'lambdynlights.toml'], [
-      { key: 'mode', value: '"fast"' },
-      { key: 'chunk_rebuild_scheduler', value: '"culling"' },
-      { section: 'adaptive_ticking', key: 'slow', value: '4' },
-      { section: 'adaptive_ticking', key: 'slower', value: '6' },
-    ]);
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'sound_physics_remastered', 'soundphysics.properties'],
-      {
-        environment_evaluation_ray_count: '12',
-        environment_evaluation_ray_bounces: '2',
-        max_occlusion_rays: '6',
-        strict_occlusion: 'true',
-        max_sound_processing_distance: '96.0',
-      },
-      { spaced: false },
-    );
-    patchJsonFile(gameDir, ['config', 'particlerain', 'config.json'], {
-      perf: {
-        particleAmount: 350,
-        particleStormDensity: 1.0,
-        particleDistance: 12,
-        surfaceRange: 48,
-      },
-    });
-    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'general.toml'], [
-      { key: 'particleRenderDistance', value: '3' },
-      { key: 'leavesLandOnGround', value: 'false' },
-      { key: 'leavesLandOnWater', value: 'false' },
-      { key: 'leavesLandingOnWaterRipples', value: 'false' },
-      { key: 'dropLandInFluidRipples', value: 'false' },
-      { key: 'fallenLeavesLifeTime', value: '15' },
-    ]);
-    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'entities.toml'], [
-      { key: 'entityUpdateFrequency', value: '6' },
-      { section: 'dustClouds', key: 'playerRunning', value: 'false' },
-      { section: 'dustClouds', key: 'mobRunning', value: 'false' },
-      { section: 'splashes', key: 'secondarySplash', value: 'false' },
-      { section: 'splashes', key: 'secondarySplashRipples', value: 'false' },
-    ]);
-    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'environment.toml'], [
-      { section: 'fireflies', key: 'firefliesEnabled', value: 'false' },
-      { section: 'fireflies', key: 'onlyAllowInHabitatBiomes', value: 'true' },
-      { section: 'waterfalls', key: 'waterfallUpdateFrequency', value: '16' },
-      { section: 'waterfalls', key: 'mediumWaterfallParticleDensity', value: '0.4' },
-      { section: 'waterfalls', key: 'largeWaterfallParticleDensity', value: '0.4' },
-    ]);
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'xaero', 'world-map', 'client.cfg'],
-      { update_notifications: 'false', max_loaded_regions: '100' },
-      { spaced: true },
-    );
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
-      {
-        biome_blending: 'true',
-        update_chunks: 'true',
-        cave_mode_allowed: 'true',
-        map_writing_distance: isUltraWeak ? '6' : '8',
-        cave_mode_depth: '20',
-        terrain_slopes: '2',
-        footsteps: 'true',
-        adjust_height_for_short_blocks: 'true',
-        display_flowers: 'true',
-        display_stained_glass: 'true',
-      },
-      { spaced: true },
-    );
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'xaero', 'minimap', 'client.cfg'],
-      { update_notifications: 'false' },
-      { spaced: true },
-    );
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'xaero', 'minimap', 'profiles', 'default.cfg'],
-      {
-        minimap_biome_blending: 'true',
-        minimap_anti_aliasing: isLowThreadCpu ? 'false' : 'true',
-        radar_smooth_dots: 'true',
-        minimap_cave_mode_allowed: 'true',
-        minimap_cave_mode_depth: '20',
-        minimap_terrain_slopes: '2',
-        minimap_display_flowers: 'true',
-        minimap_block_transparency: 'true',
-        minimap_display_stained_glass: 'true',
-        minimap_adjust_height_for_short_blocks: 'true',
-      },
-      { spaced: true },
-    );
-    patchTomlKeys(gameDir, ['config', 'flywheel-client.toml'], [
-      { section: 'flw_backends', key: 'lightSmoothness', value: '"TRI_LINEAR"' },
-    ]);
-    patchTomlKeys(gameDir, ['config', 'sable-client.toml'], [
-      { key: 'sub_level_dynamic_shading', value: 'false' },
-      { key: 'sub_level_water_occlusion', value: 'false' },
-    ]);
-    patchTomlKeys(gameDir, ['config', 'create-client.toml'], [
-      { section: 'client', key: 'fanParticleDensity', value: '0.25' },
-      { section: 'client', key: 'filterItemRenderDistance', value: '6.0' },
-    ]);
-    patchJsonFile(gameDir, ['config', 'entityculling.json'], {
-      tracingDistance: isUltraWeak ? 48 : 64,
-      solidLeaves: false,
-    });
-    appliedAreas.push('Xaero / Flywheel / Sable / EntityCulling');
-  } else if (preset === 'balanced') {
-    patchOptionsTxt(
-      gameDir,
-      {
-        enableVsync: 'false',
-        maxFps: String(targetMaxFps),
-        renderDistance: '10',
-        simulationDistance: '8',
-        entityDistanceScaling: '1.0',
-        graphicsMode: '1',
-        renderClouds: '"fast"',
-        particles: '0',
-        entityShadows: 'true',
-        mipmapLevels: '4',
-        biomeBlendRadius: '2',
-      },
-      true,
-    );
-    appliedAreas.push(`options.txt (RD=10, ${targetMaxFps} FPS, VSync выкл)`);
-
-    patchJsonFile(
-      gameDir,
-      ['config', 'sodium-options.json'],
-      {
-        quality: {
-          weather_quality: 'DEFAULT',
-          leaves_quality: 'DEFAULT',
-          enable_vignette: true,
-        },
-        advanced: {
-          cpu_render_ahead_limit: 3,
-        },
-        performance: {
-          chunk_builder_threads: 0,
-        },
-      },
-      true,
-    );
-    patchTomlKeys(gameDir, ['config', 'lambdynlights.toml'], [
-      { key: 'mode', value: '"fast"' },
-      { key: 'chunk_rebuild_scheduler', value: '"culling"' },
-    ]);
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'sound_physics_remastered', 'soundphysics.properties'],
-      {
-        environment_evaluation_ray_count: '16',
-        environment_evaluation_ray_bounces: '2',
-        max_occlusion_rays: '8',
-        strict_occlusion: 'false',
-        max_sound_processing_distance: '128.0',
-      },
-      { spaced: false },
-    );
-    patchJsonFile(gameDir, ['config', 'particlerain', 'config.json'], {
-      perf: {
-        particleAmount: 800,
-        particleStormDensity: 1.25,
-        particleDistance: 14,
-        surfaceRange: 72,
-      },
-    });
-    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'general.toml'], [
-      { key: 'particleRenderDistance', value: '4' },
-      { key: 'leavesLandOnGround', value: 'true' },
-      { key: 'leavesLandOnWater', value: 'false' },
-      { key: 'leavesLandingOnWaterRipples', value: 'false' },
-      { key: 'dropLandInFluidRipples', value: 'true' },
-      { key: 'fallenLeavesLifeTime', value: '20' },
-    ]);
-    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'entities.toml'], [
-      { key: 'entityUpdateFrequency', value: '10' },
-      { section: 'dustClouds', key: 'playerRunning', value: 'true' },
-      { section: 'dustClouds', key: 'mobRunning', value: 'false' },
-      { section: 'splashes', key: 'secondarySplash', value: 'false' },
-      { section: 'splashes', key: 'secondarySplashRipples', value: 'false' },
-    ]);
-    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'environment.toml'], [
-      { section: 'fireflies', key: 'firefliesEnabled', value: 'true' },
-      { section: 'fireflies', key: 'onlyAllowInHabitatBiomes', value: 'true' },
-      { section: 'fireflies', key: 'defaultDensity', value: '2' },
-      { section: 'waterfalls', key: 'waterfallUpdateFrequency', value: '12' },
-      { section: 'waterfalls', key: 'mediumWaterfallParticleDensity', value: '0.6' },
-      { section: 'waterfalls', key: 'largeWaterfallParticleDensity', value: '0.6' },
-    ]);
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'xaero', 'world-map', 'client.cfg'],
-      { update_notifications: 'false', max_loaded_regions: '150' },
-      { spaced: true },
-    );
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
-      {
-        biome_blending: 'true',
-        update_chunks: 'true',
-        cave_mode_allowed: 'true',
-        map_writing_distance: '10',
-        cave_mode_depth: '20',
-        terrain_slopes: '2',
-        footsteps: 'true',
-        adjust_height_for_short_blocks: 'true',
-        display_flowers: 'true',
-        display_stained_glass: 'true',
-      },
-      { spaced: true },
-    );
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'xaero', 'minimap', 'client.cfg'],
-      { update_notifications: 'false' },
-      { spaced: true },
-    );
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'xaero', 'minimap', 'profiles', 'default.cfg'],
-      {
-        minimap_biome_blending: 'true',
-        minimap_anti_aliasing: isLowThreadCpu ? 'false' : 'true',
-        radar_smooth_dots: 'true',
-        minimap_cave_mode_allowed: 'true',
-        minimap_cave_mode_depth: '20',
-        minimap_terrain_slopes: '2',
-        minimap_display_flowers: 'true',
-        minimap_block_transparency: 'true',
-        minimap_display_stained_glass: 'true',
-        minimap_adjust_height_for_short_blocks: 'true',
-      },
-      { spaced: true },
-    );
-    patchTomlKeys(gameDir, ['config', 'flywheel-client.toml'], [
-      { section: 'flw_backends', key: 'lightSmoothness', value: '"SMOOTH"' },
-    ]);
-    patchTomlKeys(gameDir, ['config', 'sable-client.toml'], [
-      { key: 'sub_level_dynamic_shading', value: 'true' },
-      { key: 'sub_level_water_occlusion', value: 'true' },
-    ]);
-    patchTomlKeys(gameDir, ['config', 'create-client.toml'], [
-      { section: 'client', key: 'fanParticleDensity', value: '0.5' },
-      { section: 'client', key: 'filterItemRenderDistance', value: '10.0' },
-    ]);
-    patchJsonFile(gameDir, ['config', 'entityculling.json'], {
-      tracingDistance: 128,
-      solidLeaves: false,
-    });
-    appliedAreas.push('оптимизированные конфиги модов');
-  } else {
-    // shaders
-    patchOptionsTxt(
-      gameDir,
-      {
-        enableVsync: 'false',
-        maxFps: String(targetMaxFps),
-        renderDistance: '12',
-        simulationDistance: '8',
-        graphicsMode: '1',
-        particles: '0',
-        mipmapLevels: '4',
-      },
-      true,
-    );
-    patchJsonFile(
-      gameDir,
-      ['config', 'sodium-options.json'],
-      {
-        quality: {
-          weather_quality: 'DEFAULT',
-          leaves_quality: 'DEFAULT',
-          enable_vignette: true,
-        },
-        performance: {
-          chunk_builder_threads: 0,
-        },
-      },
-      true,
-    );
-    patchTomlKeys(gameDir, ['config', 'lambdynlights.toml'], [
-      { key: 'mode', value: '"fancy"' },
-      { key: 'chunk_rebuild_scheduler', value: '"culling"' },
-    ]);
-    patchJsonFile(gameDir, ['config', 'particlerain', 'config.json'], {
-      perf: {
-        particleAmount: 1000,
-        particleStormDensity: 1.25,
-        particleDistance: 16,
-        surfaceRange: 80,
-      },
-    });
-    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'general.toml'], [
-      { key: 'particleRenderDistance', value: '5' },
-      { key: 'leavesLandOnGround', value: 'true' },
-      { key: 'dropLandInFluidRipples', value: 'true' },
-    ]);
-    patchTomlKeys(gameDir, ['config', 'subtle_effects', 'environment.toml'], [
-      { section: 'fireflies', key: 'firefliesEnabled', value: 'true' },
-      { section: 'fireflies', key: 'onlyAllowInHabitatBiomes', value: 'true' },
-      { section: 'waterfalls', key: 'waterfallUpdateFrequency', value: '10' },
-      { section: 'waterfalls', key: 'mediumWaterfallParticleDensity', value: '0.8' },
-      { section: 'waterfalls', key: 'largeWaterfallParticleDensity', value: '0.8' },
-    ]);
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'xaero', 'world-map', 'client.cfg'],
-      { update_notifications: 'false', max_loaded_regions: '200' },
-      { spaced: true },
-    );
-    patchKeyEqualsFile(
-      gameDir,
-      ['config', 'xaero', 'world-map', 'profiles', 'default.cfg'],
-      {
-        biome_blending: 'true',
-        update_chunks: 'true',
-        cave_mode_allowed: 'true',
-        map_writing_distance: '12',
-        terrain_slopes: '2',
-        footsteps: 'true',
-        adjust_height_for_short_blocks: 'true',
-        display_flowers: 'true',
-        display_stained_glass: 'true',
-      },
-      { spaced: true },
-    );
-    patchTomlKeys(gameDir, ['config', 'flywheel-client.toml'], [
-      { section: 'flw_backends', key: 'lightSmoothness', value: '"SMOOTH"' },
-    ]);
-    patchTomlKeys(gameDir, ['config', 'sable-client.toml'], [
-      { key: 'sub_level_dynamic_shading', value: 'true' },
-      { key: 'sub_level_water_occlusion', value: 'true' },
-    ]);
-    patchTomlKeys(gameDir, ['config', 'create-client.toml'], [
-      { section: 'client', key: 'fanParticleDensity', value: '0.5' },
-      { section: 'client', key: 'filterItemRenderDistance', value: '10.0' },
-    ]);
-    patchJsonFile(gameDir, ['config', 'entityculling.json'], {
-      tracingDistance: 128,
-      solidLeaves: false,
-    });
-    appliedAreas.push(`options.txt (RD=12, ${targetMaxFps} FPS) + конфиги шейдеров`);
+// Only touch existing TOML keys. Mod versions can add/remove settings and sections.
+// A null field in a restore patch means the key was absent before the preset.
+export function editConfig(rel: string, original: string | null, patch: Values) {
+  const before: Values = {};
+  if (rel.endsWith('.json')) {
+    let data;
+    try {
+      data = JSON.parse(original ?? '{}');
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error();
+    } catch {
+      throw new Error(`Повреждён JSON в ${rel}. Исходный файл сохранён.`);
+    }
+    for (const [key, value] of Object.entries(patch)) {
+      const [section, leaf] = key.split('.');
+      if (!Object.hasOwn(data, section)) data[section] = {};
+      const nested = data[section];
+      if (!nested || typeof nested !== 'object' || Array.isArray(nested) || !leaf) {
+        throw new Error(`Некорректная секция ${section} в ${rel}`);
+      }
+      if (nested[leaf] !== undefined && !['boolean', 'number', 'string'].includes(typeof nested[leaf])) {
+        throw new Error('Некорректное значение ' + key + ' в ' + rel);
+      }
+      before[key] = nested[leaf] ?? null;
+      if (value === null) {
+        delete nested[leaf];
+        if (Object.keys(nested).length === 0) delete data[section];
+      }
+      else nested[leaf] = value;
+    }
+    return { before, text: JSON.stringify(data, null, 2) + '\n' };
   }
+  const toml = rel.endsWith('.toml');
+  const options = rel === 'options.txt';
+  const lines: string[] = [];
+  let section = '';
+  for (const line of original?.split(/\r?\n/) ?? []) {
+    const header = toml && line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/);
+    if (header) section = header[1].trim() + '.';
+    const m = line.match(options ? /^(\s*)([\w.-]+)(:)(.*)$/ : /^(\s*)([\w.-]+)(\s*=\s*)(.*)$/);
+    const key = section + (m?.[2] ?? '');
+    if (!m || !Object.hasOwn(patch, key)) {
+      lines.push(line);
+      continue;
+    }
+    if (Object.hasOwn(before, key)) continue;
+    const comment = toml ? m[4].match(/\s+#.*$/)?.[0] ?? '' : '';
+    before[key] = m[4].slice(0, m[4].length - comment.length);
+    if (patch[key] !== null) lines.push(m[1] + m[2] + m[3] + patch[key] + comment);
+  }
+  while (lines.at(-1) === '') lines.pop();
+  for (const [key, value] of Object.entries(patch)) {
+    if (Object.hasOwn(before, key) || toml) continue;
+    before[key] = null;
+    if (value !== null) lines.push(key + (options ? ':' : rel.endsWith('.cfg') ? ' = ' : '=') + value);
+  }
+  return { before, text: lines.join(original?.includes('\r\n') ? '\r\n' : '\n') + (original?.includes('\r\n') ? '\r\n' : '\n') };
+}
 
-  // Mark baseline migration done so launch won't overwrite the chosen preset
-  const markerPath = assertNoSymlinkSegments(gameDir, [BASELINE_OPT_MARKER]);
-  writeAtomicUtf8(markerPath, `preset=${preset}\nappliedAt=${new Date().toISOString()}\n`);
-  const xaeroWm = assertNoSymlinkSegments(gameDir, ['config', 'xaero', 'world-map', 'profiles', 'default.cfg']);
-  if (fs.existsSync(xaeroWm)) {
-    const xaeroMarkerPath = assertNoSymlinkSegments(gameDir, [XAERO_OPT_MARKER]);
-    writeAtomicUtf8(xaeroMarkerPath, `preset=${preset}\nappliedAt=${new Date().toISOString()}\n`);
+export function applyGraphicsPresetConfigs(gameDir: string, preset: GraphicsPreset, hw: PresetHardwareHints = {}) {
+  const plan = graphicsPlan(preset, hw);
+  const appliedAreas = [];
+  for (const [rel, patch] of Object.entries(plan)) {
+    const file = configPath(gameDir, rel);
+    const original = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    if (original === null && rel !== 'options.txt' && rel !== SODIUM) continue;
+    writeAtomicUtf8(file, editConfig(rel, original, patch).text);
+    appliedAreas.push(rel);
   }
-  if (preset === 'low' && isUltraWeak) {
-    const ultraMarkerPath = assertNoSymlinkSegments(gameDir, [ULTRA_WEAK_OPT_MARKER]);
-    writeAtomicUtf8(
-      ultraMarkerPath,
-      `preset=low\ntotalRamMb=${totalRamMb}\ncpuThreads=${cpuThreads}\nappliedAt=${new Date().toISOString()}\n`,
-    );
-  }
-  if (
-    typeof hw?.displayRefreshHz === 'number' &&
-    Number.isFinite(hw.displayRefreshHz) &&
-    hw.displayRefreshHz >= 30 &&
-    hw.displayRefreshHz <= 480
-  ) {
-    const displayFpsMarkerPath = assertNoSymlinkSegments(gameDir, [DISPLAY_FPS_CAP_MARKER]);
-    writeAtomicUtf8(
-      displayFpsMarkerPath,
-      `preset=${preset}\ndisplayRefreshHz=${Math.round(hw.displayRefreshHz)}\nmaxFps=${targetMaxFps}\nappliedAt=${new Date().toISOString()}\n`,
-    );
-  }
+  if (preset === 'economy') writeAtomicUtf8(configPath(gameDir, ULTRA_WEAK_OPT_MARKER), 'preset=economy\n');
+  if (hw.displayRefreshHz) writeAtomicUtf8(configPath(gameDir, DISPLAY_FPS_CAP_MARKER), 'preset=' + preset + '\n');
+  return { appliedAreas, maxFps: Number(plan['options.txt'].maxFps) };
+}
 
-  return { appliedAreas, maxFps: targetMaxFps };
+// Old installations only. Never force visual map preferences or touch retired mods.
+export function applyBaselineWeakPcTuningOnce(gameDir: string) {
+  const marker = configPath(gameDir, BASELINE_OPT_MARKER);
+  const mapMarker = configPath(gameDir, XAERO_OPT_MARKER);
+  const plan = graphicsPlan('balanced');
+  let changed = false;
+  for (const [stamp, group] of [[marker, [SOUND, RAIN, LIGHT]], [mapMarker, [MAP_CLIENT, MAP]]] as const) {
+    if (fs.existsSync(stamp)) continue;
+    const existing = group.filter(rel => fs.existsSync(configPath(gameDir, rel)));
+    if (!existing.length) continue;
+    for (const rel of existing) {
+      const file = configPath(gameDir, rel);
+      writeAtomicUtf8(file, editConfig(rel, fs.readFileSync(file, 'utf8'), plan[rel]).text);
+    }
+    writeAtomicUtf8(stamp, 'migrated\n');
+    changed = true;
+  }
+  return changed;
 }
 
 /**
  * One-time automatic migration for existing <=8 GiB RAM or <=4-thread CPU hosts that are already
  * on the `low` preset (e.g. upgraded from v1.3.2-v1.3.5): updates RD 8->6, Sodium chunk threads=1,
- * and ensures Xaero/EntityCulling match ultra-weak hardware without requiring a manual button click.
+ * and ensures Xaero match ultra-weak hardware without requiring a manual button click.
  */
 export function applyUltraWeakMigrationOnce(
   gameDir: string,
@@ -923,7 +387,7 @@ export function applyUltraWeakMigrationOnce(
   if (fs.existsSync(markerPath)) {
     return false;
   }
-  applyGraphicsPresetConfigs(gameDir, 'low', {
+  applyGraphicsPresetConfigs(gameDir, 'economy', {
     totalRamMb,
     cpuThreads,
     displayRefreshHz: hw?.displayRefreshHz,

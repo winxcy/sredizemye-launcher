@@ -358,7 +358,6 @@ export function ensureServerEntryName(
   if (list.elemType !== 10) return false;
 
   const targetAddr = hostPort.trim().toLowerCase();
-  const desiredNameLower = desiredName.trim().toLowerCase();
   const legacySet = new Set([
     ...DEFAULT_LEGACY_NAMES,
     ...legacyNames.map((n) => n.trim().toLowerCase()),
@@ -406,12 +405,8 @@ export function ensureServerEntryName(
       continue;
     }
 
-    // If the server IP/port moved (e.g. changed in pack.yaml) and no entry uses the new address yet,
-    // migrate an existing entry matching either a known previous host:port or the server's own name.
-    if (
-      !hasTargetAddr &&
-      (legacyAddrSet.has(addr) || currentNameLower === desiredNameLower || legacySet.has(currentNameLower))
-    ) {
+    // Display names (especially "Minecraft Server") are not unique. Only migrate a known address.
+    if (!hasTargetAddr && legacyAddrSet.has(addr)) {
       ipEntry.tag.value = { text: hostPort.trim() } satisfies NbtStringValue;
       if (!nameEntry) {
         compound.push({

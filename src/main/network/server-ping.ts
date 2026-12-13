@@ -188,15 +188,16 @@ export async function pingMinecraftServer(
         const playersSample = Array.isArray(payload.players?.sample)
           ? payload.players!.sample
               .filter((p) => typeof p?.name === 'string' && p.name.trim().length > 0)
-              .slice(0, 8)
+              .slice(0, 100)
               .map((p) => ({
                 name: p.name!.trim(),
-                id: typeof p.id === 'string' ? p.id : p.name!.trim(),
+                id: typeof p.id === 'string' ? p.id : '',
               }))
           : undefined;
 
         finish({
           online: true,
+          playerCountKnown: Number.isSafeInteger(payload.players?.online) && (payload.players?.online ?? -1) >= 0,
           playersOnline: payload.players?.online ?? 0,
           playersMax: payload.players?.max ?? 0,
           playersSample,

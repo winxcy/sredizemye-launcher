@@ -26,10 +26,10 @@ export const Snowfall = memo(function Snowfall() {
   );
 });
 
-export const SkinLandscape = memo(function SkinLandscape() {
+// Shared by the landscape, the launcher button and the profile illustration.
+export const ForestSymbols = memo(function ForestSymbols() {
   return (
-    <div aria-hidden="true" className="skin-landscape">
-      <svg viewBox="0 0 200 246" shapeRendering="crispEdges" focusable="false">
+    <svg width="0" height="0" aria-hidden="true" className="absolute" focusable="false">
         <defs>
           <g id="pine">
             <path d="M-1 0h2v5h2v4h2v3h-2v3h2v3h2v4h-3v3h2v3h2v3h2v3h-3v-1h-3v1h-3v7h-2v-7h-3v-1h-3v1h-3v-3h2v-3h2v-3h2v-3h-3v-4h2v-3h2v-3h-2v-3h2v-4h2z" />
@@ -66,6 +66,15 @@ export const SkinLandscape = memo(function SkinLandscape() {
           </g>
           <path id="glint" d="M-1-3h2v2h2v2h-2v2h-2v-2h-2v-2h2z" />
         </defs>
+    </svg>
+  );
+});
+
+export const SkinLandscape = memo(function SkinLandscape() {
+  return (
+    <div aria-hidden="true" className="skin-landscape">
+      <svg viewBox="0 0 200 246" shapeRendering="crispEdges" focusable="false">
+
         <g className="stars" fill="#ffe5ae">
           <use href="#glint" x="30" y="66" className="twinkle" />
           <use href="#glint" x="162" y="35" />

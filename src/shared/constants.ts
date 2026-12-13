@@ -92,6 +92,7 @@ export const BUILTIN_USER_PRESERVED: string[] = [
   'screenshots/**',
   'saves/**',
   'schematics/**',
+  'sredizemye-friends-sync.json',
   'sredizemye-perf-telemetry.json',
   'sredizemye-sysload.json',
   '.srz-perf-opt-v1',
@@ -124,6 +125,7 @@ export function createDefaultSettings(totalRamMb: number): LauncherSettings {
     hideToTrayOnLaunch: false,
     quickPlayOnLaunch: false,
     graphicsPreset: 'balanced',
+    graphicsAuto: true,
     timeOfDayBackground: true,
     btTelemetryAutoSend: false,
   };

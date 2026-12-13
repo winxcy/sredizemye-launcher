@@ -315,6 +315,7 @@ export class PackSyncer {
       onProgress?: (progress: LaunchProgress) => void;
     } = {},
   ): Promise<SyncResult> {
+    opts.signal?.throwIfAborted();
     fs.mkdirSync(gameDir, { recursive: true });
     this.recoverJournalIfNeeded(manifest.instanceId, gameDir);
 
@@ -342,12 +343,9 @@ export class PackSyncer {
       }
       const targetAbs = path.join(gameDir, ...entry.path.split('/'));
       ensureInside(gameDir, targetAbs);
-      try {
-        if (fs.lstatSync(targetAbs).isSymbolicLink()) {
-          throw new Error(`Обнаружена символическая ссылка в защищённом пути: ${entry.path}`);
-        }
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      const stat = fs.lstatSync(targetAbs, { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink()) {
+        throw new Error(`Обнаружена символическая ссылка в защищённом пути: ${entry.path}`);
       }
       if (isUserPreservedPath(entry.path, manifest.userPreserved)) {
         throw new Error(`Отклонена попытка записи в защищённый путь: ${entry.path}`);
@@ -355,7 +353,7 @@ export class PackSyncer {
 
       if (entry.policy === 'seed-once') {
         if (seededSet.has(entry.path)) continue;
-        if (fs.existsSync(targetAbs)) {
+        if (stat) {
           // Player already has servers.dat / seed file -> adopt without overwriting!
           seededSet.add(entry.path);
           adoptedSeedCount++;
@@ -365,37 +363,31 @@ export class PackSyncer {
         continue;
       }
 
-      let matchesOnDisk = false;
-      if (fs.existsSync(targetAbs)) {
-        const st = fs.statSync(targetAbs);
-        if (st.size === entry.size) {
-          if (!opts.forceVerify && prevInstalled) {
-            const prevRec = prevFilesByPath.get(entry.path);
-            if (prevRec && prevRec.sha256 === entry.sha256 && prevRec.size === entry.size) {
-              matchesOnDisk = true;
-            }
-          }
-          if (!matchesOnDisk) {
-            hashCandidates.push({ entry, targetAbs });
-            continue;
-          }
-        }
-      }
-
-      if (!matchesOnDisk) {
+      if (!stat || stat.size !== entry.size) {
         neededEntries.push(entry);
+        continue;
+      }
+      const prevRec = prevFilesByPath.get(entry.path);
+      if (opts.forceVerify || prevRec?.sha256 !== entry.sha256 || prevRec.size !== entry.size) {
+        hashCandidates.push({ entry, targetAbs });
       }
     }
 
     // Hash candidate files concurrently (up to 8 parallel streams) instead of serially
     if (hashCandidates.length > 0) {
+      opts.onProgress?.({
+        stage: 'syncing-pack',
+        message: 'Проверка файлов сборки…',
+        percent: -1,
+        cancellable: true,
+      });
       let nextIdx = 0;
       const hashConcurrency = Math.min(8, hashCandidates.length);
       await Promise.all(
         Array.from({ length: hashConcurrency }, async () => {
           while (nextIdx < hashCandidates.length) {
             const item = hashCandidates[nextIdx++];
-            const hash = await sha256File(item.targetAbs);
+            const hash = await sha256File(item.targetAbs, opts.signal);
             if (hash !== item.entry.sha256.toLowerCase()) {
               neededEntries.push(item.entry);
             }
@@ -411,7 +403,7 @@ export class PackSyncer {
       if (toDownloadMap.has(shaKey)) continue;
       const obj = this.objectPath(shaKey);
       if (fs.existsSync(obj) && fs.statSync(obj).size === entry.size) {
-        const actual = await sha256File(obj);
+        const actual = await sha256File(obj, opts.signal);
         if (actual === shaKey) continue;
       }
       toDownloadMap.set(shaKey, entry);
@@ -420,23 +412,23 @@ export class PackSyncer {
 
     // 2. Download missing objects concurrently with coordinated cancellation on first error
     const totalBytes = toDownload.reduce((sum, e) => sum + e.size, 0);
-    const perFileBytes = new Map<string, number>();
+    let sumBytes = 0;
     let completedCount = 0;
     const startTs = Date.now();
     let activeSource = 'Modrinth';
 
     if (toDownload.length > 0) {
       const batchAbort = new AbortController();
-      const onOuterAbort = () => batchAbort.abort();
-      opts.signal?.addEventListener('abort', onOuterAbort, { once: true });
+      const signal = opts.signal ? AbortSignal.any([opts.signal, batchAbort.signal]) : batchAbort.signal;
 
-      const queue = [...toDownload];
-      const concurrency = Math.min(NETWORK_TIMEOUTS.maxConcurrency, queue.length);
+      let nextDownload = 0;
+      const concurrency = Math.min(NETWORK_TIMEOUTS.maxConcurrency, toDownload.length);
       let firstError: unknown = null;
 
       const worker = async () => {
-        while (queue.length > 0 && !batchAbort.signal.aborted) {
-          const entry = queue.shift()!;
+        while (nextDownload < toDownload.length && !signal.aborted) {
+          const entry = toDownload[nextDownload++];
+          let reportedBytes = 0;
           const destObj = this.objectPath(entry.sha256);
           try {
             const { sourceLabel } = await this.net.downloadFile({
@@ -445,12 +437,13 @@ export class PackSyncer {
               expectedSize: entry.size,
               expectedSha256: entry.sha256,
               expectedSha1: entry.sha1,
-              signal: batchAbort.signal,
+              signal,
               onProgress: (dl, _tot, src) => {
-                if (batchAbort.signal.aborted) return;
+                if (signal.aborted) return;
                 activeSource = src;
-                perFileBytes.set(entry.sha256, dl);
-                const sumBytes = Array.from(perFileBytes.values()).reduce((a, b) => a + b, 0);
+                // Mirrors can restart from zero. Count only the delta for this worker.
+                sumBytes += dl - reportedBytes;
+                reportedBytes = dl;
                 const elapsedSec = Math.max((Date.now() - startTs) / 1000, 0.2);
                 const pct = totalBytes > 0 ? Math.min(95, Math.round((sumBytes / totalBytes) * 95)) : 50;
                 opts.onProgress?.({
@@ -468,7 +461,7 @@ export class PackSyncer {
             });
             activeSource = sourceLabel;
             completedCount++;
-            perFileBytes.set(entry.sha256, entry.size);
+            sumBytes += entry.size - reportedBytes;
           } catch (err) {
             if (!firstError) firstError = err;
             batchAbort.abort();
@@ -477,11 +470,7 @@ export class PackSyncer {
         }
       };
 
-      try {
-        await Promise.allSettled(Array.from({ length: concurrency }, () => worker()));
-      } finally {
-        opts.signal?.removeEventListener('abort', onOuterAbort);
-      }
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
       if (opts.signal?.aborted) {
         throw new Error('Синхронизация сборки отменена пользователем');

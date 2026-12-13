@@ -171,7 +171,7 @@ export const LogsDrawer: React.FC<Props> = ({
         aria-modal="true"
         aria-labelledby="logs-drawer-title"
         tabIndex={-1}
-        className="mc-panel w-full max-w-2xl h-full flex flex-col border-y-0 border-r-0"
+        className="mc-panel overflow-hidden w-full max-w-2xl h-full flex flex-col border-y-0 border-r-0"
       >
         <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -228,7 +228,7 @@ export const LogsDrawer: React.FC<Props> = ({
         <div
           role="tablist"
           onKeyDown={handleTabKeyDown}
-          className="px-4 py-2 border-b border-white/[0.07] flex gap-1.5 bg-[#0f1312]"
+          className="px-4 py-2 border-b border-white/[0.07] flex gap-1.5 bg-[#122033]"
         >
           {LOG_TABS.map(([id, label]) => (
             <button
@@ -251,7 +251,7 @@ export const LogsDrawer: React.FC<Props> = ({
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="flex-1 overflow-y-auto p-4 font-mono text-xs leading-relaxed bg-[#0a0d0c] select-text"
+          className="flex-1 overflow-y-auto p-4 font-mono text-xs leading-relaxed bg-[#091421] select-text"
         >
           {filtered.length === 0 ? (
             <div className="text-zinc-400 text-center py-10">{emptyMessage}</div>

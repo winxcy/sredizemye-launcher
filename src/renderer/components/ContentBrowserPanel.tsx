@@ -1,11 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   Check,
   Download,
   ExternalLink,
   Image as ImageIcon,
-  Layers,
+  X,
   Power,
   RefreshCw,
   Search,
@@ -26,7 +25,6 @@ interface Props {
   instanceId: string;
   minecraftVersion: string;
   locked: boolean;
-  onBack: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -48,7 +46,6 @@ export const ContentBrowserPanel: React.FC<Props> = ({
   instanceId,
   minecraftVersion,
   locked,
-  onBack,
   onToast,
 }) => {
   const [kind, setKind] = useState<ContentKind>('shader');
@@ -70,6 +67,8 @@ export const ContentBrowserPanel: React.FC<Props> = ({
   const [busyItems, setBusyItems] = useState<Record<string, boolean>>({});
   const [failedIcons, setFailedIcons] = useState<Record<string, boolean>>({});
 
+  const searchRef = useRef<HTMLInputElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const searchSeqRef = useRef(0);
   const inFlightInstallsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -161,11 +160,12 @@ export const ContentBrowserPanel: React.FC<Props> = ({
     async (offset = 0, append = false) => {
       const targetKey = `${instanceId}:${minecraftVersion}:${kind}:${debouncedQuery}:${sortIndex}`;
       const seq = ++searchSeqRef.current;
+      setSearchError(null);
       if (append) {
         setLoadingMore(true);
       } else {
         setSearching(true);
-        setSearchError(null);
+        scrollRef.current?.scrollTo(0, 0);
       }
 
       try {
@@ -216,12 +216,28 @@ export const ContentBrowserPanel: React.FC<Props> = ({
     }
   }, [viewMode, loadedSearchKey, currentSearchKey, runSearch]);
 
-  const handleKindSwitch = (nextKind: ContentKind) => {
+  const showSection = (nextKind: ContentKind, nextView: ViewMode) => {
+    setViewMode(nextView);
+    scrollRef.current?.scrollTo(0, 0);
+    if (nextView === 'installed') void refreshInstalled();
     if (nextKind === kind) return;
+    // Don't let a late shader response replace a newer texture search, even after switching back.
+    searchSeqRef.current++;
     setKind(nextKind);
+    setLoadedSearchKey('');
+    setQuery('');
+    setDebouncedQuery('');
     setHits([]);
     setTotalHits(0);
     setSearchError(null);
+    setLoadingMore(false);
+    setSearching(false);
+  };
+
+  const clearQuery = () => {
+    setQuery('');
+    setDebouncedQuery('');
+    searchRef.current?.focus();
   };
 
   const setItemBusy = (key: string, val: boolean) => {
@@ -377,92 +393,50 @@ export const ContentBrowserPanel: React.FC<Props> = ({
     kind === 'shader' ? currentInstalledList.find((x) => x.active) ?? null : null;
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#0d1110]">
-      {/* Top Toolbar */}
-      <div className="h-11 px-4 bg-[#111514] border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={onBack}
-            className="mc-btn-matte px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:text-white flex items-center gap-1.5 shrink-0"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Назад
-          </button>
-          <Layers className="w-4 h-4 text-[#64bd86] shrink-0" />
-          <span className="text-xs font-bold text-white truncate">Шейдеры и текстуры</span>
-          <span className="text-[11px] px-2 py-0.5 border text-[#64bd86] bg-[#2f7d4e]/20 border-[#64bd86]/35 shrink-0">
-            MC {installed?.minecraftVersion ?? minecraftVersion} · Modrinth
-          </span>
-        </div>
+    <div className="content-library">
+      <nav aria-label="Шейдеры и текстуры" className="library-nav">
+        {(['shader', 'resourcepack'] as const).map(section => {
+          const shader = section === 'shader';
+          const title = shader ? 'Шейдеры' : 'Текстур-паки';
+          const list = shader ? installed?.shaders : installed?.resourcepacks;
+          return <div key={section} role="group" aria-label={title}>
+            <h2>{shader ? <Sparkles size={17}/> : <ImageIcon size={17}/>}{title}</h2>
+            <button type="button" aria-pressed={kind === section && viewMode === 'catalog'}
+              onClick={() => showSection(section, 'catalog')}>Каталог</button>
+            <button type="button" aria-pressed={kind === section && viewMode === 'installed'}
+              onClick={() => showSection(section, 'installed')}>Установленные <span>{list?.length}</span></button>
+          </div>;
+        })}
+        <small>Minecraft {installed?.minecraftVersion ?? minecraftVersion}</small>
+      </nav>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => handleKindSwitch('shader')}
-            className={`px-2.5 py-1 text-xs font-semibold border transition ${
-              kind === 'shader'
-                ? 'bg-[#2f7d4e]/25 border-[#64bd86]/70 text-white'
-                : 'bg-white/[0.03] border-white/[0.08] text-zinc-300 hover:text-white'
-            }`}
-          >
-            Шейдеры
-          </button>
-          <button
-            type="button"
-            onClick={() => handleKindSwitch('resourcepack')}
-            className={`px-2.5 py-1 text-xs font-semibold border transition ${
-              kind === 'resourcepack'
-                ? 'bg-[#2f7d4e]/25 border-[#64bd86]/70 text-white'
-                : 'bg-white/[0.03] border-white/[0.08] text-zinc-300 hover:text-white'
-            }`}
-          >
-            Текстур-паки
-          </button>
-        </div>
-      </div>
-
-      {/* Subbar: Catalog vs Installed + Search Controls */}
-      <div className="px-5 py-3 bg-[#0f1412] border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setViewMode('catalog')}
-            className={`px-3 py-1.5 text-xs font-semibold border transition ${
-              viewMode === 'catalog'
-                ? 'bg-white/[0.08] border-[#dfaa4c]/60 text-white'
-                : 'bg-transparent border-white/[0.08] text-zinc-300 hover:text-white'
-            }`}
-          >
-            Каталог Modrinth
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setViewMode('installed');
-              refreshInstalled();
-            }}
-            className={`px-3 py-1.5 text-xs font-semibold border transition ${
-              viewMode === 'installed'
-                ? 'bg-white/[0.08] border-[#dfaa4c]/60 text-white'
-                : 'bg-transparent border-white/[0.08] text-zinc-300 hover:text-white'
-            }`}
-          >
-            Установленные ({currentInstalledList.length})
-          </button>
-        </div>
-
+      <div className="library-header">
+        <h2>{kind === 'shader' ? 'Шейдеры' : 'Текстур-паки'}
+          <span>{viewMode === 'catalog' ? 'Modrinth' : 'Установленные'}</span>
+        </h2>
         {viewMode === 'catalog' ? (
           <div className="flex items-center gap-2 flex-1 max-w-md justify-end">
             <div className="relative flex-1 min-w-[160px]">
               <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
+                ref={searchRef}
+                aria-label={kind === 'shader' ? 'Поиск шейдеров' : 'Поиск текстур-паков'}
+                onKeyDown={e => {
+                  if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    if (query) clearQuery();
+                    else e.currentTarget.blur();
+                  }
+                }}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={kind === 'shader' ? 'Поиск шейдеров…' : 'Поиск текстур-паков…'}
-                className="w-full bg-[#0b0e0d] border border-white/[0.12] focus:border-[#64bd86] pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-zinc-500 outline-none"
+                className="w-full bg-[#0b0e0d] border border-white/[0.12] focus:border-[#64bd86] pl-8 pr-8 py-1.5 text-xs text-white placeholder:text-zinc-500 outline-none"
               />
+              {query && <button type="button" className="library-clear" onClick={clearQuery} aria-label="Очистить поиск">
+                <X size={15}/>
+              </button>}
             </div>
             <select
               aria-label="Сортировка"
@@ -510,8 +484,8 @@ export const ContentBrowserPanel: React.FC<Props> = ({
       </div>
 
       {/* Main Scroll Area */}
-      <div className="flex-1 overflow-y-auto p-5">
-        <div className="max-w-3xl mx-auto space-y-3">
+      <div ref={scrollRef} className="library-scroll overflow-y-auto">
+        <div className="mx-auto space-y-3 max-w-[1520px]">
           {locked && (
             <div className="bg-[#1d1510] border-l-2 border-amber-400 px-4 py-2.5 text-xs text-amber-100 flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
@@ -538,7 +512,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
             <div className="bg-[#121915] border-l-2 border-[#64bd86]/70 px-4 py-2.5 text-xs text-zinc-200 flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[#64bd86] shrink-0" />
               <span>
-                Шейдеры уже можно скачивать и выбирать заранее — они заработают в игре, как только администратор добавит Iris в сборку.
+                Можно скачать шейдеры заранее. Для работы в игре нужен Iris в сборке.
               </span>
             </div>
           )}
@@ -558,16 +532,19 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                 </div>
               )}
 
-              {searching && hits.length === 0 ? (
-                <div className="bg-[#111514] border border-white/[0.07] p-8 text-center text-xs text-zinc-400">
+              {loadedSearchKey !== currentSearchKey ? (
+                <div className="library-card border border-white/[0.07] p-8 text-center text-xs text-zinc-400">
                   Загрузка каталога Modrinth…
                 </div>
               ) : hits.length === 0 && !searchError ? (
-                <div className="bg-[#111514] border border-white/[0.07] p-8 text-center text-xs text-zinc-400">
-                  По вашему запросу ничего не найдено для Minecraft {installed?.minecraftVersion ?? minecraftVersion}.
+                <div className="library-card border border-white/[0.07] p-8 text-center text-xs text-zinc-400">
+                  {debouncedQuery
+                    ? <>Ничего не найдено по запросу «{debouncedQuery}». <button type="button" onClick={clearQuery}
+                        className="text-[#83ebcb] underline underline-offset-4">Сбросить поиск</button></>
+                    : <>В каталоге пока нет вариантов для Minecraft {installed?.minecraftVersion ?? minecraftVersion}.</>}
                 </div>
               ) : (
-                <div className="space-y-2.5">
+                <div className="library-grid">
                   {hits.map((hit) => {
                     const installedItem = installedByProjectId.get(hit.projectId);
                     const prog = progressMap[`${kind}:${hit.projectId}`];
@@ -579,9 +556,9 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                     return (
                       <div
                         key={hit.projectId}
-                        className={`bg-[#111514] border p-3.5 flex items-start gap-3.5 transition ${
+                        className={`library-card border p-3.5 flex items-start gap-3.5 transition ${
                           installedItem?.active
-                            ? 'border-[#64bd86]/60 bg-[#131b17]'
+                            ? 'library-active'
                             : 'border-white/[0.08]'
                         }`}
                       >
@@ -724,7 +701,7 @@ export const ContentBrowserPanel: React.FC<Props> = ({
                   })}
 
                   {hits.length < totalHits && loadedSearchKey === currentSearchKey && (
-                    <div className="pt-2 text-center">
+                    <div className="pt-2 text-center col-span-full">
                       <button
                         type="button"
                         disabled={searching || loadingMore}
@@ -739,18 +716,20 @@ export const ContentBrowserPanel: React.FC<Props> = ({
               )}
             </>
           ) : installedError ? (
-            <div className="bg-[#111514] border border-white/[0.07] p-8 text-center text-xs text-zinc-400">
+            <div className="library-card border border-white/[0.07] p-8 text-center text-xs text-zinc-400">
               Не удалось прочитать список установленных файлов.
             </div>
+          ) : !installed ? (
+            <div role="status" className="p-8 text-center text-sm text-zinc-400">Читаем список файлов…</div>
           ) : currentInstalledList.length === 0 ? (
-            <div className="bg-[#111514] border border-white/[0.07] p-8 text-center space-y-3">
+            <div className="library-card border border-white/[0.07] p-8 text-center space-y-3">
               <div className="text-sm font-semibold text-zinc-200">
                 {kind === 'shader'
                   ? 'Шейдеры пока не установлены'
                   : 'Текстур-паки пока не установлены'}
               </div>
               <div className="text-xs text-zinc-400">
-                Откройте каталог Modrinth, чтобы выбрать и установить всё в один клик.
+                Выберите подходящий вариант в каталоге Modrinth.
               </div>
               <button
                 type="button"
@@ -761,14 +740,14 @@ export const ContentBrowserPanel: React.FC<Props> = ({
               </button>
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="library-grid">
               {currentInstalledList.map((item) => {
                 const mutatingFile = Boolean(busyItems[`file:${kind}:${item.filename}`]);
                 return (
                   <div
                     key={item.filename}
-                    className={`bg-[#111514] border p-3.5 flex items-center gap-3.5 transition ${
-                      item.active ? 'border-[#64bd86]/60 bg-[#131b17]' : 'border-white/[0.08]'
+                    className={`library-card border p-3.5 flex items-center gap-3.5 transition ${
+                      item.active ? 'library-active' : 'border-white/[0.08]'
                     }`}
                   >
                     <div className="w-10 h-10 bg-black/40 border border-white/[0.08] flex items-center justify-center shrink-0 overflow-hidden">

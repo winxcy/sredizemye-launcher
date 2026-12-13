@@ -76,12 +76,6 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   });
-  const [docHidden, setDocHidden] = useState<boolean>(
-    typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
-  );
-  const [winBlurred, setWinBlurred] = useState<boolean>(
-    typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? !document.hasFocus() : false,
-  );
   // Resolve static fallback image without re-downloading bundled fortress.jpg from remote
   const desiredImageSrc =
     imageUrl && !isVideoAssetUrl(imageUrl) && !isDefaultFortressImage(imageUrl)
@@ -154,22 +148,7 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  useEffect(() => {
-    if (typeof document === 'undefined' || typeof window === 'undefined') return;
-    const onVis = () => setDocHidden(document.visibilityState === 'hidden');
-    const onBlur = () => setWinBlurred(true);
-    const onFocus = () => setWinBlurred(false);
-    document.addEventListener('visibilitychange', onVis);
-    window.addEventListener('blur', onBlur);
-    window.addEventListener('focus', onFocus);
-    return () => {
-      document.removeEventListener('visibilitychange', onVis);
-      window.removeEventListener('blur', onBlur);
-      window.removeEventListener('focus', onFocus);
-    };
-  }, []);
-
-  const shouldPause = paused || docHidden || winBlurred || reducedMotion || unmountVideo;
+  const shouldPause = paused || reducedMotion || unmountVideo;
 
   const failWebglFallback = useCallback(() => {
     if (upscalerRef.current) {

@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { SkinViewer } from 'skinview3d';
 import { createDefaultRangerSkinDataUrl } from '../utils/minecraft-skin-sprites';
 import { attachAvatarMotion, AvatarMotion } from '../utils/avatar-motion';
+import { createAvatarStage } from '../utils/avatar-stage';
+import { CanvasAvatar } from './CanvasAvatar';
+import { attachHomeAvatar } from '../utils/home-avatar';
 import { prepareEyes } from '../utils/avatar-eyes';
 
 interface Props {
@@ -11,6 +14,7 @@ interface Props {
   width?: number;
   height?: number;
   paused?: boolean;
+  home?: boolean;
   onDoubleClick?: () => void;
 }
 
@@ -80,40 +84,21 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
   width = 180,
   height = 200,
   paused = false,
+  home = false,
   onDoubleClick,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewerRef = useRef<SkinViewer | null>(null);
+  const homeRef = useRef<ReturnType<typeof attachHomeAvatar> | null>(null);
   const skinLoadGenRef = useRef(0);
   const capeLoadGenRef = useRef(0);
   const lastAppliedSkinRef = useRef<string | null>(null);
   const eyesRef = useRef<ReturnType<typeof prepareEyes>>(null);
   const [webglFailed, setWebglFailed] = useState(false);
-  const [docHidden, setDocHidden] = useState<boolean>(
-    typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
-  );
-  const [winBlurred, setWinBlurred] = useState<boolean>(
-    typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? !document.hasFocus() : false,
-  );
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   });
-
-  useEffect(() => {
-    if (typeof document === 'undefined' || typeof window === 'undefined') return;
-    const onVis = () => setDocHidden(document.visibilityState === 'hidden');
-    const onBlur = () => setWinBlurred(true);
-    const onFocus = () => setWinBlurred(false);
-    document.addEventListener('visibilitychange', onVis);
-    window.addEventListener('blur', onBlur);
-    window.addEventListener('focus', onFocus);
-    return () => {
-      document.removeEventListener('visibilitychange', onVis);
-      window.removeEventListener('blur', onBlur);
-      window.removeEventListener('focus', onFocus);
-    };
-  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -123,31 +108,43 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  const effectivePaused = paused || docHidden || winBlurred;
-
   // Create WebGL SkinViewer only on mount or canvas dimension changes
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
+    let created: SkinViewer | undefined;
     try {
       const viewer = new SkinViewer({
         canvas,
         width,
         height,
+        pixelRatio: Math.min(window.devicePixelRatio || 1, home ? 1.25 : 1.5),
+        renderPaused: true,
+        enableControls: !home,
+        zoom: home ? 0.74 : 0.88,
+        fov: home ? 33 : 46,
       });
-      // Cap HiDPI pixel ratio to 1.5x for this small 170x215 sidebar widget to cut Retina/4K GPU load
-      viewer.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-      viewer.zoom = 0.88;
-      viewer.fov = 46;
+      created = viewer;
       viewer.autoRotate = false;
       viewer.controls.enableZoom = false;
       viewer.controls.enablePan = false;
+      const stage = home ? createAvatarStage(viewer) : null;
+      if (stage) {
+        homeRef.current = attachHomeAvatar(viewer, (motion, gaze, reduced) => {
+          eyesRef.current?.(gaze);
+          stage.update(motion, gaze.anger ?? 0, reduced);
+          viewer.render();
+        });
+      }
       viewerRef.current = viewer;
       lastAppliedSkinRef.current = null;
       setWebglFailed(false);
 
       return () => {
+        homeRef.current?.dispose();
+        homeRef.current = null;
+        stage?.dispose();
         eyesRef.current = null;
         skinLoadGenRef.current++;
         capeLoadGenRef.current++;
@@ -156,15 +153,17 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
         viewerRef.current = null;
       };
     } catch {
+      created?.dispose();
       setWebglFailed(true);
       return undefined;
     }
-  }, [width, height]);
+  }, [width, height, home]);
 
   // Use the viewer's own frame clock so gaze, joints and rendering pause together.
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || webglFailed) return;
+    if (home) return;
     if (!reducedMotion) {
       return attachAvatarMotion(viewer, gaze => eyesRef.current?.(gaze));
     }
@@ -174,15 +173,19 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
     const render = () => { if (viewer.controls.enabled) viewer.render(); };
     viewer.controls.addEventListener('change', render);
     return () => viewer.controls.removeEventListener('change', render);
-  }, [reducedMotion, webglFailed, width, height]);
+  }, [reducedMotion, webglFailed, width, height, home]);
 
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || webglFailed) return;
-    viewer.controls.enabled = !effectivePaused;
-    viewer.renderPaused = effectivePaused || reducedMotion;
+    if (home) {
+      homeRef.current?.configure(paused, reducedMotion);
+      return;
+    }
+    viewer.controls.enabled = !paused;
+    viewer.renderPaused = paused || reducedMotion;
     if (viewer.renderPaused) viewer.render();
-  }, [effectivePaused, reducedMotion, webglFailed, width, height]);
+  }, [paused, reducedMotion, webglFailed, width, height, home]);
 
   // Load skin once per unique (src, model) without double-loading on mount
   useEffect(() => {
@@ -203,14 +206,15 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
       viewer.loadSkin(image, { model: model === 'slim' && url !== cachedFallbackSkin ? 'slim' : 'default' });
       eyesRef.current = prepareEyes(viewer);
       lastAppliedSkinRef.current = skinKey;
-      if (viewer.renderPaused) viewer.render();
+      if (home) homeRef.current?.skinLoaded();
+      else if (viewer.renderPaused) viewer.render();
     };
     load(src).catch(() => {
       const fallback = getFallbackSkin();
       if (src !== fallback && fallback) load(fallback).catch(() => {});
     });
     return () => { skinLoadGenRef.current++; };
-  }, [skinDataUrl, model, webglFailed, width, height]);
+  }, [skinDataUrl, model, webglFailed, width, height, home]);
 
   // Load or clear cape independently with its own generation guard
   useEffect(() => {
@@ -218,23 +222,35 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
     if (!viewer || webglFailed) return;
     const gen = ++capeLoadGenRef.current;
     if (capeDataUrl) {
-      viewer
-        .loadCape(capeDataUrl)
-        .then(() => {
-          if (gen !== capeLoadGenRef.current || viewerRef.current !== viewer) return;
-          if (viewer.renderPaused) {
-            viewer.render();
-          }
-        })
-        .catch(() => {});
+      const image = new Image();
+      image.src = capeDataUrl;
+      image.decode().then(() => {
+        if (gen !== capeLoadGenRef.current || viewerRef.current !== viewer) return;
+        viewer.loadCape(image);
+        if (viewer.renderPaused) viewer.render();
+      }).catch(() => {
+        if (gen !== capeLoadGenRef.current || viewerRef.current !== viewer) return;
+        viewer.loadCape(null);
+        if (viewer.renderPaused) viewer.render();
+      });
     } else {
       viewer.loadCape(null);
       if (viewer.renderPaused) {
         viewer.render();
       }
     }
-  }, [capeDataUrl, webglFailed, width, height]);
+  }, [capeDataUrl, webglFailed, width, height, home]);
 
+  if (home && webglFailed) {
+    return <CanvasAvatar src={skinDataUrl} fallback={getFallbackSkin()} model={model} paused={paused} reduced={reducedMotion}/>;
+  }
+  if (home) {
+    return (
+      <canvas ref={canvasRef} className="home-avatar" role="button" tabIndex={paused ? -1 : 0}
+        aria-label={reducedMotion ? 'Персонаж. Нажмите для реакции' : 'Персонаж. Нажмите для реакции или потяните мышью'}
+        aria-disabled={paused}/>
+    );
+  }
   if (webglFailed) {
     return (
       <Fallback2DHead

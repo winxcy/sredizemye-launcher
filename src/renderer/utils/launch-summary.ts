@@ -16,6 +16,10 @@ interface LaunchContext {
   progress: LaunchProgress;
 }
 
+export function isReadyStatus(progress: LaunchProgress) {
+  return progress.stage === 'idle' && ['Готов к запуску', 'Готово', 'Сборка готова к запуску'].includes(progress.message);
+}
+
 export function launchSummary(ctx: LaunchContext) {
   const { firstInstall, signedIn, packBytes, nextVersion, progress } = ctx;
   if (firstInstall && ctx.offline) {
@@ -27,7 +31,7 @@ export function launchSummary(ctx: LaunchContext) {
   else if (nextVersion) action = 'Обновить и играть';
 
   let status = 'Сборка готова к запуску';
-  if (progress.stage === 'error' || (progress.stage === 'idle' && progress.message !== 'Готов к запуску')) {
+  if (progress.stage === 'error' || (progress.stage === 'idle' && !isReadyStatus(progress))) {
     status = progress.message;
   } else if (firstInstall && packBytes === null) {
     status = 'Проверяем доступность сборки…';

@@ -16,7 +16,8 @@ export function LaunchProgressBar({ progress, opening }: { progress: LaunchProgr
   const { detail, source, speedBps, bytesTotal, bytesDownloaded, percent } = progress;
   const message = opening ? 'Открываем Minecraft…' : progress.message;
   const indeterminate = opening || percent < 0;
-  const value = Math.min(100, Math.max(0, percent));
+  const value = Math.round(Math.min(100, Math.max(0, percent)));
+  const eta = remaining(progress);
   const details = [
     opening ? 'Загружаются моды' : detail,
     source && !detail?.includes(source) ? source : null,
@@ -28,15 +29,15 @@ export function LaunchProgressBar({ progress, opening }: { progress: LaunchProgr
   return (
     <div className="flex-1 min-w-0 space-y-2">
       <div className="flex gap-3 items-center text-[13px]">
-        <span role="status" className="font-semibold mr-auto">
+        <span role="status" className="font-semibold mr-auto min-w-0 break-words">
           {message}
         </span>
         {!indeterminate && (
-          <span className="tabular-nums text-[#92d6a7] shrink-0">{remaining(progress) ?? value + '%'}</span>
+          <span className="tabular-nums text-[#92d6a7] shrink-0">{value}%{eta && ' · ' + eta}</span>
         )}
         {details && !opening && (
           <button
-            className="text-zinc-300 hover:text-white inline-flex gap-1 items-center text-xs"
+            className="text-zinc-300 hover:text-white shrink-0 inline-flex gap-1 items-center text-xs"
             type="button"
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}

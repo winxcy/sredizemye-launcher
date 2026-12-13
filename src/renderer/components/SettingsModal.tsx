@@ -1,8 +1,10 @@
+import { GRAPHICS, GRAPHICS_PRESETS, graphicsAutoEnabled, isGraphicsPreset, presetFps, type GraphicsStatus } from '../../shared/graphics';
 import { lightingMode, type LightingMode } from '../utils/lighting';
 import { memoryBudget, presetMemoryMb } from '../../shared/memory';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Play, Monitor, Package, SlidersHorizontal,
   Camera,
   Check,
   Copy,
@@ -19,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import type { GraphicsPreset, LauncherSettings, MirrorMode, WeakPcAdvice } from '../../shared/types';
+import { ForestVignette } from './ForestVignette';
 import { useDialogA11y } from '../hooks/useDialogA11y';
 
 export interface SettingsTechnicalInfo {
@@ -33,9 +36,12 @@ export interface SettingsTechnicalInfo {
   appVersion: string;
 }
 
+
 interface Props {
+  initialSection?: SettingsSection;
   open: boolean;
   onClose: () => void;
+  onOpenShaders: () => void;
   settings: LauncherSettings;
   totalRamMb: number;
   recommendedRamMb: number;
@@ -52,18 +58,14 @@ interface Props {
   onToast: (msg: string) => void;
 }
 
-const SECTIONS = ['Игра', 'Лаунчер', 'Сборка'];
+const SECTIONS = ['Графика', 'Запуск', 'Лаунчер', 'Сборка'] as const;
+export type SettingsSection = typeof SECTIONS[number];
+const icons = { Графика: Monitor, Запуск: Play, Лаунчер: SlidersHorizontal, Сборка: Package };
 
 const MIRROR_OPTIONS: Array<{ id: MirrorMode; label: string; hint: string }> = [
   { id: 'auto', label: 'Авто', hint: 'Выбор по доступности' },
   { id: 'china', label: 'Китай', hint: 'Через BMCLAPI' },
   { id: 'official', label: 'Напрямую', hint: 'С серверов авторов' },
-];
-
-const PRESET_OPTIONS: Array<{ id: GraphicsPreset; label: string; hint: string }> = [
-  { id: 'low', label: 'Слабый ПК', hint: 'Меньше эффектов, без шейдеров' },
-  { id: 'balanced', label: 'Баланс', hint: 'Средняя дальность, без шейдеров' },
-  { id: 'shaders', label: 'Шейдеры', hint: 'Дальний обзор и шейдеры Iris' },
 ];
 
 const DANGEROUS_JVM_FLAG_RE =
@@ -108,6 +110,8 @@ function validateFeedUrl(raw: string): boolean {
 export const SettingsModal: React.FC<Props> = ({
   open,
   onClose,
+  initialSection = 'Графика',
+  onOpenShaders,
   settings,
   totalRamMb,
   recommendedRamMb,
@@ -125,7 +129,8 @@ export const SettingsModal: React.FC<Props> = ({
 }) => {
   const budget = memoryBudget(totalRamMb, recommendedRamMb);
   const maxRamMb = budget.maxMb;
-  const [section, setSection] = useState('Игра');
+  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [discard, setDiscard] = useState(false);
   const initialSnappedRam = Math.min(maxRamMb, Math.max(2048, Math.round(settings.ramMb / 1024) * 1024));
 
   const [ramMb, setRamMb] = useState(initialSnappedRam);
@@ -142,6 +147,22 @@ export const SettingsModal: React.FC<Props> = ({
     Boolean(settings.keepVoiceBridgeOnLaunch),
   );
   const [pendingPreset, setPendingPreset] = useState<GraphicsPreset | null>(null);
+  const [graphicsAuto, setGraphicsAuto] = useState(graphicsAutoEnabled(settings.graphicsAuto));
+  const [createOptimized, setCreateOptimized] = useState(Boolean(settings.createOptimized));
+  const [status, setStatus] = useState<GraphicsStatus | null>(null);
+  const [shader, setShader] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    window.sredizemye.getGraphicsStatus().then(info => {
+      if (cancelled) return;
+      setStatus(info);
+      setShader(info.selectedShader ?? '');
+    }).catch(err => {
+      if (!cancelled) setValidationError(String(err));
+    });
+    return () => { cancelled = true; };
+  }, [open]);
   const graphicsPreset =
     pendingPreset ?? (ramMb !== initialSnappedRam ? 'custom' : (settings.graphicsPreset ?? 'balanced'));
   const [customJvmArgs, setCustomJvmArgs] = useState(settings.customJvmArgs);
@@ -166,6 +187,7 @@ export const SettingsModal: React.FC<Props> = ({
 
   const safeClose = () => {
     if (saving) return;
+    if (isDirty) { setDiscard(value => !value); return; }
     onClose();
   };
 
@@ -177,7 +199,12 @@ export const SettingsModal: React.FC<Props> = ({
   const ramGb = Math.round(clampedRamMb / 1024);
   const maxRamGb = maxRamMb / 1024;
   const ramTooHigh = clampedRamMb > budget.upperMb;
-  const optimalRamText = `Рекомендуем ${budget.label}`;
+  const optimalRamText = isGraphicsPreset(graphicsPreset)
+    ? 'Для режима «' + GRAPHICS[graphicsPreset].label + '» рекомендуем ' + presetMemoryMb(totalRamMb, graphicsPreset) / 1024 + ' ГБ'
+    : 'Рекомендуем ' + budget.label;
+  const needsShader = pendingPreset === 'shaders' && !shader;
+  const createChanged = createOptimized !== Boolean(settings.createOptimized);
+  const autoChanged = graphicsAuto !== graphicsAutoEnabled(settings.graphicsAuto);
 
   const trimmedJvmArgs = customJvmArgs.trim();
   const jvmDangerousError = DANGEROUS_JVM_FLAG_RE.test(trimmedJvmArgs)
@@ -211,11 +238,16 @@ export const SettingsModal: React.FC<Props> = ({
     theme !== lightingMode(settings) ||
     btTelemetryAutoSend !== Boolean(settings.btTelemetryAutoSend) ||
     keepVoiceBridgeOnLaunch !== Boolean(settings.keepVoiceBridgeOnLaunch) ||
-    pendingPreset !== null ||
+    pendingPreset !== null || createChanged || autoChanged ||
     trimmedJvmArgs !== settings.customJvmArgs ||
     feedText.trim() !== settings.feedBaseUrls.join('\n').trim();
 
   const validateBeforeSave = (): boolean => {
+    if (needsShader) {
+      setSection('Графика');
+      setValidationError('Выберите установленный пакет шейдеров.');
+      return false;
+    }
     if (jvmDangerousError) {
       setSection('Сборка');
       setShowAdvanced(true);
@@ -243,6 +275,9 @@ export const SettingsModal: React.FC<Props> = ({
     btTelemetryAutoSend,
     ...(canUseVoiceBridge ? { keepVoiceBridgeOnLaunch } : {}),
     ...(pendingPreset ? { graphicsPreset: pendingPreset } : {}),
+    ...(pendingPreset === 'shaders' ? { shaderChoice: shader } : {}),
+    ...(autoChanged || pendingPreset || ramMb !== initialSnappedRam ? { graphicsAuto } : {}),
+    ...(createChanged ? { createOptimized } : {}),
     verifyBeforeLaunch: true,
     customJvmArgs: trimmedJvmArgs,
     feedBaseUrls: parsedFeedUrls,
@@ -268,7 +303,24 @@ export const SettingsModal: React.FC<Props> = ({
 
   const handlePresetClick = (preset: GraphicsPreset) => {
     setPendingPreset(preset);
+    setGraphicsAuto(false);
     setRamMb(presetMemoryMb(totalRamMb, preset));
+  };
+
+  const restoreGraphics = async () => {
+    if (locked || saving || isDirty) return;
+    setSaving(true);
+    try {
+      await window.sredizemye.restoreGraphics();
+      if (mountedRef.current) {
+        onToast('Предыдущие настройки графики и памяти восстановлены');
+        onClose();
+      }
+    } catch (err) {
+      if (mountedRef.current) setValidationError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (mountedRef.current) setSaving(false);
+    }
   };
 
   const handleRepairClick = async () => {
@@ -345,44 +397,27 @@ export const SettingsModal: React.FC<Props> = ({
         aria-modal="true"
         aria-labelledby="settings-modal-title"
         tabIndex={-1}
-        className="mc-panel w-full settings-panel overflow-hidden max-w-[600px] h-[min(528px,94vh)] flex flex-col relative"
+        className="mc-panel settings-panel relative"
       >
-        {/* Header */}
-        <div className="px-6 pt-4 pb-2 flex items-center justify-between shrink-0">
-          <div>
-            <h2 id="settings-modal-title" className="text-lg font-bold text-white">
-              Настройки
-            </h2>
-            <p className="text-xs text-zinc-400 mt-0.5">Средиземье v{technicalInfo.appVersion}</p>
-          </div>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={safeClose}
-            className="text-zinc-400 hover:text-white disabled:opacity-40 transition p-1"
-            aria-label="Закрыть"
-          >
-            <X className="w-5 h-5" />
+        <nav className="settings-nav" aria-label="Разделы настроек">
+          <h2 id="settings-modal-title">Настройки</h2>
+          {SECTIONS.map(label => {
+            const Icon = icons[label];
+            return <button key={label} type="button" aria-pressed={label === section}
+              onClick={() => { setSection(label); setDiscard(false); }}>
+              <Icon size={17}/>{label}
+            </button>;
+          })}
+          <ForestVignette/>
+          <span className="settings-version">Средиземье · {technicalInfo.appVersion}</span>
+        </nav>
+        <div className="settings-head">
+          <h3>{section === 'Графика' ? 'Графика и память' : section === 'Запуск' ? 'Запуск и загрузка'
+            : section === 'Сборка' ? 'Сборка и сервер' : 'Лаунчер'}</h3>
+          <button type="button" disabled={saving} onClick={safeClose} className="mc-btn-ghost p-1.5" aria-label="Закрыть">
+            <X size={19}/>
           </button>
         </div>
-
-        <nav className="settings-nav" aria-label="Разделы настроек">
-          <span
-            aria-hidden="true"
-            className="settings-indicator"
-            style={{ transform: `translateX(${SECTIONS.indexOf(section) * 100}%)` }}
-          />
-          {SECTIONS.map((label) => (
-            <button
-              key={label}
-              type="button"
-              aria-pressed={label === section}
-              onClick={() => setSection(label)}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
         {/* Scrollable Body */}
         <div key={section} className="settings-body flex-1 overflow-y-auto px-6 py-4 space-y-4">
           {validationError && (
@@ -395,40 +430,8 @@ export const SettingsModal: React.FC<Props> = ({
             </div>
           )}
 
-          {section === 'Игра' && (
+          {section === 'Графика' && (
             <>
-              {/* Launch & Appearance Behavior Toggles */}
-              <div className="space-y-2.5">
-                <label
-                  htmlFor="settings-quick-play"
-                  className="flex items-center gap-2.5 text-[13px] text-zinc-200 cursor-pointer"
-                >
-                  <input
-                    id="settings-quick-play"
-                    type="checkbox"
-                    checked={quickPlayOnLaunch}
-                    onChange={(e) => setQuickPlayOnLaunch(e.target.checked)}
-                    role="switch"
-                    className="settings-switch shrink-0"
-                  />
-                  Сразу заходить на сервер после запуска Minecraft
-                </label>
-
-                <label className="flex items-center justify-between gap-3 text-sm">
-                  Окно лаунчера во время игры
-                  <select
-                    value={windowMode}
-                    onChange={(e) => setWindowMode(e.target.value)}
-                    className="border border-white/15 bg-[#1c2420] py-1.5 px-2 text-[13px]"
-                  >
-                    <option value="open">Оставить открытым</option>
-                    <option value="minimize">Свернуть</option>
-                    <option value="tray">Скрыть в трей</option>
-                  </select>
-                </label>
-              </div>
-              <div className="h-px bg-white/[0.07]" />
-
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <div
@@ -436,45 +439,89 @@ export const SettingsModal: React.FC<Props> = ({
                     className="flex items-center gap-2 text-sm font-semibold text-white"
                   >
                     <Sparkles className="w-4 h-4 text-[#dfaa4c]" />
-                    Графика
+                    Режим графики
                   </div>
-                  {graphicsPreset === 'custom' && (
-                    <span className="text-xs text-zinc-400">Свои настройки</span>
+                  {status?.canRestore && (
+                    <button type="button" disabled={saving || locked || isDirty} onClick={() => void restoreGraphics()}
+                      title={isDirty ? 'Сначала сохраните или отмените изменения' : 'Восстановить графику и память до последнего изменения'}
+                      className="text-xs text-[#95dbaa] hover:underline disabled:opacity-45">
+                      Вернуть предыдущие настройки
+                    </button>
                   )}
                 </div>
-                <div role="group" aria-labelledby="settings-preset-label" className="grid grid-cols-3 gap-2">
-                  {PRESET_OPTIONS.map((opt) => {
-                    const selected = graphicsPreset === opt.id;
-
+                {status?.warning && <p role="alert" className="text-xs text-amber-200 break-words">{status.warning}</p>}
+                <div role="group" aria-labelledby="settings-preset-label" className="grid grid-cols-5 gap-1.5">
+                  {GRAPHICS_PRESETS.map(id => {
+                    const opt = GRAPHICS[id];
+                    const selected = graphicsPreset === id;
                     return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={selected}
-                        disabled={locked || saving}
-                        onClick={() => handlePresetClick(opt.id)}
-                        className={`p-2.5 text-left border transition disabled:opacity-50 ${
-                          selected
-                            ? 'bg-[#2f7d4e]/25 border-[#64bd86]/70 text-white'
-                            : 'bg-white/[0.03] border-white/[0.08] text-zinc-300 hover:bg-white/[0.06]'
-                        }`}
-                      >
-                        <div className="text-xs font-semibold flex items-center justify-between gap-1">
-                          <span className="inline-flex items-center gap-1.5 min-w-0">
-                            <span>{opt.label}</span>
-                            {weakPcAdvice?.recommendedPreset === opt.id && !selected && (
-                              <span className="px-1 py-0.2 text-[9px] font-bold uppercase tracking-wide bg-[#dfaa4c]/20 border border-[#dfaa4c]/50 text-[#f3cf7a]">
-                                Рек.
-                              </span>
-                            )}
-                          </span>
-                          {selected && <Check className="w-3.5 h-3.5 text-[#64bd86] shrink-0" />}
-                        </div>
-                        <div className="text-xs text-zinc-400 mt-0.5 leading-snug">{opt.hint}</div>
+                      <button key={id} type="button" aria-pressed={selected} disabled={locked || saving}
+                        onClick={() => handlePresetClick(id)}
+                        className={`min-w-0 items-center py-2 border transition disabled:opacity-50 ${selected
+                          ? 'bg-[#2f7d4e]/25 border-[#64bd86]/70 text-white'
+                          : 'bg-white/[0.03] border-white/[0.08] text-zinc-300 hover:bg-white/[0.06]'}`}>
+                        <span className="block text-xs font-semibold">{opt.label}</span>
+                        <span className={`block text-[11px] mt-0.5 ${selected ? 'text-[#9ee6b4]' : 'text-zinc-400'}`}>
+                          {opt.distance} чанков
+                        </span>
                       </button>
                     );
                   })}
                 </div>
+                <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+                  {isGraphicsPreset(graphicsPreset) && status ? (
+                    <span>До {presetFps(graphicsPreset, status.cpuThreads, status.displayHz)} FPS · {
+                      graphicsPreset === 'shaders' ? 'Iris' : 'Без шейдеров'
+                    } · {ramGb} ГБ</span>
+                  ) : <span>Свои настройки</span>}
+                  {weakPcAdvice && <span className="text-[#f3cf7a]">Для этого ПК — {GRAPHICS[weakPcAdvice.recommendedPreset].label}</span>}
+                </div>
+                {graphicsPreset === 'shaders' && status && (status.shaders.length ? (
+                  <select aria-label="Пакет шейдеров" value={shader} disabled={locked || saving}
+                    className="w-full border border-white/15 bg-[#1c2420] px-2 py-1.5 text-xs"
+                    onChange={e => { setShader(e.target.value); handlePresetClick('shaders'); }}>
+                    <option disabled value="">Выберите пакет Iris</option>
+                    {status.shaders.map(name => <option key={name} value={name}>{name}</option>)}
+                  </select>
+                ) : (
+                  <div className="text-xs text-amber-200">
+                    Установите пакет в разделе «Шейдеры и текстуры».{' '}
+                    <button type="button" className="underline" disabled={locked || saving}
+                      onClick={() => {
+                        if (isDirty && !window.confirm('Закрыть настройки без сохранения и перейти к выбору шейдеров?')) return;
+                        onOpenShaders();
+                      }}>
+                      Выбрать шейдеры
+                    </button>
+                  </div>
+                ))}
+                {!pendingPreset && status && ((graphicsPreset === 'shaders') !== Boolean(status.activeShader)) && (
+                  <p className="break-words text-xs text-amber-200">
+                    {status.activeShader ? 'В Iris включён ' + status.activeShader : 'В Iris шейдеры выключены.'} Выберите режим заново для синхронизации.
+                  </p>
+                )}
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input type="checkbox" role="switch" checked={graphicsAuto} disabled={locked || saving}
+                    onChange={e => setGraphicsAuto(e.target.checked)} className="settings-switch shrink-0 mt-0.5" />
+                  <span className="text-[13px] text-zinc-200">Автоподбор по FPS
+                    <span className="block text-xs text-zinc-400">
+                      {graphicsAuto && status && !pendingPreset
+                        ? status.decision.reason + (status.decision.shouldApply && status.decision.preset !== graphicsPreset
+                          ? ' При запуске — «' + GRAPHICS[status.decision.preset].label + '».' : '')
+                        : 'Меняет режим и память перед запуском по замерам в игре.'}
+                    </span>
+                  </span>
+                </label>
+                {graphicsAuto && !pendingPreset && status?.lastAdjustment && (
+                  <p className="text-xs text-[#95dbaa] break-words">{status.lastAdjustment}</p>
+                )}
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input type="checkbox" role="switch" checked={createOptimized} disabled={locked || saving}
+                    onChange={e => setCreateOptimized(e.target.checked)} className="settings-switch shrink-0 mt-0.5" />
+                  <span className="text-[13px] text-zinc-200">Оптимизация баз Create
+                    <span className="block text-xs text-zinc-400">Меньше частиц вентиляторов, фильтры видны вблизи, проще освещение.</span>
+                  </span>
+                </label>
                 {locked && (
                   <div className="text-xs text-zinc-400">
                     Графику и память можно изменить после выхода из игры.
@@ -516,7 +563,7 @@ export const SettingsModal: React.FC<Props> = ({
                   value={clampedRamMb}
                   aria-valuetext={`${ramGb} ГБ`}
                   disabled={locked || saving || maxRamMb === 2048}
-                  onChange={(e) => setRamMb(Number(e.target.value))}
+                  onChange={(e) => { setRamMb(Number(e.target.value)); setGraphicsAuto(false); }}
                   className={`w-full cursor-pointer ${ramTooHigh ? 'ram-warning' : ''}`}
                 />
                 <div className="flex justify-between text-xs text-zinc-400">
@@ -587,7 +634,42 @@ export const SettingsModal: React.FC<Props> = ({
                   </label>
                 )}
               </div>
+              </>
+          )}
+          {section === 'Запуск' && (
+            <>
+              {/* Launch & Appearance Behavior Toggles */}
+              <div className="space-y-2.5">
+                <label
+                  htmlFor="settings-quick-play"
+                  className="flex items-center gap-2.5 text-[13px] text-zinc-200 cursor-pointer"
+                >
+                  <input
+                    id="settings-quick-play"
+                    type="checkbox"
+                    checked={quickPlayOnLaunch}
+                    onChange={(e) => setQuickPlayOnLaunch(e.target.checked)}
+                    role="switch"
+                    className="settings-switch shrink-0"
+                  />
+                  Сразу заходить на сервер после запуска Minecraft
+                </label>
+
+                <label className="flex items-center justify-between gap-3 text-sm">
+                  Окно лаунчера во время игры
+                  <select
+                    value={windowMode}
+                    onChange={(e) => setWindowMode(e.target.value)}
+                    className="border border-white/15 bg-[#1c2420] py-1.5 px-2 text-[13px]"
+                  >
+                    <option value="open">Оставить открытым</option>
+                    <option value="minimize">Свернуть</option>
+                    <option value="tray">Скрыть в трей</option>
+                  </select>
+                </label>
+              </div>
               <div className="h-px bg-white/[0.07]" />
+
               {/* Mirror selector */}
               <div className="space-y-2">
                 <div
@@ -630,14 +712,14 @@ export const SettingsModal: React.FC<Props> = ({
               {/* Technical Pack & Server Details */}
               <div className="bg-white/[0.03] px-3.5 py-2.5 space-y-1.5 border-l-2 border-[#dfaa4c]/70">
                 <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[#e9c473]">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[#e9c473] truncate">
                     <Server className="w-3.5 h-3.5" />
-                    Сборка и сервер
+                    {technicalInfo.profileName}
                   </div>
                   <button
                     type="button"
                     onClick={handleCopyIp}
-                    className="mc-btn-matte px-2.5 py-1 text-xs font-mono text-zinc-200 hover:text-white flex items-center gap-1.5"
+                    className="mc-btn-matte max-w-[68%] break-all px-2.5 py-1 text-xs font-mono text-zinc-200 hover:text-white flex items-center gap-1.5"
                     title="Скопировать адрес сервера"
                   >
                     {copiedIp ? (
@@ -649,8 +731,6 @@ export const SettingsModal: React.FC<Props> = ({
                   </button>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-300 font-mono">
-                  <span className="text-white font-sans font-semibold">{technicalInfo.profileName}</span>
-                  <span className="text-zinc-600">·</span>
                   <span>MC {technicalInfo.minecraft}</span>
                   <span className="text-zinc-600">·</span>
                   <span>{technicalInfo.loaderLabel}</span>
@@ -665,7 +745,7 @@ export const SettingsModal: React.FC<Props> = ({
                   {technicalInfo.installedVersion && (
                     <>
                       <span className="text-zinc-600">·</span>
-                      <span className="text-[#64bd86]">v{technicalInfo.installedVersion}</span>
+                      <span className="text-[#64bd86]">Установлена v{technicalInfo.installedVersion}</span>
                     </>
                   )}
                 </div>
@@ -784,23 +864,26 @@ export const SettingsModal: React.FC<Props> = ({
         </div>
 
         {/* Sticky Footer */}
-        <div className="px-6 py-3.5 border-t border-white/[0.08] bg-[#111514] flex justify-end gap-2.5 shrink-0">
+        <div className="settings-footer">
+          {discard && isDirty && <span role="alert" className="text-xs text-amber-200 mr-auto">Закрыть без сохранения?</span>}
+          {discard && isDirty && <button type="button" className="mc-btn-danger px-3 py-2 text-xs"
+            disabled={saving} onClick={onClose}>Не сохранять</button>}
           <button
             type="button"
             disabled={saving}
-            onClick={safeClose}
+            onClick={() => { if (discard) setDiscard(false); else onClose(); }}
             className="mc-btn-matte px-4 py-2 text-[13px] font-semibold text-zinc-200"
           >
-            Отмена
+            {discard && isDirty ? 'Назад' : isDirty ? 'Отмена' : 'Закрыть'}
           </button>
-          <button
+          {isDirty && <button
             type="button"
-            disabled={saving || !isDirty || (locked && Boolean(pendingPreset))}
+            disabled={saving || needsShader || (locked && Boolean(pendingPreset || createChanged || autoChanged))}
             onClick={handleSave}
             className="mc-btn-play px-5 py-2 text-[13px] font-bold text-white"
           >
             {saving ? 'Сохранение…' : 'Сохранить'}
-          </button>
+          </button>}
         </div>
       </div>
     </div>

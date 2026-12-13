@@ -161,6 +161,11 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
             onePercentLowFps: 9.8,
             stutter100ms: 5,
             heapUsedMb: 3800,
+            gcPauseMs: 438,
+            pingMs: 63,
+            serverTps: 17.4,
+            serverMspt: 57.1,
+            serverSamples: 10,
             entityCount: 140,
             particleCount: 820,
             dimension: 'minecraft:overworld',
@@ -188,6 +193,7 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     expect(preview.canUpload).toBe(true);
     expect(preview.hasTelemetry).toBe(true);
     expect(preview.avgFps).toBe(24.5);
+    expect(preview.timeline?.[0]).toMatchObject({ serverTps: 17.4, serverMspt: 57.1, gcPauseMs: 438, pingMs: 63 });
     expect(preview.sparkUrl).toBe('https://spark.lucko.me/PerfCase1');
 
     // Verify Spark activity.json fallback when telemetry & log have no spark URL
@@ -253,6 +259,11 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     expect(md).toContain('# БТ-отчёт производительности СРЕДИЗЕМЬЕ — t0nuki (diag-test-1234)');
     expect(md).toContain('https://spark.lucko.me/PerfCase1');
     expect(md).toContain('1% low: 9.8');
+    expect(md).toContain('3800 | 438 | 63 | 17.4 | 57.1 | 10 |');
+    const older = { ...report.performance!, timeline: preview.timeline?.map(pt => ({
+      ...pt, serverTps: undefined, serverMspt: undefined, serverSamples: undefined,
+    })) };
+    expect(formatDiagReportForAi({ ...report, performance: older })).toContain('Данные тиков сервера недоступны');
 
     const batchMd = formatBatchDiagSummaryForAi([
       {
@@ -647,7 +658,7 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     expect(fs.existsSync(path.join(gameDir, BASELINE_OPT_MARKER))).toBe(true);
     expect(fs.existsSync(path.join(gameDir, XAERO_OPT_MARKER))).toBe(false);
     expect(fs.readFileSync(path.join(gameDir, 'options.txt'), 'utf8')).toContain('renderDistance:16');
-    expect(fs.readFileSync(path.join(gameDir, 'config', 'subtle_effects', 'entities.toml'), 'utf8')).toContain('mobRunning = false');
+    expect(fs.readFileSync(path.join(gameDir, 'config', 'subtle_effects', 'entities.toml'), 'utf8')).toContain('mobRunning = true');
     expect(fs.readFileSync(path.join(gameDir, 'config', 'sound_physics_remastered', 'soundphysics.properties'), 'utf8')).toContain('environment_evaluation_ray_count=16');
     expect(JSON.parse(fs.readFileSync(path.join(gameDir, 'config', 'particlerain', 'config.json'), 'utf8')).perf.particleAmount).toBe(800);
 
@@ -668,7 +679,7 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     );
     expect(applyBaselineWeakPcTuningOnce(gameDir)).toBe(true);
     expect(fs.existsSync(path.join(gameDir, XAERO_OPT_MARKER))).toBe(true);
-    expect(fs.readFileSync(path.join(gameDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'), 'utf8')).toContain('terrain_slopes = 2');
+    expect(fs.readFileSync(path.join(gameDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'), 'utf8')).not.toContain('terrain_slopes');
     expect(fs.readFileSync(path.join(gameDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'), 'utf8')).toContain('biome_blending = true');
     expect(applyBaselineWeakPcTuningOnce(gameDir)).toBe(false);
 
@@ -688,7 +699,11 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
 
     // 3. Direct helper edge cases
     expect(patchOptionsTxt(gameDir, { maxFps: '90' }, false)).toBe(true);
-    expect(patchTomlKeys(gameDir, ['config', 'subtle_effects', 'entities.toml'], [{ section: 'dustClouds', key: 'playerRunning', value: 'true' }])).toBe(true);
+    const untouched = fs.readFileSync(path.join(gameDir, 'config', 'subtle_effects', 'entities.toml'), 'utf8');
+    expect(untouched).toContain('playerRunning = true');
+    expect(untouched).toContain('mobRunning = true');
+    fs.writeFileSync(path.join(gameDir, 'config', 'example.toml'), '[section]\nflag = false\n');
+    expect(patchTomlKeys(gameDir, ['config', 'example.toml'], [{ section: 'section', key: 'flag', value: 'true' }])).toBe(true);
     expect(patchJsonFile(gameDir, ['config', 'sodium-options.json'], { advanced: { cpu_render_ahead_limit: 1 } })).toBe(true);
 
     // 4. Verify NO file under pack/seed-once or pack/managed collides with BUILTIN_USER_PRESERVED!
@@ -758,7 +773,7 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
       cpuCores: 8,
       gpus: [{ name: 'NVIDIA GeForce GTX 1650', vramMb: 4096 }],
     });
-    expect(lowRamPc?.recommendedPreset).toBe('low');
+    expect(lowRamPc?.recommendedPreset).toBe('economy');
     expect(lowRamPc?.reason).toContain('8 ГБ');
 
     // 5. Ultra-entry GT 730 office GPU on 16GB RAM -> triggers weak GPU advice
@@ -826,7 +841,7 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     });
     expect(customGc.gcArgs).toEqual([]);
 
-    // 6. Preset configs: ultra-weak (7885 MB / 4 threads) gets RD 6 + chunk_builder_threads=1 while keeping Fancy + Xaero relief
+    // 6. Preset configs: ultra-weak (7885 MB / 4 threads) gets RD 6 + chunk_builder_threads=1 with fast graphics and original map preferences
     const ultraDir = mkTmpDir('srz-ultra-');
     fs.mkdirSync(path.join(ultraDir, 'config', 'xaero', 'world-map', 'profiles'), { recursive: true });
     fs.mkdirSync(path.join(ultraDir, 'config', 'xaero', 'minimap', 'profiles'), { recursive: true });
@@ -849,14 +864,15 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     const ultraOpts = fs.readFileSync(path.join(ultraDir, 'options.txt'), 'utf8');
     expect(ultraOpts).toContain('renderDistance:6');
     expect(ultraOpts).toContain('simulationDistance:5');
-    expect(ultraOpts).toContain('graphicsMode:1');
+    expect(ultraOpts).toContain('graphicsMode:0');
+    expect(ultraOpts).toContain('maxFps:40');
     expect(ultraOpts).toContain('mipmapLevels:4');
     const ultraSodium = JSON.parse(fs.readFileSync(path.join(ultraDir, 'config', 'sodium-options.json'), 'utf8'));
     expect(ultraSodium.performance.chunk_builder_threads).toBe(1);
     expect(ultraSodium.advanced.cpu_render_ahead_limit).toBe(2);
-    expect(ultraSodium.quality.leaves_quality).toBe('DEFAULT');
+    expect(ultraSodium.quality.leaves_quality).toBe('FAST');
     expect(fs.readFileSync(path.join(ultraDir, 'config', 'xaero', 'world-map', 'profiles', 'default.cfg'), 'utf8')).toContain('terrain_slopes = 2');
-    expect(fs.readFileSync(path.join(ultraDir, 'config', 'xaero', 'minimap', 'profiles', 'default.cfg'), 'utf8')).toContain('minimap_anti_aliasing = false');
+    expect(fs.readFileSync(path.join(ultraDir, 'config', 'xaero', 'minimap', 'profiles', 'default.cfg'), 'utf8')).toContain('minimap_anti_aliasing = true');
 
     // healSodiumRenderAheadLimit heals 1 -> 2 and is idempotent
     patchJsonFile(ultraDir, ['config', 'sodium-options.json'], { advanced: { cpu_render_ahead_limit: 1 } });

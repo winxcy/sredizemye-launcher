@@ -195,7 +195,7 @@ export const ScreenshotGalleryModal: React.FC<Props> = ({
         aria-modal="true"
         aria-labelledby="screenshots-modal-title"
         tabIndex={-1}
-        className="mc-panel w-full max-w-4xl h-[84vh] flex flex-col relative"
+        className="mc-panel overflow-hidden w-[92vw] max-w-6xl h-[86vh] flex flex-col relative"
       >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
@@ -251,7 +251,7 @@ export const ScreenshotGalleryModal: React.FC<Props> = ({
 
         {/* Body */}
         {selectedItem ? (
-          <div className="flex-1 min-h-0 flex flex-col bg-[#0a0d0c]">
+          <div className="flex-1 min-h-0 flex flex-col bg-[#0a1522]">
             <div className="flex-1 min-h-0 relative flex items-center justify-center p-4 overflow-hidden">
               {items.length > 1 && (
                 <button
@@ -323,7 +323,7 @@ export const ScreenshotGalleryModal: React.FC<Props> = ({
             </div>
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto p-5 bg-[#0a0d0c]">
+          <div className="flex-1 overflow-y-auto p-5 bg-[#0a1522]">
             {error && (
               <div className="mb-4 bg-red-950/50 border-l-2 border-red-400 px-4 py-3 text-xs text-red-100 flex items-center justify-between gap-3">
                 <span>{error}</span>
@@ -346,8 +346,7 @@ export const ScreenshotGalleryModal: React.FC<Props> = ({
                 <Camera className="w-8 h-8 text-zinc-500" />
                 <div className="text-sm font-semibold text-zinc-200">Скриншотов пока нет</div>
                 <p className="text-xs text-zinc-400 max-w-sm">
-                  Делайте снимки в игре клавишей <code className="text-[#8ad7a7]">F2</code> — они
-                  сразу появятся здесь для быстрого копирования и просмотра.
+                  Чтобы сохранить снимок, нажмите <code className="text-[#8ad7a7]">F2</code> в игре.
                 </p>
               </div>
             ) : (
