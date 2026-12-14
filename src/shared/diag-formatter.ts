@@ -437,6 +437,9 @@ export function formatDiagReportForAi(
   lines.push(
     `- **Пресет лаунчера:** \`${report.meta.graphicsPreset || 'custom'}\` · **Шейдеры:** \`${perf?.shaderPack || report.meta.activeShader || 'off'}\``,
   );
+  if (Array.isArray(report.meta.graphicsDifferences) && report.meta.graphicsDifferences.length) {
+    lines.push(`- **Свои настройки.** От пресета отличаются ${report.meta.graphicsDifferences.join(', ')}.`);
+  }
   if (report.meta.customJvmArgs) {
     lines.push(`- **Доп. аргументы JVM:** \`${report.meta.customJvmArgs}\``);
   }

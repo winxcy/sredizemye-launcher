@@ -41,6 +41,26 @@ function preferences(settings: Preferences): Preferences {
   return { graphicsPreset, ramMb, graphicsAuto: graphicsAutoEnabled(settings.graphicsAuto), createOptimized };
 }
 
+const fieldNames: Record<string, string> = {
+  ao: 'плавное освещение', enableVsync: 'VSync', maxFps: 'лимит FPS', renderDistance: 'прорисовка', simulationDistance: 'симуляция',
+  entityDistanceScaling: 'дальность сущностей', graphicsMode: 'качество графики', renderClouds: 'облака',
+  particles: 'частицы', entityShadows: 'тени сущностей', mipmapLevels: 'мипмапы', biomeBlendRadius: 'смешивание биомов',
+  map_writing_distance: 'дальность записи карты', max_loaded_regions: 'кэш карты',
+  max_sound_processing_distance: 'дальность обработки звука',
+};
+const modNames: Record<string, string> = {
+  [SODIUM]: 'Sodium', 'config/particlerain/config.json': 'Particle Rain',
+  'config/lambdynlights.toml': 'динамический свет', 'config/create-client.toml': 'Create',
+  'config/sound_physics_remastered/soundphysics.properties': 'Sound Physics',
+  'config/flywheel-client.toml': 'Flywheel', 'config/sable-client.toml': 'Sable',
+};
+
+function sameValue(actual: unknown, expected: unknown) {
+  if (typeof actual !== 'string' || typeof expected !== 'string') return actual === expected;
+  // Minecraft and mods rewrite some decimals (e.g. 1.0 as 1).
+  return actual.trim() === expected || (actual.trim() !== '' && Number(actual) === Number(expected));
+}
+
 export class GraphicsProfile {
   private readonly stateFile: string;
   constructor(
@@ -76,20 +96,76 @@ export class GraphicsProfile {
     }).map(entry => entry.name).sort();
   }
 
+  // Compare only preset-owned settings. Keep the saved preset as the target for reapplying.
+  private inspect(settings: LauncherSettings, current: Applied | undefined, activeShader: string | null) {
+    const preset = settings.graphicsPreset;
+    const differences = new Set<string>();
+    let pauseAuto = preset === 'custom';
+    if (isGraphicsPreset(preset)) {
+      const plan = graphicsPlan(preset, { ...this.hw, createOptimized: settings.createOptimized });
+      for (const [rel, expected] of Object.entries(plan)) {
+        if (current?.pending[rel]) continue;
+        const original = read(configPath(this.root, rel));
+        if (original === null) {
+          if (current && !current.initialPresetPending && (rel === 'options.txt' || rel === SODIUM)) {
+            differences.add(modNames[rel] ?? rel);
+            pauseAuto = true;
+          }
+          continue;
+        }
+        const { before } = editConfig(rel, original, expected);
+        for (const [key, actual] of Object.entries(before)) {
+          if (sameValue(actual, expected[key])) continue;
+          if (actual === null) {
+            // No player value to overwrite. Older profiles can have partial config files.
+            if (current) differences.add(fieldNames[key] ?? modNames[rel] ?? key);
+            continue;
+          }
+          differences.add(fieldNames[key] ?? modNames[rel] ?? key);
+          // Automatic adjustments already preserve VSync and lower frame caps.
+          if (key !== 'enableVsync' && !(key === 'maxFps' && Number(actual) > 0 && Number(actual) < Number(expected[key]))) {
+            pauseAuto = true;
+          }
+        }
+      }
+      if ((preset === 'shaders') !== Boolean(activeShader)) {
+        differences.add('шейдеры Iris');
+        pauseAuto = true;
+      }
+    }
+    return { differences: [...differences], pauseAuto };
+  }
+
   status(settings: LauncherSettings): GraphicsStatus {
     const { current, undo } = this.history();
     const shaders = this.packs();
     const remembered = readActiveShader(this.root, true);
     const active = readActiveShader(this.root);
     const { cpuThreads, displayRefreshHz: displayHz, totalRamMb } = this.hw;
+    const activeShader = active && shaders.includes(active) ? active : null;
+    let differences: string[] = [];
+    let pauseAuto = false;
+    let warning: string | undefined;
+    try {
+      ({ differences, pauseAuto } = this.inspect(settings, current, activeShader));
+    } catch (err) {
+      warning = err instanceof Error ? err.message : 'Не удалось проверить графику.';
+      pauseAuto = true;
+    }
+    const decision = recommendGraphics({
+      current: settings.graphicsPreset, fallback: this.fallback, cpuThreads, displayHz, totalRamMb,
+      perf: readClientPerfTelemetry(this.root), sinceMs: current?.appliedAt,
+      lastAutomaticMs: current?.lastAdjustment ? current.appliedAt : undefined,
+    });
+    if (pauseAuto) {
+      decision.shouldApply = false;
+      decision.reason = warning ? 'Автоподбор приостановлен до исправления конфигурации.'
+        : 'Автоподбор приостановлен, чтобы сохранить ваши настройки. Выберите режим, чтобы продолжить.';
+    }
     return {
-      decision: recommendGraphics({
-        current: settings.graphicsPreset, fallback: this.fallback, cpuThreads, displayHz, totalRamMb,
-        perf: readClientPerfTelemetry(this.root), sinceMs: current?.appliedAt,
-        lastAutomaticMs: current?.lastAdjustment ? current.appliedAt : undefined,
-      }),
+      decision, differences, warning,
       selectedShader: remembered ? (shaders.includes(remembered) ? remembered : null) : shaders.length === 1 ? shaders[0] : null,
-      activeShader: active && shaders.includes(active) ? active : null,
+      activeShader,
       shaders, cpuThreads, displayHz, canRestore: Boolean(undo), lastAdjustment: current?.lastAdjustment,
     };
   }
@@ -185,7 +261,7 @@ export class GraphicsProfile {
       const input = read(configPath(this.root, 'options.txt'));
       const { before } = editConfig('options.txt', input, plan['options.txt']);
       const limit = Number(before.maxFps);
-      if (before.enableVsync === 'true') delete plan['options.txt'].enableVsync;
+      if (String(before.enableVsync).trim() === 'true') delete plan['options.txt'].enableVsync;
       if (limit > 0 && limit < Number(plan['options.txt'].maxFps)) delete plan['options.txt'].maxFps;
     }
     const undo = { previous: old, settings: preferences(previous), values: {}, scope: Object.keys(plan), created: [] };
@@ -238,19 +314,27 @@ export class GraphicsProfile {
       this.apply(settings, { ...settings, graphicsPreset: preset, ramMb: presetMemoryMb(this.hw.totalRamMb, preset) }, save);
       return;
     }
-    if (graphicsAutoEnabled(settings.graphicsAuto)) {
-      const decision = this.status(settings).decision;
-      if (decision.shouldApply) {
-        const preset = decision.preset;
-        this.apply(settings, { ...settings, graphicsPreset: preset, ramMb: presetMemoryMb(this.hw.totalRamMb, preset) },
-          save, { adjustment: GRAPHICS[preset].label + ' · ' + decision.reason });
-        return;
-      }
+    const { decision, warning } = this.status(settings);
+    if (warning) throw new Error(warning);
+    if (graphicsAutoEnabled(settings.graphicsAuto) && decision.shouldApply) {
+      const preset = decision.preset;
+      this.apply(settings, { ...settings, graphicsPreset: preset, ramMb: presetMemoryMb(this.hw.totalRamMb, preset) },
+        save, { adjustment: GRAPHICS[preset].label + ' · ' + decision.reason });
+      return;
     }
     if (!state.current) return this.migrateLegacySeeds(settings);
     const pending = state.current.pending;
     if (Object.keys(pending).length) {
       const ready = Object.fromEntries(Object.entries(pending).filter(([rel]) => fs.existsSync(configPath(this.root, rel))));
+      // A file may first appear after a launcher upgrade. Use today's settings for delayed map and sound edits.
+      if (isGraphicsPreset(settings.graphicsPreset)) {
+        const plan = graphicsPlan(settings.graphicsPreset, this.hw);
+        for (const [rel, patch] of Object.entries(ready)) {
+          for (const key of ['map_writing_distance', 'max_sound_processing_distance']) {
+            if (Object.hasOwn(patch, key) && plan[rel]?.[key] !== undefined) patch[key] = plan[rel][key];
+          }
+        }
+      }
       if (Object.keys(ready).length) {
         state.current.appliedAt = Date.now();
         this.commit(state, ready, () => {});

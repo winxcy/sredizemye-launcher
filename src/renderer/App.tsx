@@ -955,7 +955,7 @@ export const App: React.FC = () => {
                     model={state.account?.skinModel ?? 'classic'}/>
                 </Suspense>
               </div>
-              <WorldBar state={state} newsOpen={newsOpen} setNewsOpen={setNewsOpen}
+              <WorldBar state={state} settingsOpen={Boolean(settingsPage)} newsOpen={newsOpen} setNewsOpen={setNewsOpen}
                 onGraphics={() => setSettingsPage('Графика')} onPack={() => setSettingsPage('Сборка')}
                 onCheck={handleCheckUpdates} checking={checkingUpdates} locked={operationsLocked}/>
             </div>

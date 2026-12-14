@@ -157,7 +157,7 @@ async function audit(root: string) {
   new GraphicsProfile(broken.game, path.join(broken.dataDir, 'state'), weak, 'economy').prepareForLaunch(settings, () => {});
   const rewritten = JSON.parse(fs.readFileSync(brokenFile, 'utf8')).advanced.cpu_render_ahead_limit !== 1;
   assert.equal(defaultPreset.rd, '10');
-  assert.deepEqual({ ...before, map: '8' }, reapplied);
+  assert.deepEqual({ ...before, map: '4' }, reapplied);
   assert.deepEqual(secondLaunch, { ...reapplied, slopes: '0' });
   assert.equal(before.rain, 350);
   assert.equal(before.sound, '12');

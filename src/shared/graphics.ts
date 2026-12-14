@@ -2,7 +2,7 @@ import type { DiagPerformanceSnapshot, GraphicsPreset, GraphicsPresetSetting } f
 
 export const GRAPHICS = {
   economy: { label: 'Экономный', distance: 6, simulation: 5, entities: 0.5 },
-  low: { label: 'Слабый ПК', distance: 8, simulation: 6, entities: 0.75 },
+  low: { label: 'Слабый ПК', distance: 8, simulation: 5, entities: 0.75 },
   balanced: { label: 'Баланс', distance: 10, simulation: 8, entities: 1 },
   quality: { label: 'Качество', distance: 12, simulation: 8, entities: 1 },
   shaders: { label: 'Шейдеры', distance: 10, simulation: 8, entities: 1 },
@@ -50,6 +50,8 @@ export interface GraphicsDecision {
 
 export interface GraphicsStatus {
   decision: GraphicsDecision;
+  /** Localized names of settings that differ from the saved preset. */
+  differences: string[];
   shaders: string[];
   selectedShader: string | null;
   activeShader: string | null;

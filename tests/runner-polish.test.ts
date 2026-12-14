@@ -129,6 +129,8 @@ describe('Personal bests and ranking', () => {
     expect(flash(run)).toMatchObject({ text: '−12 оч. к рекорду', tone: 'blue' });
     run.step(1.1);
     expect(flash(run)).toBeUndefined();
+    // The first step extends the daily route. Keep its gems out of the second score check too.
+    run.items = [];
     run.distance = 95.99;
     run.bonus = 50;
     run.step(1 / 120);

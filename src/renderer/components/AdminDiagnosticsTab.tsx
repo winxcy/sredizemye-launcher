@@ -774,6 +774,11 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
                               selectedDetail.report.meta.activeShader ||
                               'off'}
                           </div>
+                          {Array.isArray(selectedDetail.report.meta.graphicsDifferences) && (
+                            <div className="text-amber-200">
+                              От пресета отличаются {selectedDetail.report.meta.graphicsDifferences.join(', ')}.
+                            </div>
+                          )}
                         </div>
                       </div>
 

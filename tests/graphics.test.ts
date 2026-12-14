@@ -83,9 +83,111 @@ describe('graphics profiles', () => {
       const current = s.read(rel);
       expect(editConfig(rel, current, values).before, rel).toEqual(values);
     }
+    expect(s.profile.status(s.settings()).differences).toEqual([]);
     expect(s.read(map)).toContain('terrain_slopes = 0');
     expect(s.read('options.txt')).toContain('key_key.jump:key.keyboard.p');
     expect(readActiveShader(s.root)).toBe(to === 'shaders' ? 'Свет.zip' : null);
+  });
+
+  it('detects the reported economy mismatch, keeps it on launch, and can reapply and undo', () => {
+    const s = sample('economy');
+    const original = 'enableVsync:true\nrenderDistance:6\nrenderClouds:"true"\nparticles:0\nkey_key.jump:key.keyboard.p\n';
+    s.save({ ...s.settings(), graphicsPreset: 'economy', graphicsAuto: true, ramMb: 3072 });
+    s.write('options.txt', original);
+    s.write(map, 'map_writing_distance = 6\nupdate_chunks = true\n');
+    s.write(PERF_TELEMETRY_FILENAME, JSON.stringify(perf(41, 2)));
+    s.launch();
+    expect(s.read('options.txt')).toBe(original);
+    const status = s.profile.status(s.settings());
+    expect(status.differences).toEqual(['VSync', 'облака', 'частицы', 'дальность записи карты']);
+    expect(status.decision.shouldApply).toBe(false);
+    s.apply('economy');
+    s.launch();
+    expect(s.profile.status(s.settings()).differences).toEqual([]);
+    expect(s.read('options.txt')).toContain('enableVsync:false');
+    expect(s.read('options.txt')).toContain('particles:2');
+    expect(s.read('options.txt')).toContain('renderClouds:"false"');
+    expect(s.read(map)).toBe('map_writing_distance = 3\nupdate_chunks = true\n');
+    s.restore();
+    expect(s.read('options.txt')).toBe(original);
+    expect(s.read(map)).toContain('map_writing_distance = 6');
+    expect(s.profile.status(s.settings()).differences).toContain('облака');
+  });
+
+  it('preserves manual mod changes even when a downshift would otherwise apply', () => {
+    vi.useFakeTimers();
+    const s = sample();
+    s.apply('balanced');
+    vi.advanceTimersByTime(240_000);
+    s.write(PERF_TELEMETRY_FILENAME, JSON.stringify(perf(25)));
+    s.write('options.txt', s.read('options.txt').replace('entityDistanceScaling:1.0', 'entityDistanceScaling:1') + 'lang:ru_ru\n');
+    expect(s.profile.status(s.settings()).decision.shouldApply).toBe(true);
+    const sodium = JSON.parse(s.read(SODIUM));
+    sodium.quality.leaves_quality = 'FAST';
+    const manual = JSON.stringify(sodium);
+    s.write(SODIUM, manual);
+    expect(s.profile.status(s.settings()).differences).toEqual(['Sodium']);
+    s.launch();
+    expect(s.settings().graphicsPreset).toBe('balanced');
+    expect(s.read(SODIUM)).toBe(manual);
+    expect(s.profile.status(s.settings()).decision.shouldApply).toBe(false);
+    s.apply('balanced');
+    expect(s.profile.status(s.settings()).differences).toEqual([]);
+    s.restore();
+    expect(JSON.parse(s.read(SODIUM))).toEqual(sodium);
+  });
+
+  it('keeps Fancy visuals on low while limiting background processing and preserving radar preferences', () => {
+    const s = sample();
+    const sound = 'config/sound_physics_remastered/soundphysics.properties';
+    const minimap = 'config/xaero/minimap/profiles/default.cfg';
+    s.write(sound, 'enabled=true\nmax_sound_processing_distance=128.0\n');
+    s.write(minimap, 'display_radar = true\nminimap_anti_aliasing = false\n');
+    s.write('options.txt', 'ao:false\n');
+    s.apply('low');
+    expect(s.read('options.txt')).toContain('ao:true');
+    expect(s.read('options.txt')).toContain('graphicsMode:1');
+    expect(s.read('options.txt')).toContain('renderDistance:8');
+    expect(s.read('options.txt')).toContain('simulationDistance:5');
+    expect(s.read(sound)).toContain('max_sound_processing_distance=80.0');
+    s.write(map, 'map_writing_distance = -1\n');
+    expect(s.profile.status(s.settings()).differences).toEqual([]);
+    s.launch();
+    expect(s.read(map)).toContain('map_writing_distance = 4');
+    expect(s.read(minimap)).toBe('display_radar = true\nminimap_anti_aliasing = false\n');
+    s.write(map, 'map_writing_distance = 7\n');
+    expect(s.profile.status(s.settings()).differences).toEqual(['дальность записи карты']);
+    s.launch();
+    expect(s.read(map)).toContain('map_writing_distance = 7');
+  });
+
+  it('reports missing options, shader changes and broken configs without rewriting files', () => {
+    const s = sample();
+    s.apply('low');
+    s.write('options.txt', s.read('options.txt').replace('particles:1\n', ''));
+    s.write('shaderpacks/Test.zip', '');
+    setActiveShader(s.root, 'Test.zip');
+    expect(s.profile.status(s.settings()).differences).toEqual(['частицы', 'шейдеры Iris']);
+    s.write(SODIUM, '{broken');
+    expect(s.profile.status(s.settings()).warning).toContain('sodium-options.json');
+    expect(() => s.launch()).toThrow(/sodium-options/);
+    expect(s.read(SODIUM)).toBe('{broken');
+  });
+
+  it('updates deferred values from a prior launcher when a mod file first appears', () => {
+    const s = sample();
+    s.apply('low');
+    const dir = path.join(s.dir, 'state');
+    const file = path.join(dir, fs.readdirSync(dir)[0]);
+    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    state.current.pending[map].map_writing_distance = '8';
+    fs.writeFileSync(file, JSON.stringify(state));
+    s.write(map, 'map_writing_distance = -1\n');
+    s.launch();
+    expect(s.read(map)).toBe('map_writing_distance = 4\n');
+    expect(s.profile.status(s.settings()).differences).toEqual([]);
+    s.restore();
+    expect(s.read(map)).toBe('map_writing_distance = -1\n');
   });
 
   it('handles first launch after sync, completes late files once, and keeps new bindings on undo', () => {
@@ -96,7 +198,7 @@ describe('graphics profiles', () => {
     s.write('options.txt', s.read('options.txt').replace('renderDistance:6', 'renderDistance:7') + 'key_key.jump:key.keyboard.v\nsoundCategory_music:0.0\n');
     s.write(map, 'terrain_slopes = 0\nmap_writing_distance = 14\n');
     s.launch();
-    expect(s.read(map)).toContain('map_writing_distance = 6');
+    expect(s.read(map)).toContain('map_writing_distance = 3');
     expect(s.read('options.txt')).toContain('renderDistance:7');
     s.write(map, 'terrain_slopes = 1\nmap_writing_distance = 9\n');
     s.launch();
@@ -276,11 +378,11 @@ describe('automatic selection and diagnostics', () => {
     expect(s.settings()).toMatchObject({ graphicsAuto: true, graphicsPreset: 'balanced' });
   });
 
-  it('leaves stable custom settings intact when migrating a profile without an auto flag', () => {
+  it.each([25, 60])('keeps custom settings at %i FPS when migrating without an auto flag', fps => {
     const s = sample();
     s.save({ ...s.settings(), graphicsPreset: 'custom', ramMb: 3072, graphicsAuto: undefined });
     s.write('options.txt', 'renderDistance:9\n');
-    s.write(PERF_TELEMETRY_FILENAME, JSON.stringify(perf(60)));
+    s.write(PERF_TELEMETRY_FILENAME, JSON.stringify(perf(fps)));
     s.launch();
     expect(s.settings()).toMatchObject({ graphicsPreset: 'custom', ramMb: 3072 });
     expect(s.read('options.txt')).toBe('renderDistance:9\n');

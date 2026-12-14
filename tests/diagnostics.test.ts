@@ -233,6 +233,7 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     // Inject discrete GPU alongside Intel UHD OpenGL renderer to verify integrated-GPU red flag
     const withHybridGpu: DiagReportPayload = {
       ...report,
+      meta: { ...report.meta, graphicsDifferences: ['облака', 'частицы'] },
       hardware: {
         ...report.hardware,
         gpus: [{ name: 'Intel(R) UHD Graphics 630' }, { name: 'NVIDIA GeForce RTX 3060 Laptop GPU' }],
@@ -259,6 +260,7 @@ describe('BT Diagnostics collector, redaction, AI formatter & uploader', () => {
     expect(md).toContain('# БТ-отчёт производительности СРЕДИЗЕМЬЕ — t0nuki (diag-test-1234)');
     expect(md).toContain('https://spark.lucko.me/PerfCase1');
     expect(md).toContain('1% low: 9.8');
+    expect(md).toContain('От пресета отличаются облака, частицы');
     expect(md).toContain('3800 | 438 | 63 | 17.4 | 57.1 | 10 |');
     const older = { ...report.performance!, timeline: preview.timeline?.map(pt => ({
       ...pt, serverTps: undefined, serverMspt: undefined, serverSamples: undefined,

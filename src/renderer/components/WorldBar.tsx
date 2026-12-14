@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { ChevronRight, RefreshCw } from 'lucide-react';
 import { GRAPHICS, graphicsAutoEnabled, isGraphicsPreset } from '../../shared/graphics';
 import type { AppBootstrapState } from '../../shared/types';
@@ -36,13 +37,22 @@ function Crystal() {
   </svg>;
 }
 
-export function WorldBar({ state, newsOpen, setNewsOpen, onGraphics, onPack, onCheck, checking, locked }: {
-  state: AppBootstrapState; newsOpen: boolean; setNewsOpen: (open: boolean) => void;
+export function WorldBar({ state, newsOpen, setNewsOpen, onGraphics, onPack, onCheck, checking, locked, settingsOpen }: {
+  state: AppBootstrapState; settingsOpen: boolean; newsOpen: boolean; setNewsOpen: (open: boolean) => void;
   onGraphics: () => void; onPack: () => void; onCheck: () => void; checking: boolean; locked: boolean;
 }) {
   const manifest = state.activeManifest;
   const settings = state.settings;
-  const preset = isGraphicsPreset(settings.graphicsPreset) ? GRAPHICS[settings.graphicsPreset].label : 'Свои настройки';
+  const [custom, setCustom] = useState(false);
+  useEffect(() => {
+    if (settingsOpen) return;
+    let cancelled = false;
+    window.sredizemye.getGraphicsStatus().then(status => {
+      if (!cancelled) setCustom(status.differences.length > 0);
+    }).catch(() => { if (!cancelled) setCustom(false); });
+    return () => { cancelled = true; };
+  }, [settingsOpen, state.isGameRunning, manifest?.instanceId, settings.graphicsPreset, settings.createOptimized]);
+  const preset = !custom && isGraphicsPreset(settings.graphicsPreset) ? GRAPHICS[settings.graphicsPreset].label : 'Свои настройки';
   const items = manifest?.changelog?.length ? manifest.changelog : manifest?.announcement ? [manifest.announcement] : [];
   const version = state.installedVersion || manifest?.version;
   const update = state.installedVersion && state.updateDiff?.available ? state.updateDiff.latestVersion : null;
@@ -64,7 +74,7 @@ export function WorldBar({ state, newsOpen, setNewsOpen, onGraphics, onPack, onC
     <button className="world-link" type="button" onClick={onGraphics} aria-haspopup="dialog" title="Графика и память">
       <Crystal/>
       <span><strong>Графика</strong>
-        <small>{preset}{graphicsAutoEnabled(settings.graphicsAuto) ? ' · Авто' : ' · ' + Math.round(settings.ramMb / 1024) + ' ГБ'}</small></span>
+        <small>{preset}{!custom && graphicsAutoEnabled(settings.graphicsAuto) ? ' · Авто' : ' · ' + Math.round(settings.ramMb / 1024) + ' ГБ'}</small></span>
       <ChevronRight/>
     </button>
   </footer>;

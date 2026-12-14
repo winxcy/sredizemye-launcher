@@ -162,9 +162,12 @@ export const SettingsModal: React.FC<Props> = ({
       if (!cancelled) setValidationError(String(err));
     });
     return () => { cancelled = true; };
-  }, [open]);
+  }, [open, locked]);
+  const savedPreset = settings.graphicsPreset;
+  const differences = status?.differences ?? [];
+  const changedPreset = !pendingPreset && differences.length > 0 && isGraphicsPreset(savedPreset) ? savedPreset : null;
   const graphicsPreset =
-    pendingPreset ?? (ramMb !== initialSnappedRam ? 'custom' : (settings.graphicsPreset ?? 'balanced'));
+    pendingPreset ?? (changedPreset || ramMb !== initialSnappedRam ? 'custom' : (savedPreset ?? 'balanced'));
   const [customJvmArgs, setCustomJvmArgs] = useState(settings.customJvmArgs);
   const [feedText, setFeedText] = useState(settings.feedBaseUrls.join('\n'));
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -199,8 +202,9 @@ export const SettingsModal: React.FC<Props> = ({
   const ramGb = Math.round(clampedRamMb / 1024);
   const maxRamGb = maxRamMb / 1024;
   const ramTooHigh = clampedRamMb > budget.upperMb;
-  const optimalRamText = isGraphicsPreset(graphicsPreset)
-    ? 'Для режима «' + GRAPHICS[graphicsPreset].label + '» рекомендуем ' + presetMemoryMb(totalRamMb, graphicsPreset) / 1024 + ' ГБ'
+  const memoryPreset = changedPreset ?? graphicsPreset;
+  const optimalRamText = isGraphicsPreset(memoryPreset)
+    ? 'Для режима «' + GRAPHICS[memoryPreset].label + '» рекомендуем ' + presetMemoryMb(totalRamMb, memoryPreset) / 1024 + ' ГБ'
     : 'Рекомендуем ' + budget.label;
   const needsShader = pendingPreset === 'shaders' && !shader;
   const createChanged = createOptimized !== Boolean(settings.createOptimized);
@@ -476,6 +480,23 @@ export const SettingsModal: React.FC<Props> = ({
                   ) : <span>Свои настройки</span>}
                   {weakPcAdvice && <span className="text-[#f3cf7a]">Для этого ПК — {GRAPHICS[weakPcAdvice.recommendedPreset].label}</span>}
                 </div>
+                {changedPreset && (
+                  <div className="flex items-center gap-3 border-l-2 border-amber-400 bg-amber-950/40 px-3 py-2 text-xs">
+                    <span className="flex-1 text-amber-100">
+                      От режима «{GRAPHICS[changedPreset].label}» отличаются {differences.join(', ')}.
+                    </span>
+                    <button type="button" disabled={locked || saving}
+                      onClick={() => setPendingPreset(changedPreset)}
+                      className="shrink-0 text-[#95dbaa] hover:underline disabled:opacity-45">
+                      Восстановить пресет
+                    </button>
+                  </div>
+                )}
+                {pendingPreset && differences.length > 0 && (
+                  <p role="status" className="text-xs text-[#95dbaa]">
+                    Нажмите «Сохранить», чтобы применить режим «{GRAPHICS[pendingPreset].label}».
+                  </p>
+                )}
                 {graphicsPreset === 'shaders' && status && (status.shaders.length ? (
                   <select aria-label="Пакет шейдеров" value={shader} disabled={locked || saving}
                     className="w-full border border-white/15 bg-[#1c2420] px-2 py-1.5 text-xs"
@@ -495,7 +516,7 @@ export const SettingsModal: React.FC<Props> = ({
                     </button>
                   </div>
                 ))}
-                {!pendingPreset && status && ((graphicsPreset === 'shaders') !== Boolean(status.activeShader)) && (
+                {!changedPreset && !pendingPreset && status && ((graphicsPreset === 'shaders') !== Boolean(status.activeShader)) && (
                   <p className="break-words text-xs text-amber-200">
                     {status.activeShader ? 'В Iris включён ' + status.activeShader : 'В Iris шейдеры выключены.'} Выберите режим заново для синхронизации.
                   </p>
@@ -512,7 +533,7 @@ export const SettingsModal: React.FC<Props> = ({
                     </span>
                   </span>
                 </label>
-                {graphicsAuto && !pendingPreset && status?.lastAdjustment && (
+                {graphicsAuto && !changedPreset && !pendingPreset && status?.lastAdjustment && (
                   <p className="text-xs text-[#95dbaa] break-words">{status.lastAdjustment}</p>
                 )}
                 <label className="flex items-start gap-2.5 cursor-pointer">

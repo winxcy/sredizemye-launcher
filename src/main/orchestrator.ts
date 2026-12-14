@@ -849,7 +849,8 @@ export class LauncherOrchestrator {
   }
 
   getGraphicsStatus() {
-    return { ...this.graphicsProfile().status(this.settings), warning: this.graphicsWarning };
+    const status = this.graphicsProfile().status(this.settings);
+    return { ...status, warning: status.warning ?? this.graphicsWarning };
   }
 
   restoreGraphics() {
@@ -1522,6 +1523,12 @@ export class LauncherOrchestrator {
       liveSystemLoad: this.systemLoadMonitor.getLatestSnapshot(gameDir),
       displayRefreshHz: this.getDisplayRefreshRateHz(),
     });
+    try {
+      const { differences } = this.getGraphicsStatus();
+      if (differences.length) report.meta.graphicsDifferences = differences;
+    } catch {
+      // A broken preset history must not prevent submitting a diagnostic report.
+    }
     return uploadDiagnosticsReport({
       bluemapUrl,
       auth: this.auth,

@@ -230,7 +230,7 @@ export function graphicsPlan(preset: GraphicsPreset, hw: PresetHardwareHints = {
       entityDistanceScaling: spec.entities === 1 ? '1.0' : String(spec.entities),
       graphicsMode: economy ? '0' : '1', renderClouds: economy ? '"false"' : rich ? '"true"' : '"fast"',
       particles: economy ? '2' : lean ? '1' : '0', entityShadows: String(!economy),
-      mipmapLevels: '4', biomeBlendRadius: economy ? '0' : lean ? '1' : '2',
+      ao: 'true', mipmapLevels: '4', biomeBlendRadius: economy ? '0' : lean ? '1' : '2',
     },
     [SODIUM]: {
       'quality.weather_quality': economy ? 'FAST' : 'DEFAULT',
@@ -253,10 +253,11 @@ export function graphicsPlan(preset: GraphicsPreset, hw: PresetHardwareHints = {
     [SOUND]: {
       environment_evaluation_ray_count: lean ? '12' : '16', environment_evaluation_ray_bounces: '2',
       max_occlusion_rays: lean ? '6' : '8', strict_occlusion: String(lean),
-      max_sound_processing_distance: lean ? '96.0' : '128.0',
+      max_sound_processing_distance: economy ? '64.0' : lean ? '80.0' : '128.0',
     },
     [MAP_CLIENT]: { max_loaded_regions: lean ? '100' : rich ? '200' : '150' },
-    [MAP]: { map_writing_distance: String(spec.distance) },
+    // Limit background map writes independently of what the player can see.
+    [MAP]: { map_writing_distance: economy ? '3' : lean ? '4' : String(spec.distance) },
     [FLYWHEEL]: { 'flw_backends.lightSmoothness': base || lean ? '"TRI_LINEAR"' : '"SMOOTH"' },
     'config/sable-client.toml': { sub_level_dynamic_shading: String(!lean), sub_level_water_occlusion: String(!lean) },
     [CREATE]: {

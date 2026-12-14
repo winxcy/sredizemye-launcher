@@ -894,6 +894,7 @@ export interface DiagReportPayload {
     minecraft: string;
     loader: string;
     graphicsPreset: string;
+    graphicsDifferences?: string[];
     customJvmArgs: string;
     activeShader: string;
   };
