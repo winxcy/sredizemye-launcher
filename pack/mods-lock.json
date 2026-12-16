@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-13T09:14:57.661Z",
+  "generatedAt": "2026-12-16T17:30:37.776Z",
   "profiles": {
     "aeronautics-s1": [
       {
@@ -235,6 +235,16 @@
         ]
       },
       {
+        "path": "mods/folio-1.21.1-neoforge-0.6.5-simple.jar",
+        "policy": "managed",
+        "size": 275507,
+        "sha256": "3b76d4b9cc3c3c34ad55e1b197921d402babd3a530d34804ee92e5378e28d6a2",
+        "sha1": "d7f7a5e7b6067cc4e639840bdaca3480ee1a249d",
+        "urls": [
+          "https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/folio-1.21.1-neoforge-0.6.5-simple.jar"
+        ]
+      },
+      {
         "path": "mods/framework-neoforge-1.21.1-0.13.11.jar",
         "policy": "managed",
         "size": 387334,
@@ -363,6 +373,16 @@
         "sha1": "ea5ea2c826af8d8d4682d6cd867acb8e8ea983e7",
         "urls": [
           "https://cdn.modrinth.com/data/51shyZVL/versions/ucyxnpWe/moreculling-neoforge-1.21.1-1.0.11.jar"
+        ]
+      },
+      {
+        "path": "mods/nastolki-1.2.0-neoforge-1.21.1.jar",
+        "policy": "managed",
+        "size": 58451,
+        "sha256": "0fef0bdad7caaaf821ae1315f5c22fc4e838e7d211f0e02daa7bbd5920fd8fc7",
+        "sha1": "9d41fa29d5da2115585d8e6a5779bbf4f7a7f095",
+        "urls": [
+          "https://github.com/winxcy/sredizemye-launcher/releases/download/pack-assets/nastolki-1.2.0-neoforge-1.21.1.jar"
         ]
       },
       {
