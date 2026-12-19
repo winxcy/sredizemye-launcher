@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   AdminBridgeState,
   AdminPublishRequest,
@@ -12,7 +12,6 @@ import type {
   GraphicsPreset,
   LauncherSettings,
   LaunchProgress,
-  LogEntry,
   LoginRequest,
   MapViewBounds,
   MapViewState,
@@ -31,9 +30,8 @@ const api: SredizemyeApi = {
   selectProfile: (profileId: string) => ipcRenderer.invoke('launcher:selectProfile', profileId),
   checkForUpdates: () => ipcRenderer.invoke('launcher:checkForUpdates'),
   runnerBoard: (replay) => ipcRenderer.invoke('launcher:runnerBoard', replay),
-  getFriends: () => ipcRenderer.invoke('launcher:getFriends'),
   pingServer: () => ipcRenderer.invoke('launcher:pingServer'),
-  play: () => ipcRenderer.invoke('launcher:play'),
+  play: (destination) => ipcRenderer.invoke('launcher:play', destination),
   cancelLaunch: () => ipcRenderer.invoke('launcher:cancelLaunch'),
   killGame: () => ipcRenderer.invoke('launcher:killGame'),
   clearCrash: () => ipcRenderer.invoke('launcher:clearCrash'),
@@ -44,10 +42,21 @@ const api: SredizemyeApi = {
   applyGraphicsPreset: (preset: GraphicsPreset) =>
     ipcRenderer.invoke('launcher:applyGraphicsPreset', preset),
   listScreenshots: (profileId?: string) => ipcRenderer.invoke('launcher:listScreenshots', profileId),
-  copyScreenshotToClipboard: (filename: string, profileId?: string) =>
-    ipcRenderer.invoke('launcher:copyScreenshotToClipboard', filename, profileId),
-  openScreenshot: (filename: string, profileId?: string) =>
-    ipcRenderer.invoke('launcher:openScreenshot', filename, profileId),
+  screenshotBytes: (item, variant, profileId) => ipcRenderer.invoke('launcher:screenshotBytes', item, variant, profileId),
+  showScreenshot: (item, profileId) => ipcRenderer.invoke('launcher:showScreenshot', item, profileId),
+  dragScreenshots: (items, profileId) => ipcRenderer.invoke('launcher:dragScreenshots', items, profileId),
+  transferScreenshots: (mode, items, profileId) => ipcRenderer.invoke('launcher:transferScreenshots', mode, items, profileId),
+  importDroppedScreenshots: (files, profileId) => {
+    // Only native drop events supply File objects backed by real files. Page
+    // code never supplies a path to the import handler or reads a local path.
+    const paths = files.map(file => webUtils.getPathForFile(file)).filter(Boolean);
+    if (!paths.length) return Promise.reject(new Error('Перетащите файлы из папки на компьютере'));
+    return ipcRenderer.invoke('launcher:importDroppedScreenshots', paths, profileId);
+  },
+  copyScreenshotToClipboard: (item, profileId) =>
+    ipcRenderer.invoke('launcher:copyScreenshotToClipboard', item, profileId),
+  openScreenshot: (item, profileId) =>
+    ipcRenderer.invoke('launcher:openScreenshot', item, profileId),
   repairPack: () => ipcRenderer.invoke('launcher:repairPack'),
   applyLauncherUpdate: () => ipcRenderer.invoke('launcher:applyLauncherUpdate'),
   exportDiagnostics: () => ipcRenderer.invoke('launcher:exportDiagnostics'),
@@ -56,7 +65,7 @@ const api: SredizemyeApi = {
     ipcRenderer.invoke('launcher:submitDiagnosticsReport', req),
   openExternal: (url: string) => ipcRenderer.invoke('launcher:openExternal', url),
   openInstanceFolder: () => ipcRenderer.invoke('launcher:openInstanceFolder'),
-  openScreenshotsFolder: () => ipcRenderer.invoke('launcher:openScreenshotsFolder'),
+  openScreenshotsFolder: (profileId) => ipcRenderer.invoke('launcher:openScreenshotsFolder', profileId),
   contentSearch: (req: ModrinthSearchRequest) => ipcRenderer.invoke('launcher:contentSearch', req),
   contentListInstalled: () => ipcRenderer.invoke('launcher:contentListInstalled'),
   contentInstall: (req: { kind: ContentKind; projectId: string; expectedInstanceId?: string }) =>
@@ -143,7 +152,7 @@ const api: SredizemyeApi = {
     ipcRenderer.invoke('launcher:adminDeleteDiagReport', id, expectedProfileId),
   adminSaveDiagFile: (opts: { filename: string; content: string; format: 'md' | 'json' }) =>
     ipcRenderer.invoke('launcher:adminSaveDiagFile', opts),
-  getRecentLogs: () => ipcRenderer.invoke('launcher:getRecentLogs'),
+  getRecentLogs: (after) => ipcRenderer.invoke('launcher:getRecentLogs', after),
   windowMinimize: () => ipcRenderer.invoke('window:minimize'),
   windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
   getWindowMaximized: () => ipcRenderer.invoke('window:isMaximized'),
@@ -157,11 +166,6 @@ const api: SredizemyeApi = {
     const handler = (_ev: Electron.IpcRendererEvent, data: LaunchProgress) => cb(data);
     ipcRenderer.on('launcher:progress', handler);
     return () => ipcRenderer.removeListener('launcher:progress', handler);
-  },
-  onLog: (cb: (entry: LogEntry) => void) => {
-    const handler = (_ev: Electron.IpcRendererEvent, data: LogEntry) => cb(data);
-    ipcRenderer.on('launcher:log', handler);
-    return () => ipcRenderer.removeListener('launcher:log', handler);
   },
   onStateChanged: (cb: (state: AppBootstrapState) => void) => {
     const handler = (_ev: Electron.IpcRendererEvent, data: AppBootstrapState) => cb(data);

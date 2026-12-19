@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { DownloadRate } from '../../shared/download-rate';
 import path from 'path';
 import crypto from 'crypto';
 import type { LaunchProgress, PackFileEntry, PackManifest } from '../../shared/types';
@@ -382,12 +383,19 @@ export class PackSyncer {
         cancellable: true,
       });
       let nextIdx = 0;
+      let verified = 0;
       const hashConcurrency = Math.min(8, hashCandidates.length);
       await Promise.all(
         Array.from({ length: hashConcurrency }, async () => {
           while (nextIdx < hashCandidates.length) {
             const item = hashCandidates[nextIdx++];
             const hash = await sha256File(item.targetAbs, opts.signal);
+            verified++;
+            opts.onProgress?.({
+              stage: 'syncing-pack', message: `Проверка файлов (${verified}/${hashCandidates.length})`,
+              detail: path.basename(item.entry.path), percent: Math.floor(verified * 100 / hashCandidates.length),
+              cancellable: true,
+            });
             if (hash !== item.entry.sha256.toLowerCase()) {
               neededEntries.push(item.entry);
             }
@@ -414,7 +422,7 @@ export class PackSyncer {
     const totalBytes = toDownload.reduce((sum, e) => sum + e.size, 0);
     let sumBytes = 0;
     let completedCount = 0;
-    const startTs = Date.now();
+    const rate = new DownloadRate();
     let activeSource = 'Modrinth';
 
     if (toDownload.length > 0) {
@@ -438,22 +446,21 @@ export class PackSyncer {
               expectedSha256: entry.sha256,
               expectedSha1: entry.sha1,
               signal,
-              onProgress: (dl, _tot, src) => {
+              onProgress: (dl, _tot, src, received) => {
                 if (signal.aborted) return;
                 activeSource = src;
                 // Mirrors can restart from zero. Count only the delta for this worker.
                 sumBytes += dl - reportedBytes;
                 reportedBytes = dl;
-                const elapsedSec = Math.max((Date.now() - startTs) / 1000, 0.2);
-                const pct = totalBytes > 0 ? Math.min(95, Math.round((sumBytes / totalBytes) * 95)) : 50;
+                const pct = totalBytes > 0 ? Math.min(99, Math.floor((sumBytes / totalBytes) * 100)) : -1;
                 opts.onProgress?.({
                   stage: 'syncing-pack',
-                  message: `Загрузка модов (${completedCount}/${toDownload.length})`,
+                  message: `Загрузка файлов сборки (${completedCount}/${toDownload.length})`,
                   detail: `${path.basename(entry.path)} · ${src}`,
                   percent: pct,
                   bytesDownloaded: sumBytes,
                   bytesTotal: totalBytes,
-                  speedBps: sumBytes / elapsedSec,
+                  speedBps: rate.record(received),
                   source: src,
                   cancellable: true,
                 });
@@ -523,7 +530,7 @@ export class PackSyncer {
         stage: 'syncing-pack',
         message: 'Применение обновления сборки…',
         detail: `${neededEntries.length} обновить, ${pathsToDelete.length} удалить`,
-        percent: 96,
+        percent: -1,
         source: activeSource,
         cancellable: false,
       });

@@ -82,9 +82,9 @@ export function Standings({ day, player, replay, score, over }: Props) {
     }
   }, [daily, friends, board, query]);
 
-  return <section className="run-board" aria-label="Рейтинг игроков">
+  return <section className="run-board" aria-label="Рейтинг забегов">
     <header>
-      <Trophy size={21} color="#ffda76"/><h3>Рейтинг игроков</h3>
+      <Trophy size={21} color="#ffda76"/><h3>Рейтинг забегов</h3>
       <button type="button" title="Только друзья и я" aria-label="Только друзья и я" aria-pressed={friends}
         onClick={() => setFriends(!friends)}><Users size={17}/>Друзья</button>
       <button type="button" aria-label="Обновить рейтинг" title="Обновить рейтинг" disabled={loading} aria-busy={loading}
@@ -96,7 +96,7 @@ export function Standings({ day, player, replay, score, over }: Props) {
     </div>
     {board && <div className="run-find">
       <Search size={16}/>
-      <input value={query} aria-label="Поиск игрока" placeholder="Найти игрока" maxLength={32}
+      <input value={query} aria-label="Поиск игрока" placeholder="Найти друга или себя" maxLength={32}
         autoComplete="off" spellCheck={false} onChange={event => setQuery(event.target.value)}/>
       {query && <button type="button" aria-label="Очистить поиск" onClick={() => setQuery('')}><X size={14}/></button>}
     </div>}
@@ -109,7 +109,7 @@ export function Standings({ day, player, replay, score, over }: Props) {
         <b>{points(row.score)}</b>
       </li>)}
       {!visible.length && <li className="run-empty">
-        {loading ? 'Загружаем результаты…' : error || (query.trim() ? 'Такого игрока в списке нет.' : friends
+        {loading ? 'Загружаем результаты…' : error || (query.trim() ? 'Среди друзей и своих результатов совпадений нет.' : friends
           ? board?.hasFriends ? 'У друзей пока нет результатов.' : 'Войди на сервер с TAB, чтобы загрузить список друзей.'
           : daily ? 'Кто первым пройдёт сегодняшние 400 м?' : 'Пока нет результатов. Займи первое место!')}
       </li>}

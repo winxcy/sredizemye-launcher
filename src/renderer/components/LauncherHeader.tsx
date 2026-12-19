@@ -4,8 +4,8 @@ import { isAdminAccount, isVoiceBridgeAllowedAccount } from '../../shared/consta
 import logo from '../assets/logo.png';
 import { PlayerHeadAvatar } from './PlayerHeadAvatar';
 
-export type Workspace = 'home' | 'content' | 'map' | 'voice' | 'admin';
-export type QuickPanel = 'profile' | 'help' | 'launch' | 'notices';
+export type Workspace = 'home' | 'gallery' | 'content' | 'map' | 'voice' | 'admin';
+export type QuickPanel = 'changes' | 'session' | 'profile' | 'help' | 'notices';
 
 interface Props {
   isMac: boolean;
@@ -13,9 +13,7 @@ interface Props {
   workspace: Workspace;
   account: AccountProfile | null;
   hasMap: boolean;
-  gallery: boolean;
   navigate: (page: Workspace) => void;
-  showGallery: () => void;
   showSettings: () => void;
   showAccount: () => void;
   showHelp: () => void;
@@ -47,34 +45,34 @@ function WorldGlyph({ name }: { name: 'map' | 'packs' | 'photos' }) {
 }
 
 export function LauncherHeader({
-  isMac, maximized, workspace, account, hasMap, gallery, navigate, showGallery, showSettings, showAccount, showHelp, toggleMaximize,
+  isMac, maximized, workspace, account, hasMap, navigate, showSettings, showAccount, showHelp, toggleMaximize,
 }: Props) {
   const admin = isAdminAccount(account);
   const canUseVoice = isVoiceBridgeAllowedAccount(account);
   return (
     <header className="topbar drag-region" data-mac={isMac} data-home={workspace === 'home'}>
       <nav aria-label="Основная навигация" className="main-links">
-        <button className="home-link" aria-current={workspace === 'home' && !gallery ? 'page' : undefined}
+        <button className="home-link" aria-current={workspace === 'home' ? 'page' : undefined}
           type="button" onClick={() => navigate('home')}>
           <img src={logo} alt="" draggable={false} width="32" height="32" />
           Главная
         </button>
-        {hasMap && <button type="button" aria-current={workspace === 'map' && !gallery ? 'page' : undefined} onClick={() => navigate('map')}>
+        {hasMap && <button type="button" aria-current={workspace === 'map' ? 'page' : undefined} onClick={() => navigate('map')}>
           <WorldGlyph name="map"/>Карта мира
         </button>}
-        <button type="button" aria-current={workspace === 'content' && !gallery ? 'page' : undefined} onClick={() => navigate('content')}>
+        <button type="button" aria-current={workspace === 'content' ? 'page' : undefined} onClick={() => navigate('content')}>
           <WorldGlyph name="packs"/>Шейдеры и текстуры
         </button>
-        <button type="button" aria-haspopup="dialog" aria-expanded={gallery} onClick={showGallery} title="Галерея скриншотов">
+        <button type="button" aria-current={workspace === 'gallery' ? 'page' : undefined} onClick={() => navigate('gallery')} title="Галерея скриншотов">
           <WorldGlyph name="photos"/>Галерея
         </button>
       </nav>
       <div className="drag-space" aria-hidden="true" />
       <div className="tools" data-extra={admin && canUseVoice}>
         {canUseVoice && <button type="button" onClick={() => navigate('voice')}
-          aria-current={workspace === 'voice' && !gallery ? 'page' : undefined} aria-label="Голосовой чат" title="Голосовой чат"><Headphones/></button>}
+          aria-current={workspace === 'voice' ? 'page' : undefined} aria-label="Голосовой чат" title="Голосовой чат"><Headphones/></button>}
         {admin && <button type="button" onClick={() => navigate('admin')}
-          aria-current={workspace === 'admin' && !gallery ? 'page' : undefined} aria-label="Админ-панель" title="Админ-панель"><Shield/></button>}
+          aria-current={workspace === 'admin' ? 'page' : undefined} aria-label="Админ-панель" title="Админ-панель"><Shield/></button>}
         <button type="button" onClick={showHelp} aria-haspopup="dialog" aria-label="Помощь" title="Помощь, журнал и обновления"><CircleHelp/></button>
         <button type="button" onClick={showSettings} aria-haspopup="dialog" aria-label="Настройки" title="Настройки"><Settings/></button>
         <span className="divider" />

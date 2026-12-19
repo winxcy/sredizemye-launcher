@@ -45,7 +45,7 @@ export function WorldBar({ state, newsOpen, setNewsOpen, onGraphics, onPack, onC
   const settings = state.settings;
   const [custom, setCustom] = useState(false);
   useEffect(() => {
-    if (settingsOpen) return;
+    if (settingsOpen || state.isGameRunning) return;
     let cancelled = false;
     window.sredizemye.getGraphicsStatus().then(status => {
       if (!cancelled) setCustom(status.differences.length > 0);
@@ -68,7 +68,7 @@ export function WorldBar({ state, newsOpen, setNewsOpen, onGraphics, onPack, onC
     <button className="world-link" type="button" onClick={onPack} aria-haspopup="dialog" title="Версии, адрес сервера и восстановление">
       <SnowBlock/>
       <span><strong>{version ? 'Сборка ' + version : 'Сборка'}</strong>
-        <small>{update ? 'Доступна версия ' + update : manifest ? 'Minecraft ' + manifest.minecraft : 'Версии и файлы'}</small></span>
+        <small>{update ? 'Доступна ' + update : manifest ? 'Minecraft ' + manifest.minecraft : 'Версии и файлы'}</small></span>
       <ChevronRight/>
     </button>
     <button className="world-link" type="button" onClick={onGraphics} aria-haspopup="dialog" title="Графика и память">

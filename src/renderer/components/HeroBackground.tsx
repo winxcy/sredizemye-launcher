@@ -261,6 +261,8 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
     let frameDurationSec = 1 / 24;
     let hasVfcTiming = false;
     let pushCount = 0;
+    let presentedFrame = -1;
+    let presentedPos = -1;
     let lastPushTs = typeof performance !== 'undefined' ? performance.now() : 0;
     let lastRafTs: number | null = null;
     const pll: PllClockState = { displayPos: 0, initialized: false };
@@ -329,11 +331,19 @@ export const HeroBackground: React.FC<HeroBackgroundProps> = React.memo(({
             relPos = stepPllDisplayPos(pll, dtSec, pushCount, elapsedSincePushSec, frameDurationSec);
           }
           lastRafTs = ts;
-          const status = upscaler.present(relPos, enableInterp);
-          if (status === 'fatal') {
-            cancelled = true;
-            failWebglFallback();
-            return;
+          // A stalled decoder or a high-rate clip can produce several identical
+          // display ticks. Leave the last canvas intact until the image changes.
+          if (presentedFrame !== pushCount || relPos !== presentedPos) {
+            const status = upscaler.present(relPos, enableInterp);
+            if (status === 'fatal') {
+              cancelled = true;
+              failWebglFallback();
+              return;
+            }
+            if (status === 'ok') {
+              presentedFrame = pushCount;
+              presentedPos = relPos;
+            }
           }
         }
       }

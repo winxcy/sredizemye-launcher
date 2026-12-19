@@ -6,6 +6,7 @@ import type {
   ChannelProfileRef,
   EngineLock,
   PackManifest,
+  PackChange,
   PackUpdateDiff,
 } from '../../shared/types';
 import { BUILTIN_USER_PRESERVED } from '../../shared/constants';
@@ -190,43 +191,25 @@ export function computePackDiff(
     };
   }
 
-  const prevMods = new Map(
-    installed.files.filter((f) => f.path.startsWith('mods/')).map((f) => [f.path, f.sha256]),
-  );
-  const nextMods = new Map(
-    latest.files.filter((f) => f.path.startsWith('mods/')).map((f) => [f.path, f.sha256]),
-  );
-
-  const addedMods: string[] = [];
-  const removedMods: string[] = [];
-  const updatedMods: string[] = [];
-
-  for (const [p, sha] of nextMods) {
-    if (!prevMods.has(p)) {
-      addedMods.push(path.basename(p));
-    } else if (prevMods.get(p) !== sha) {
-      updatedMods.push(path.basename(p));
+  const before = new Map(installed.files.map(file => [file.path, file]));
+  const changes: PackChange[] = [];
+  for (const file of latest.files) {
+    const previous = before.get(file.path);
+    if (!previous || previous.sha256 !== file.sha256 || previous.policy !== file.policy || previous.size !== file.size) {
+      changes.push({ path: file.path, kind: previous ? 'updated' : 'added', size: file.size });
     }
+    before.delete(file.path);
   }
-  for (const p of prevMods.keys()) {
-    if (!nextMods.has(p)) {
-      removedMods.push(path.basename(p));
-    }
-  }
+  for (const file of before.values()) changes.push({ path: file.path, kind: 'removed' });
+  const modNames = (kind: PackChange['kind']) => changes
+    .filter(file => file.kind === kind && file.path.startsWith('mods/'))
+    .map(file => path.basename(file.path));
 
   const minecraftChanged = installed.minecraft !== latest.minecraft;
   const loaderChanged =
     installed.loader.type !== latest.loader.type || installed.loader.version !== latest.loader.version;
 
-  const filesChanged =
-    installed.files.length !== latest.files.length ||
-    installed.files.some((f, idx) => {
-      const n = latest.files[idx];
-      return !n || n.path !== f.path || n.sha256 !== f.sha256 || n.policy !== f.policy;
-    });
-
-  const available =
-    latest.sequence > installed.sequence || minecraftChanged || loaderChanged || filesChanged;
+  const available = latest.sequence > installed.sequence || minecraftChanged || loaderChanged || changes.length > 0;
 
   return {
     available,
@@ -235,9 +218,10 @@ export function computePackDiff(
     latestSequence: latest.sequence,
     currentVersion: installed.version,
     latestVersion: latest.version,
-    addedMods,
-    removedMods,
-    updatedMods,
+    changes,
+    addedMods: modNames('added'),
+    removedMods: modNames('removed'),
+    updatedMods: modNames('updated'),
     loaderChanged,
     minecraftChanged,
     announcement: latest.announcement,

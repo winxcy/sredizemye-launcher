@@ -123,6 +123,7 @@ it('only starts a run for two nearby taps on the skin, never scenery, a drag, or
   vi.useFakeTimers();
   vi.stubGlobal('window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  vi.stubGlobal('requestAnimationFrame',vi.fn(()=>1));
   const player = new PlayerObject();
   const camera = new PerspectiveCamera(33, 1);
   camera.position.z = 80;
@@ -146,12 +147,19 @@ it('only starts a run for two nearby taps on the skin, never scenery, a drag, or
     }
   };
   try {
+    view.configure(false,false);
+    render.mockClear();
+    click(250,0);
+    expect(render).toHaveBeenCalledOnce();
+    expect(render.mock.lastCall?.[1].anger).toBeGreaterThan(0);
+    expect(render.mock.lastCall?.[1].blink).toBeLessThan(1);
+    expect(vi.getTimerCount()).toBe(0);
     view.configure(false, true);
     click(15, 0);
     click(15, 100);
     click(250, 300, 8);
     click(250, 400);
-    vi.advanceTimersByTime(230);
+    // Single-tap feedback must be synchronous even with double-tap enabled.
     expect(render.mock.lastCall?.[1].anger).toBe(1);
     click(250, 1100);
     expect(onRun).not.toHaveBeenCalled();

@@ -481,7 +481,7 @@ export class Ed25519LauncherUpdater {
   async downloadAndApplyUpdate(
     openPathFn: (p: string) => Promise<string>,
     quitAppFn: () => void,
-    onProgress?: (downloaded: number, total: number, source: string) => void,
+    onProgress?: (downloaded: number, total: number, source: string, received?: number) => void,
     confirmMacQuitFn?: (version: string) => Promise<boolean>,
     onStageMessage?: (message: string, detail?: string) => void,
   ): Promise<{ ok: boolean; message?: string; error?: string }> {

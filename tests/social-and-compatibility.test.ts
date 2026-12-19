@@ -6,10 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { reviewMods } from '../src/shared/mod-compatibility';
-import { readFriends } from '../src/main/friends';
+import { readFriends, statusForLauncher } from '../src/main/friends';
 import { friendPresence } from '../src/shared/friends';
 import { SessionTiming } from '../src/renderer/components/SessionTiming';
-import type { PackFileEntry, ServerPingResult } from '../src/shared/types';
+import type { PackFileEntry, ServerProbe } from '../src/shared/types';
 
 function jar(name: string, contents = name): PackFileEntry {
   return {
@@ -89,16 +89,32 @@ describe('friends in the launcher', () => {
     }
   });
 
+  it('only exposes local names with current, matching server UUIDs, and no public roster or MOTD',()=>{
+    const snapshot={updatedAt:Date.now(),friends:[{uuid:other,name:'Friend',badge:'⭐'},{uuid:self,name:'Offline',badge:''}]};
+    const probe:ServerProbe={online:true,playersOnline:3,playersMax:40,latencyMs:42,checkedAt:new Date().toISOString(),
+      sampleIds:[other,'c'.repeat(32)]};
+    const result=statusForLauncher(probe,snapshot);
+    expect(result).toMatchObject({friendStatus:'partial',friendsOnline:[{name:'Friend',badge:'⭐'}],playersOnline:3,latencyMs:42});
+    expect(JSON.stringify(result)).not.toMatch(/Offline|Stranger|Injected|sampleIds|playersSample|motd|bbbbbb|cccccc/);
+    expect(statusForLauncher({...probe,playersOnline:2},snapshot).friendStatus).toBe('complete');
+    for(const scoped of [statusForLauncher(probe),statusForLauncher(probe,null),
+      statusForLauncher({...probe,online:false},snapshot),
+      statusForLauncher({...probe,checkedAt:new Date(Date.now()-50000).toISOString()},snapshot),
+      statusForLauncher({...probe,playersOnline:0},snapshot)]) {
+        expect(JSON.stringify(scoped)).not.toMatch(/Friend|Offline|Stranger|Injected|sampleIds|playersSample|motd|bbbbbb|cccccc/);
+    }
+  });
+
   it('requires recent UUID evidence, never treats a partial or hidden sample as complete', () => {
     const now = Date.now();
-    const ping: ServerPingResult = { online: true, playersOnline: 2, playersMax: 25,
-      checkedAt: new Date(now).toISOString(), playersSample: [{ name: 'Changed', id: other }] };
+    const ping: ServerProbe = { online: true, playersOnline: 2, playersMax: 25,
+      checkedAt: new Date(now).toISOString(), sampleIds: [other] };
     expect(friendPresence(ping, now)(other)).toBe('online');
     expect(friendPresence(ping, now)(self)).toBe('unknown');
     expect(friendPresence(ping, now + 45_000)(other)).toBe('unknown');
     expect(friendPresence({ ...ping, online: false }, now)(other)).toBe('unknown');
     expect(friendPresence({ ...ping, playersOnline: 1 }, now)(self)).toBe('offline');
-    expect(friendPresence({ ...ping, playerCountKnown: false, playersOnline: 0, playersSample: [] }, now)(self)).toBe('unknown');
+    expect(friendPresence({ ...ping, playerCountKnown: false, playersOnline: 0, sampleIds: [] }, now)(self)).toBe('unknown');
   });
 });
 

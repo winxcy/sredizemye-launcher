@@ -156,6 +156,7 @@ export interface LauncherSettings {
   verifyBeforeLaunch: boolean;
   hideToTrayOnLaunch?: boolean;
   quickPlayOnLaunch?: boolean;
+  reduceEffects?: boolean;
   graphicsPreset?: GraphicsPresetSetting;
   graphicsAuto?: boolean;
   createOptimized?: boolean;
@@ -189,7 +190,14 @@ export type LaunchStage =
   | 'running'
   | 'error';
 
+export type LaunchDestination = 'menu' | 'server';
+
 export interface LaunchProgress {
+  /** Start of the current launch/repair, independent of renderer and workspace changes. */
+  startedAt?: number;
+  repair?: boolean;
+  stopping?: boolean;
+  destination?: LaunchDestination;
   stage: LaunchStage;
   message: string;
   detail?: string;
@@ -197,13 +205,10 @@ export interface LaunchProgress {
   bytesDownloaded?: number;
   bytesTotal?: number;
   speedBps?: number;
+  /** Last progress report for a transfer which is still incomplete. */
+  transferAt?: number;
   source?: string; // e.g. "Modrinth", "BMCLAPI", "Adoptium", "TUNA", "Кэш"
   cancellable?: boolean;
-}
-
-export interface ServerPlayerSample {
-  name: string;
-  id: string;
 }
 
 export interface RunStanding {
@@ -228,13 +233,19 @@ export interface ServerPingResult {
   online: boolean;
   playersOnline: number;
   playersMax: number;
-  playersSample?: ServerPlayerSample[];
   version?: string;
-  motd?: string;
+  /** Main process matches UUIDs locally. Never send the public roster across IPC. */
+  friendsOnline?: Array<{ name: string; badge: string }>;
+  friendStatus?: 'complete' | 'partial' | 'not-synced' | 'empty';
   /** Minecraft status Ping/Pong round trip, absent if no matching Pong arrived. */
   latencyMs?: number;
   checkedAt: string;
   error?: string;
+}
+
+/** Short-lived SLP evidence in the main process. Never exposed via preload. */
+export interface ServerProbe extends Omit<ServerPingResult, 'friendStatus' | 'friendsOnline'> {
+  sampleIds?: string[];
 }
 
 export type CrashQuickFixId = 'raise-ram' | 'verify-files';
@@ -265,13 +276,29 @@ export interface GraphicsPresetResult {
 
 export interface ScreenshotItem {
   filename: string;
-  path: string;
   sizeBytes: number;
   mtimeMs: number;
-  thumbnailDataUrl: string;
+}
+
+export type ScreenshotTransfer = 'copy' | 'move' | 'import';
+export interface ScreenshotTransferResult {
+  completed: number;
+  failed: number;
+  firstError?: string;
+  cancelled?: boolean;
+  added?: string[];
+  skipped?: string[];
+}
+
+export interface PackChange {
+  path: string;
+  kind: 'added' | 'updated' | 'removed';
+  size?: number;
 }
 
 export interface PackUpdateDiff {
+  /** Manifest differences only. A player's own files and local cache are not inspected. */
+  changes?: PackChange[];
   available: boolean;
   offlineCached: boolean;
   currentSequence: number;
@@ -316,7 +343,23 @@ export interface LogEntry {
   text: string;
 }
 
+export interface SessionMinute {
+  at: number;
+  partial: boolean;
+  fps: number;
+  low?: number;
+  ping?: number;
+  mspt?: number;
+  tps?: number;
+}
+
+export interface GameSummary {
+  avgFps: number;
+  minutes: SessionMinute[];
+}
+
 export interface AppBootstrapState {
+  lastSession?: GameSummary;
   appVersion: string;
   platform: NodeJS.Platform;
   arch: string;
@@ -335,6 +378,7 @@ export interface AppBootstrapState {
   isWindowMaximized?: boolean;
   serverPing: ServerPingResult | null;
   offlineModeBanner: string | null;
+  packProblem?: 'launcher-required' | 'verification';
   displacedMods: string[];
   lastCrash?: CrashDiagnosis | null;
   weakPcAdvice?: WeakPcAdvice | null;
@@ -993,9 +1037,8 @@ export interface SredizemyeApi {
   selectProfile: (profileId: string) => Promise<AppBootstrapState>;
   checkForUpdates: () => Promise<AppBootstrapState>;
   runnerBoard: (replay?: string) => Promise<RunBoard>;
-  getFriends: () => Promise<FriendsSnapshot | null>;
   pingServer: () => Promise<ServerPingResult>;
-  play: () => Promise<PlayResult>;
+  play: (destination?: LaunchDestination) => Promise<PlayResult>;
   cancelLaunch: () => Promise<void>;
   killGame: () => Promise<void>;
   clearCrash: () => Promise<void>;
@@ -1007,12 +1050,17 @@ export interface SredizemyeApi {
   restoreGraphics: () => Promise<LauncherSettings>;
   applyGraphicsPreset: (preset: GraphicsPreset) => Promise<GraphicsPresetResult>;
   listScreenshots: (profileId?: string) => Promise<ScreenshotItem[]>;
+  screenshotBytes: (item: ScreenshotItem, variant: 'original' | 'thumbnail', profileId?: string) => Promise<Uint8Array>;
+  showScreenshot: (item: ScreenshotItem, profileId?: string) => Promise<void>;
+  dragScreenshots: (items: ScreenshotItem[], profileId?: string) => Promise<void>;
+  transferScreenshots: (mode: ScreenshotTransfer, items: ScreenshotItem[], profileId?: string) => Promise<ScreenshotTransferResult>;
+  importDroppedScreenshots: (files: File[], profileId?: string) => Promise<ScreenshotTransferResult>;
   copyScreenshotToClipboard: (
-    filename: string,
+    item: ScreenshotItem,
     profileId?: string,
   ) => Promise<{ ok: boolean; error?: string }>;
   openScreenshot: (
-    filename: string,
+    item: ScreenshotItem,
     profileId?: string,
   ) => Promise<{ ok: boolean; error?: string }>;
   repairPack: () => Promise<PlayResult>;
@@ -1022,7 +1070,7 @@ export interface SredizemyeApi {
   submitDiagnosticsReport: (req: DiagSubmitRequest) => Promise<DiagSubmitResult>;
   openExternal: (url: string) => Promise<void>;
   openInstanceFolder: () => Promise<void>;
-  openScreenshotsFolder: () => Promise<void>;
+  openScreenshotsFolder: (profileId?: string) => Promise<void>;
   contentSearch: (req: ModrinthSearchRequest) => Promise<ModrinthSearchResult>;
   contentListInstalled: () => Promise<InstalledContentState>;
   contentInstall: (req: {
@@ -1103,14 +1151,13 @@ export interface SredizemyeApi {
     content: string;
     format: 'md' | 'json';
   }) => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
-  getRecentLogs: () => Promise<LogEntry[]>;
+  getRecentLogs: (after?: number) => Promise<{ cursor: number; entries: LogEntry[] }>;
   windowMinimize: () => Promise<void>;
   windowToggleMaximize: () => Promise<boolean>;
   getWindowMaximized: () => Promise<boolean>;
   windowClose: () => Promise<void>;
   onWindowStateChanged: (cb: (state: { maximized: boolean }) => void) => () => void;
   onProgress: (cb: (progress: LaunchProgress) => void) => () => void;
-  onLog: (cb: (entry: LogEntry) => void) => () => void;
   onStateChanged: (cb: (state: AppBootstrapState) => void) => () => void;
   onMapState: (cb: (state: MapViewState) => void) => () => void;
   onVoiceState: (cb: (state: VoiceBridgeState) => void) => () => void;

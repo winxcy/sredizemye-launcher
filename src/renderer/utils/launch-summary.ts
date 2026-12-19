@@ -1,4 +1,4 @@
-import type { LaunchProgress } from '../../shared/types';
+import type { AppBootstrapState, LaunchProgress } from '../../shared/types';
 
 export function formatBytes(bytes: number) {
   if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1).replace('.', ',') + ' ГБ';
@@ -8,6 +8,8 @@ export function formatBytes(bytes: number) {
 
 interface LaunchContext {
   firstInstall: boolean;
+  packProblem?: AppBootstrapState['packProblem'];
+  launcherUpdateAvailable?: boolean;
   offline: boolean;
   signedIn: boolean;
   packBytes: number | null;
@@ -22,6 +24,13 @@ export function isReadyStatus(progress: LaunchProgress) {
 
 export function launchSummary(ctx: LaunchContext) {
   const { firstInstall, signedIn, packBytes, nextVersion, progress } = ctx;
+  if (ctx.packProblem === 'launcher-required') {
+    return { retry: true, action: ctx.launcherUpdateAvailable ? 'К обновлению' : 'Проверить обновления',
+      status: 'Требуется новая версия лаунчера' };
+  }
+  if (ctx.packProblem === 'verification') {
+    return { retry: true, action: 'Проверить ещё раз', status: 'Сборка не прошла проверку' };
+  }
   if (firstInstall && ctx.offline) {
     return { retry: true, action: 'Повторить загрузку', status: 'Не удалось получить сборку' };
   }

@@ -39,7 +39,8 @@ export interface DownloadOptions {
   allowedRedirectOrigin?: string;
   resumable?: boolean;
   signal?: AbortSignal;
-  onProgress?: (downloaded: number, total: number, sourceLabel: string) => void;
+  /** 'received' excludes any prefix already on disk and resets after each callback. */
+  onProgress?: (downloaded: number, total: number, sourceLabel: string, received?: number) => void;
 }
 
 /**
@@ -645,7 +646,9 @@ export class MirrorNetworkClient {
             `Размер ответа (${effectiveHeaderTotal}) превышает допустимый лимит (${maxAllowedBytes})`,
           );
         }
-        const total = expectedSize ?? (effectiveHeaderTotal > 0 ? effectiveHeaderTotal : 0);
+        // fetch streams decoded bytes. A compressed wire length or a missing
+        // Range length cannot serve as the denominator for decoded progress.
+        const total = expectedSize ?? (!hasContentEncoding && headerTotal > 0 ? effectiveHeaderTotal : 0);
 
         if (useResume) {
           writeResumeMeta({
@@ -671,6 +674,11 @@ export class MirrorNetworkClient {
         const nodeStream = Readable.fromWeb(resp.body as import('stream/web').ReadableStream);
         startStreamStallWatch(NETWORK_TIMEOUTS.stallMs);
         let lastProgressAt = 0;
+        let lastReported = downloaded;
+        const reportProgress = () => {
+          opts.onProgress?.(downloaded, total, sourceLabel, downloaded - lastReported);
+          lastReported = downloaded;
+        };
 
         await new Promise<void>((resolve, reject) => {
           let settled = false;
@@ -697,7 +705,7 @@ export class MirrorNetworkClient {
               const now = Date.now();
               if (now - lastProgressAt >= 80 || (total > 0 && downloaded >= total)) {
                 lastProgressAt = now;
-                opts.onProgress(downloaded, total, sourceLabel);
+                reportProgress();
               }
             }
             if (!activeOutStream.write(chunk)) {
@@ -708,7 +716,7 @@ export class MirrorNetworkClient {
           nodeStream.on('error', (err) => fail(err));
           activeOutStream.on('error', (err) => fail(err));
           nodeStream.on('end', () => {
-            opts.onProgress?.(downloaded, total, sourceLabel);
+            reportProgress();
             activeOutStream.end(() => {
               if (!settled) {
                 settled = true;

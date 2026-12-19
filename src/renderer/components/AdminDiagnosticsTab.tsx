@@ -1,3 +1,4 @@
+import { useAdminSearch } from './admin/AdminControls';
 import { SessionTiming } from './SessionTiming';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -110,6 +111,9 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
 
   const mountedRef = useRef(true);
   const detailReqGenRef = useRef(0);
+  const listReqGen = useRef(0);
+  const search = useRef<HTMLInputElement>(null);
+  useAdminSearch(search,()=>setQuery(''));
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -129,11 +133,12 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
   };
 
   const loadReports = useCallback(async () => {
+    const gen=++listReqGen.current;
     setLoadingList(true);
     setListError(null);
     try {
       const res = await window.sredizemye.adminListDiagReports(150, targetProfileId);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || gen!==listReqGen.current) return;
       if (res.ok && res.reports) {
         setReports(res.reports);
         setTotalCount(res.totalCount ?? res.reports.length);
@@ -141,16 +146,18 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
         setListError(res.error || 'Не удалось загрузить список БТ-отчётов');
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && gen===listReqGen.current) {
         setListError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (mountedRef.current) setLoadingList(false);
+      if (mountedRef.current && gen===listReqGen.current) setLoadingList(false);
     }
   }, [targetProfileId]);
 
   useEffect(() => {
     detailReqGenRef.current++;
+    listReqGen.current++;
+    setLoadingList(false);setLoadingDetail(false);
     setReports([]);
     setTotalCount(0);
     setSelectedId(null);
@@ -158,7 +165,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
     setConfirmDeleteId(null);
     setListError(null);
     setDetailError(null);
-  }, [targetProfileId]);
+  }, [targetProfileId,bridgeConnected]);
 
   useEffect(() => {
     if (bridgeConnected) {
@@ -359,7 +366,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
           </div>
         </div>
         <div className="desk-surface border border-white/[0.08] px-3 py-2">
-          <div className="text-[10px] text-zinc-400">Средний FPS по БТ</div>
+          <div className="text-[10px] text-zinc-400">Средний FPS</div>
           <div className="text-sm font-bold text-[#64bd86] font-mono mt-0.5">
             {kpis.avgFps !== null ? `${kpis.avgFps} FPS` : '—'}
           </div>
@@ -386,7 +393,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
-              type="text"
+              type="search" ref={search} aria-label="Поиск в отчётах"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Ник, GPU, CPU, заметка…"
@@ -443,7 +450,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            disabled={loadingList}
+            disabled={!bridgeConnected||loadingList}
             onClick={loadReports}
             className="mc-btn-matte px-2.5 py-1 text-[11px] font-semibold text-zinc-200 inline-flex items-center gap-1.5"
           >
@@ -461,27 +468,27 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
       )}
 
       {/* Split Master-Detail */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-[420px]">
+      <div className="grid grid-cols-12 gap-3 min-h-[230px]">
         {/* Left: Report list */}
-        <div className="lg:col-span-5 desk-surface border border-white/[0.08] flex flex-col max-h-[62vh]">
+        <div className="col-span-5 min-w-0 desk-surface border border-white/[0.08] flex flex-col max-h-[62vh]">
           <div className="px-3 py-2 border-b border-white/[0.07] text-[11px] font-semibold text-zinc-400 flex items-center justify-between">
-            <span>Входящие БТ-отчёты ({filteredReports.length})</span>
+            <span>Отчёты игроков ({filteredReports.length})</span>
             <span className="font-mono text-[10px]">хранятся на сервере</span>
           </div>
           <div className="flex-1 overflow-y-auto divide-y divide-white/[0.06]">
             {!bridgeConnected && reports.length === 0 ? (
               <div className="p-6 text-center text-xs text-zinc-400 space-y-1.5">
                 <Activity className="w-6 h-6 text-zinc-600 mx-auto" />
-                <div>Ожидание подключения защищённого админ-моста (/_admin)…</div>
+                <div>Для получения отчётов подключитесь к серверу.</div>
               </div>
             ) : loadingList && reports.length === 0 ? (
               <div className="p-6 text-center text-xs text-zinc-400">Загрузка отчётов с сервера…</div>
             ) : filteredReports.length === 0 ? (
               <div className="p-6 text-center text-xs text-zinc-400 space-y-1.5">
                 <Activity className="w-6 h-6 text-zinc-600 mx-auto" />
-                <div>Отчётов пока нет.</div>
+                <div>{reports.length?'По фильтрам ничего не найдено.':'Отчётов пока нет.'}</div>
                 <div className="text-[11px] text-zinc-500">
-                  БТ-тестеры могут отправить отчёт кнопкой «Отчёт БТ» в шапке лаунчера или после краша.
+                  {reports.length?<button type="button" className="ad-button m-auto" onClick={()=>{setFilter('all');setQuery('');}}>Сбросить фильтры</button>:'Игроки могут отправить отчёт из журнала лаунчера или после сбоя.'}
                 </div>
               </div>
             ) : (
@@ -552,7 +559,7 @@ export const AdminDiagnosticsTab: React.FC<Props> = ({
         </div>
 
         {/* Right: Detailed inspector */}
-        <div className="lg:col-span-7 desk-surface border border-white/[0.08] flex flex-col max-h-[62vh]">
+        <div className="col-span-7 min-w-0 desk-surface border border-white/[0.08] flex flex-col max-h-[62vh]">
           {loadingDetail ? (
             <div className="flex-1 flex items-center justify-center text-xs text-zinc-400 p-8">
               Расшифровка и распаковка отчёта…

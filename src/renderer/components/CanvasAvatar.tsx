@@ -3,9 +3,11 @@ import { PlayerObject } from 'skinview3d';
 import { loadCapeToCanvas, loadSkinToCanvas } from 'skinview-utils';
 import { PerspectiveCamera, Vector3 } from 'three';
 import type { JointName } from '../utils/avatar-reaction';
+import { createCanvasLedge, frostyBreath, puffAt } from '../utils/avatar-stage';
+import { createEyeAtlas } from '../utils/avatar-eyes';
 import { attachHomeAvatar } from '../utils/home-avatar';
-import { Runner, type Session } from '../runner/Runner';
-import { canvasRunView } from '../runner/canvas-view';
+import { Runner, type Session } from '../runner/LazyRunner';
+import type { canvasRunView } from '../runner/canvas-view';
 import type { RunView } from '../runner/view';
 
 interface Props {
@@ -24,13 +26,14 @@ interface Props {
 export function CanvasAvatar({ src, capeSrc, model, fallback, paused, reduced, run, onRun }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   const controller = useRef<ReturnType<typeof attachHomeAvatar> | null>(null);
-  const createView = useRef<((origin: DOMRect, reduced: boolean) => RunView) | null>(null);
+  const createView = useRef<((factory: typeof canvasRunView, origin: DOMRect, reduced: boolean) => RunView) | null>(null);
 
   useLayoutEffect(() => {
     const canvas = ref.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
     const skinCanvas = document.createElement('canvas');
+    let eyes:ReturnType<typeof createEyeAtlas>=null;
     const cape = document.createElement('canvas');
     const player = new PlayerObject();
     player.backEquipment = null;
@@ -38,6 +41,8 @@ export function CanvasAvatar({ src, capeSrc, model, fallback, paused, reduced, r
     const camera = new PerspectiveCamera(33, 1);
     camera.position.z = 4.5 + 16.5 / Math.tan(33 * Math.PI / 360) / 0.74;
     camera.updateMatrixWorld();
+    const drawLedge = createCanvasLedge(camera, canvas.width);
+    const vapor = frostyBreath();
     const point = new Vector3();
     const project = (part: JointName, x: number, y: number) =>
       player.skin[part].localToWorld(point.set(x, y, 0)).project(camera);
@@ -47,24 +52,23 @@ export function CanvasAvatar({ src, capeSrc, model, fallback, paused, reduced, r
       const px = (1 + center.x) * 250;
       const py = (1 - center.y) * 250;
       const axis = project(part, x, y + 1);
-      const scale = skinCanvas.width / 64;
+      const image = part==='head' && eyes ? eyes.canvas : skinCanvas;
+      const scale = image.width / 64;
       ctx.save();
       ctx.translate(px, py);
       ctx.rotate(Math.atan2(250 * (axis.x + 1) - px, py - 250 * (1 - axis.y)));
-      const draw = (sx: number, sy: number, edge: number) => ctx.drawImage(skinCanvas,
+      const draw = (sx: number, sy: number, edge: number) => ctx.drawImage(image,
         sx * scale, sy * scale, w * scale, h * scale, -w * 5.5 - edge, -h * 5.5 - edge, w * 11 + edge * 2, h * 11 + edge * 2);
       draw(u, v, 0);
       draw(u + du, v + dv, part === 'head' ? 5 : 2);
       ctx.restore();
     }
-    const view = attachHomeAvatar({ canvas, camera, playerObject: player, skinCanvas }, (motion, gaze) => {
+    const view = attachHomeAvatar({ canvas, camera, playerObject: player, skinCanvas }, (motion, gaze, lowMotion) => {
       ctx.clearRect(0, 0, 500, 500);
       if (!player.skin.visible) return;
       ctx.imageSmoothingEnabled = false;
-      ctx.fillStyle = '#233550';
-      ctx.fillRect(152, 420, 196, 80);
-      ctx.fillStyle = '#c0def1';
-      ctx.fillRect(152, 420, 196, 14);
+      eyes?.update(gaze);
+      drawLedge(ctx, player.position);
       const arm = player.skin.modelType === 'slim' ? 3 : 4;
       sprite('rightLeg', 4, 20, 4, 12, 0, -6, 0, 16);
       sprite('leftLeg', 20, 52, 4, 12, 0, -6, -16, 0);
@@ -72,16 +76,20 @@ export function CanvasAvatar({ src, capeSrc, model, fallback, paused, reduced, r
       sprite('rightArm', 44, 20, arm, 12, 1 - arm / 2, -4, 0, 16);
       sprite('leftArm', 36, 52, arm, 12, arm / 2 - 1, -4, 16, 0);
       sprite('head', 8, 8, 8, 8, 0, 4, 32, 0);
-      if (motion.contact && gaze.anger) {
-        const head = project('head', 5, 8);
-        ctx.fillStyle = '#ff6555';
-        const x = (1 + head.x) * 250;
-        const y = (1 - head.y) * 250;
-        ctx.fillRect(x, y - 12, 6, 16);
-        ctx.fillRect(x, y + 8, 6, 6);
+      if (motion.contact && gaze.anger && !lowMotion) {
+        const puff = puffAt(motion.impactAge);
+        if (!puff.alpha) return;
+        const head = project('head', 0, 4);
+        const size = Math.round(puff.size * 11);
+        ctx.globalAlpha = puff.alpha;
+        for (const side of [-1, 1]) {
+          ctx.drawImage(vapor, (1 + head.x) * 250 + side * puff.side * 11 - size / 2,
+            (1 - head.y) * 250 - puff.rise * 11 - size / 2, size, size);
+        }
+        ctx.globalAlpha = 1;
       }
     }, onRun);
-    createView.current = (origin, reduced) => canvasRunView(ctx, player, skinCanvas, cape, camera, origin, reduced);
+    createView.current = (factory, origin, reduced) => factory(ctx, player, skinCanvas, cape, camera, origin, reduced);
     controller.current = view;
     const capeImage = new Image();
     capeImage.onload = () => {
@@ -96,6 +104,7 @@ export function CanvasAvatar({ src, capeSrc, model, fallback, paused, reduced, r
       try {
         loadSkinToCanvas(skinCanvas, img);
         player.skin.modelType = img.src === fallback || model === 'classic' ? 'default' : 'slim';
+        eyes = createEyeAtlas(skinCanvas);
         player.skin.visible = true;
         view.skinLoaded();
       } catch {
@@ -122,6 +131,6 @@ export function CanvasAvatar({ src, capeSrc, model, fallback, paused, reduced, r
       role="button" tabIndex={paused ? -1 : 0} aria-disabled={paused} aria-hidden={Boolean(run)}
       title={run ? undefined : 'Двойной клик — забег · Один клик — реакция'}
       aria-label="Персонаж в 2D. Двойной клик или Enter — начать забег. Пробел — реакция"/>
-    {run && <Runner session={run} reduced={reduced} createView={() => createView.current!(run.origin, reduced)}/>}
+    {run && <Runner session={run} reduced={reduced} createView={({ canvasRunView }) => createView.current!(canvasRunView, run.origin, reduced)}/>}
   </>;
 }

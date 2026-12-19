@@ -80,16 +80,26 @@ export const LoginModal: React.FC<Props> = ({
   useDialogA11y(open, safeClose, dialogRef, initialUsername ? passInputRef : userInputRef);
 
   useEffect(() => {
-    if (!needs2FA) return;
-    const rafId = requestAnimationFrame(() => totpInputRef.current?.focus());
+    if (!needs2FA || loading) return;
+    const rafId = requestAnimationFrame(() => {
+      totpInputRef.current?.focus();
+      totpInputRef.current?.select();
+    });
     return () => cancelAnimationFrame(rafId);
-  }, [needs2FA]);
+  }, [needs2FA, loading]);
+
+  const resetChallenge = () => {
+    setNeeds2FA(false);
+    setTotp('');
+    setError(null);
+  };
 
   if (!open) return null;
 
   const activeTab = allowOfflineTab ? tab : 'ely';
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (loading) return;
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
     const next = activeTab === 'ely' ? 'offline' : 'ely';
@@ -209,7 +219,7 @@ export const LoginModal: React.FC<Props> = ({
           </div>
         </div>
 
-        {initialNotice && (
+        {initialNotice && !needs2FA && (
           <div className="mb-4 flex items-start gap-2 bg-amber-950/45 border-l-2 border-amber-400 px-3 py-2 text-xs text-amber-100">
             <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <span>{initialNotice}</span>
@@ -226,6 +236,7 @@ export const LoginModal: React.FC<Props> = ({
             <button
               ref={elyTabRef}
               type="button"
+              disabled={loading}
               role="tab"
               aria-selected={activeTab === 'ely'}
               tabIndex={activeTab === 'ely' ? 0 : -1}
@@ -244,6 +255,7 @@ export const LoginModal: React.FC<Props> = ({
             <button
               ref={offlineTabRef}
               type="button"
+              disabled={loading}
               role="tab"
               aria-selected={activeTab === 'offline'}
               tabIndex={activeTab === 'offline' ? 0 : -1}
@@ -263,7 +275,7 @@ export const LoginModal: React.FC<Props> = ({
         )}
 
         {activeTab === 'ely' ? (
-          <form onSubmit={handleElySubmit} className="space-y-3.5">
+          <form onSubmit={handleElySubmit} className={needs2FA ? 'space-y-2.5' : 'space-y-3.5'}>
             <div>
               <label
                 htmlFor="login-ely-user"
@@ -279,8 +291,9 @@ export const LoginModal: React.FC<Props> = ({
                   type="text"
                   required
                   autoComplete="username"
+                  readOnly={loading}
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={(e) => { setUsername(e.target.value); resetChallenge(); }}
                   placeholder="PlayerName или email@example.com"
                   className="w-full bg-[#0c0f0e] border border-white/[0.15] focus:border-[#64bd86] pl-9 pr-3 py-2 text-sm text-white placeholder:text-zinc-500"
                 />
@@ -302,8 +315,9 @@ export const LoginModal: React.FC<Props> = ({
                   type={visible ? 'text' : 'password'}
                   required
                   autoComplete="current-password"
+                  readOnly={loading}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => { setPassword(e.target.value); resetChallenge(); }}
                   placeholder="••••••••"
                   className="w-full bg-[#0c0f0e] border border-white/[0.15] focus:border-[#64bd86] pl-9 pr-11 py-2 text-sm text-white placeholder:text-zinc-500"
                 />
@@ -339,10 +353,14 @@ export const LoginModal: React.FC<Props> = ({
                   type="text"
                   inputMode="numeric"
                   autoComplete="one-time-code"
-                  maxLength={6}
+                  readOnly={loading}
                   required
                   value={totp}
-                  onChange={(e) => setTotp(e.target.value.replace(/[^\d]/g, '').slice(0, 6))}
+                  onChange={(e) => {
+                    // Normalize before truncating so a pasted “123 456” keeps its last digit.
+                    setTotp(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    setError(null);
+                  }}
                   placeholder="123456"
                   className="w-full bg-[#0b0e0d] border border-[#64bd86]/55 focus:border-[#89d6a7] px-3 py-2 text-sm font-mono tracking-[0.25em] text-white placeholder:text-zinc-500"
                 />
@@ -403,6 +421,7 @@ export const LoginModal: React.FC<Props> = ({
                 maxLength={16}
                 pattern="[A-Za-z0-9_]{3,16}"
                 title="Латинские буквы, цифры и подчёркивание (3–16 символов)"
+                readOnly={loading}
                 value={offlineNick}
                 onChange={(e) => setOfflineNick(e.target.value)}
                 placeholder="Steve"

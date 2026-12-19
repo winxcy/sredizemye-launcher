@@ -1,4 +1,7 @@
 import fs from 'fs';
+import { StringDecoder } from 'node:string_decoder';
+import { gameOutputFormatter } from './game-output';
+import { DownloadRate } from '../../shared/download-rate';
 import path from 'path';
 import os from 'os';
 import type { ChildProcess } from 'child_process';
@@ -203,6 +206,30 @@ function normalizePositiveSize(size?: number): number | undefined {
   return typeof size === 'number' && size > 0 ? size : undefined;
 }
 
+// Check independent files in bounded batches. Keep manifest order and never schedule
+// the entire resource tree at once (several thousand stat calls on a first install).
+export async function findMissingFiles(
+  files: InstallFile[], valid: (file: InstallFile) => Promise<boolean>, signal?: AbortSignal,
+): Promise<InstallFile[]> {
+  const missing: InstallFile[] = [];
+  for (let i = 0; i < files.length; i += 8) {
+    signal?.throwIfAborted();
+    const batch = files.slice(i, i + 8);
+    const checks = await Promise.all(batch.map(valid));
+    signal?.throwIfAborted();
+    batch.forEach((file, j) => { if (!checks[j]) missing.push(file); });
+  }
+  return missing;
+}
+
+const startupMilestones = [
+  [/ModLauncher running:|ModLauncher .* starting:/i, 'Загружается NeoForge'],
+  [/Found mod file |Loading [0-9]+ mods|ModDiscoverer|Loading mod list/i, 'Загружаются моды'],
+  [/Backend library: LWJGL|OpenGL version string|GL info:/i, 'Подготовка графики'],
+  [/Reloading ResourceManager:/i, 'Загружаются ресурсы игры'],
+  [/Created: .*atlas|Sound engine started/i, 'Подготовка окна игры'],
+] as const;
+
 export class XmclGameEngine {
   private mcRoot: string;
   private mcFolder: MinecraftFolder;
@@ -276,7 +303,13 @@ export class XmclGameEngine {
         }
         const queue = Array.from(uniqueMap.values());
         const totalFiles = queue.length;
+        signal?.throwIfAborted();
+        let nextFile = 0;
         let doneFiles = 0;
+        let completedBytes = 0;
+        const totalBytes = queue.every(file => normalizePositiveSize(file.size))
+          ? queue.reduce((sum, file) => sum + file.size!, 0) : 0;
+        const rate = new DownloadRate();
         const concurrency = totalFiles > 100 ? 12 : totalFiles > 30 ? 8 : 4;
 
         const batchAbort = new AbortController();
@@ -285,8 +318,8 @@ export class XmclGameEngine {
         let firstError: unknown = null;
 
         const worker = async () => {
-          while (queue.length > 0 && !batchAbort.signal.aborted) {
-            const f = queue.shift()!;
+          while (nextFile < totalFiles && !batchAbort.signal.aborted) {
+            const f = queue[nextFile++];
             const expandedUrls: string[] = [];
             for (const u of f.urls) {
               for (const m of buildCategoryMirrorUrls(u, mode)) {
@@ -299,25 +332,41 @@ export class XmclGameEngine {
             const expectedSha256 =
               f.checksum?.algorithm?.toLowerCase() === 'sha256' ? f.checksum.value : undefined;
 
+            // Keep verified file count separate from the byte progress of
+            // active transfers. A retried mirror may start at byte zero.
+            let reported = 0;
+            const report = (bytes: number, total: number, source: string, received?: number) => {
+              if (batchAbort.signal.aborted) return;
+              completedBytes += bytes - reported;
+              reported = bytes;
+              const knownTotal = totalBytes || (totalFiles === 1 && total > 0 ? total : 0);
+              const fraction = knownTotal ? completedBytes / knownTotal : doneFiles / totalFiles;
+              const percent = doneFiles === totalFiles ? 100 :
+                !knownTotal && !doneFiles ? -1 : Math.min(99, Math.floor(fraction * 100));
+              onProgress?.({
+                stage,
+                message: `${label} (${doneFiles}/${totalFiles})`,
+                detail: `${path.basename(f.path)} · ${source}`,
+                percent,
+                source,
+                bytesTotal: knownTotal || undefined,
+                bytesDownloaded: completedBytes,
+                speedBps: rate.record(received),
+                cancellable: true,
+              });
+            };
             try {
-              const { sourceLabel } = await this.net.downloadFile({
+              const { sourceLabel, size } = await this.net.downloadFile({
                 urls: expandedUrls,
                 destPath: f.path,
                 expectedSize: normalizePositiveSize(f.size),
                 expectedSha1,
                 expectedSha256,
                 signal: batchAbort.signal,
+                onProgress: report,
               });
               doneFiles++;
-              const pct = Math.min(99, Math.round((doneFiles / totalFiles) * 100));
-              onProgress?.({
-                stage,
-                message: `${label} (${doneFiles}/${totalFiles})`,
-                detail: `${path.basename(f.path)} · ${sourceLabel}`,
-                percent: pct,
-                source: sourceLabel,
-                cancellable: true,
-              });
+              report(size, size, sourceLabel, 0);
             } catch (err) {
               if (!firstError) firstError = err;
               batchAbort.abort();
@@ -456,7 +505,7 @@ export class XmclGameEngine {
     opts.onProgress?.({
       stage: 'installing-minecraft',
       message: `Подготовка Minecraft ${minecraftVersion}…`,
-      percent: 5,
+      percent: -1,
       cancellable: true,
     });
 
@@ -530,7 +579,7 @@ export class XmclGameEngine {
         stage: 'installing-loader',
         message: `Установка NeoForge ${loader.version} (процессоры Java)…`,
         detail: 'Первый запуск может занять 30–60 сек',
-        percent: 15,
+        percent: -1,
         cancellable: true,
       });
 
@@ -582,7 +631,7 @@ export class XmclGameEngine {
               stage: 'installing-loader',
               message: `Выполнение патчеров NeoForge ${loader.version}…`,
               detail: ev.task.id,
-              percent: 75,
+              percent: -1,
               cancellable: true,
             });
           }
@@ -593,7 +642,7 @@ export class XmclGameEngine {
       opts.onProgress?.({
         stage: 'installing-loader',
         message: `Установка Forge ${loader.version}…`,
-        percent: 15,
+        percent: -1,
         cancellable: true,
       });
       const mavenHosts =
@@ -638,7 +687,7 @@ export class XmclGameEngine {
       opts.onProgress?.({
         stage: 'installing-loader',
         message: `Установка Fabric ${loader.version}…`,
-        percent: 25,
+        percent: -1,
         cancellable: true,
       });
       const workflow = createFabricInstallWorkflow({
@@ -695,11 +744,7 @@ export class XmclGameEngine {
           ? [`${MIRRORS.bmclapi}/maven`, MIRRORS.mojangLibraries, MIRRORS.neoforgeMaven]
           : [MIRRORS.mojangLibraries, MIRRORS.neoforgeMaven, `${MIRRORS.bmclapi}/maven`],
     });
-    for (const lf of libFiles) {
-      if (!(await this.fileValid(lf, runtime))) {
-        missingFiles.push(lf);
-      }
-    }
+    missingFiles.push(...await findMissingFiles(libFiles, file => this.fileValid(file, runtime), signal));
 
     if (missingFiles.length > 0) {
       await runtime.download(missingFiles);
@@ -726,19 +771,16 @@ export class XmclGameEngine {
           ? [`${MIRRORS.bmclapi}/assets`, MIRRORS.mojangAssets]
           : [MIRRORS.mojangAssets, `${MIRRORS.bmclapi}/assets`],
     });
-    const missingAssets: InstallFile[] = [];
-    for (const ao of assetObjs) {
-      const st = await runtime.stat(ao.path);
-      const expectedSz = normalizePositiveSize(ao.size);
-      if (!st || (expectedSz !== undefined && st.size !== expectedSz)) {
-        missingAssets.push(ao);
-      }
-    }
+    const missingAssets = await findMissingFiles(assetObjs, async file => {
+      const st = await runtime.stat(file.path);
+      const size = normalizePositiveSize(file.size);
+      return Boolean(st && (size === undefined || st.size === size));
+    }, signal);
     if (missingAssets.length > 0) {
       onProgress?.({
         stage: 'installing-minecraft',
         message: `Загрузка ресурсов Minecraft (${missingAssets.length} файлов)…`,
-        percent: 50,
+        percent: -1,
         cancellable: true,
       });
       await runtime.download(missingAssets);
@@ -825,6 +867,7 @@ export class XmclGameEngine {
     prefetchedElyMetaBase64?: string | null;
     customJvmArgs?: string;
     quickPlayMultiplayer?: string;
+    onStartup?: (detail: string) => void;
     onWindowReady?: () => void;
     onExit?: (info: { code: number | null; signal: string | null; crashReportLocation?: string }) => void;
   }): Promise<ChildProcess> {
@@ -841,6 +884,17 @@ export class XmclGameEngine {
     }
 
     const userJvm = splitJvmArgs(params.customJvmArgs ?? '').filter((a) => !isDisallowedCustomJvmArg(a));
+    // XMCL announces resource reload before the first swap. The managed window mod can
+    // signal that swap on macOS too. Keep an explicit driver workaround from the user.
+    const hasWindowMod = params.manifest.loader.type === 'neoforge' &&
+      params.manifest.files.some(file => file.path === 'mods/sredizemye-window.jar' && file.policy === 'managed');
+    const property = '-Dsredizemye.deferWindow';
+    const configured = [...userJvm].reverse().find(arg => arg === property || arg.startsWith(property + '='));
+    const deferOnMac = hasWindowMod && process.platform === 'darwin' && !configured;
+    if (deferOnMac) extraJVMArgs.push(property + '=true');
+    // On Windows the mod always emits the signal, including when window hiding is disabled.
+    const waitForFrame = hasWindowMod && (process.platform === 'win32' || deferOnMac ||
+      configured?.slice(property.length + 1).toLowerCase() === 'true');
     const hostTotalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
     const hostCpuThreads = Math.max(1, (os.cpus() || []).length);
     const { gcArgs, minMemory } = buildJvmGcArgs({
@@ -905,10 +959,7 @@ export class XmclGameEngine {
       proc.once('error', onErr);
     });
 
-    // XMCL announces "window-ready" on resource reload, before Drippy draws the first frame.
-    // Only Windows packs with the window mod guarantee a later, explicit signal.
-    const waitForFrame = process.platform === 'win32' && params.manifest.loader.type === 'neoforge' &&
-      params.manifest.files.some((file) => file.path === 'mods/sredizemye-window.jar' && file.policy === 'managed');
+    let milestone = -1;
     let windowReady = false;
     let exitNotified = false;
     const notifyWindowReady = () => {
@@ -921,20 +972,35 @@ export class XmclGameEngine {
     // Line-buffered stdout/stderr forwarding (prevents split-chunk secret redaction leaks!)
     const attachLineStream = (stream: NodeJS.ReadableStream | null, prefix: string, isStderr: boolean) => {
       if (!stream) return;
+      const decoder = new StringDecoder('utf8');
+      const printable = gameOutputFormatter();
       let remainder = '';
       const forward = (line: string) => {
         if (!line.trim()) return;
-        this.logger.game(prefix ? `${prefix}${line}` : line, isStderr);
-        if (waitForFrame && !windowReady && line.includes('SREDIZEMYE_WINDOW_SHOWN')) notifyWindowReady();
+        const text = printable(line);
+        if (text) this.logger.game(prefix + text, isStderr);
+        if (windowReady || exitNotified || proc.exitCode !== null || proc.signalCode !== null) return;
+        if (waitForFrame && line.includes('SREDIZEMYE_WINDOW_SHOWN')) {
+          notifyWindowReady();
+          return;
+        }
+        // Only predefined labels leave the engine. A progress hint never signals readiness.
+        for (let i = milestone + 1; i < startupMilestones.length; i++) {
+          if (startupMilestones[i][0].test(line)) {
+            milestone = i;
+            params.onStartup?.(startupMilestones[i][1]);
+            break;
+          }
+        }
       };
       stream.on('data', (chunk: Buffer) => {
-        remainder += chunk.toString('utf8');
+        remainder += decoder.write(chunk);
         const lines = remainder.split(/\r?\n/);
         remainder = lines.pop() ?? '';
         for (const line of lines) forward(line);
       });
       stream.on('end', () => {
-        forward(remainder);
+        forward(remainder + decoder.end());
         remainder = '';
       });
     };

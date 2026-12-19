@@ -53,14 +53,16 @@ export async function runnerBoard(
     }
     const [day, ...lines] = body.trimEnd().split('\n');
     const self = uuid && idFor(uuid);
-    const contacts = new Set(friends?.friends.map(f => idFor(f.uuid)));
+    const contacts = new Map(uuid ? friends?.friends.map(f => [idFor(f.uuid),f.name] as const) : []);
     const entries: RunStanding[] = [];
     if (!/^\d{4}-\d\d-\d\d$/.test(day) || lines.length > 1024) return { error: unavailable };
     for (const line of lines) {
       const [mode, id, name, metres, score, stars] = line.split('\t');
       if ((mode !== '-' && mode !== day) || !/^[a-f0-9]{32}$/.test(id) || !/^\w{1,24}$/.test(name)
         || !/^\d{1,6}$/.test(metres) || !/^\d{1,9}$/.test(score) || !/^[0-3]$/.test(stars)) return { error: unavailable };
-      entries.push({ daily: mode === day, name, metres: +metres, score: +score, stars: +stars, self: self === id, friend: contacts.has(id) });
+      // Keep the global ranking and ties without exposing unrelated players' names.
+      const label = self === id && account ? account.username : contacts.get(id) ?? 'Игрок';
+      entries.push({ daily: mode === day, name:label, metres: +metres, score: +score, stars: +stars, self: self === id, friend: contacts.has(id) });
     }
     return { day, entries, hasFriends: contacts.size > 0 };
   } catch {

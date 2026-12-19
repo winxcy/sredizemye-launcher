@@ -1,12 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X, Copy, FileArchive, Terminal, Check, Activity } from 'lucide-react';
+import {
+  ArrowDown,
+  Pause,
+  Play,
+  Search,
+  X,
+  Copy,
+  FileArchive,
+  Terminal,
+  Check,
+  Activity,
+} from 'lucide-react';
 import type { LogEntry } from '../../shared/types';
 import { useDialogA11y } from '../hooks/useDialogA11y';
 
 interface Props {
   open: boolean;
   onClose: () => void;
-  logs: LogEntry[];
   onExportDiagnostics: () => Promise<void>;
   onOpenPerfReport?: () => void;
   onToast?: (msg: string) => void;
@@ -53,11 +63,17 @@ function formatLocalTime(entry: LogEntry): string {
 export const LogsDrawer: React.FC<Props> = ({
   open,
   onClose,
-  logs,
   onExportDiagnostics,
   onOpenPerfReport,
   onToast,
 }) => {
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [query, setQuery] = useState('');
+  const [paused, setPaused] = useState(false);
+  const [readError, setReadError] = useState(false);
+  const [pinned, setPinned] = useState(true);
+  const cursor = useRef<number | undefined>(undefined);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState<LogFilter>('all');
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -82,29 +98,68 @@ export const LogsDrawer: React.FC<Props> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!open || paused) return;
+    let stopped = false;
+    let timer: number;
+    const update = async () => {
+      if (stopped || document.hidden) return;
+      try {
+        const batch = await window.sredizemye.getRecentLogs(cursor.current);
+        if (stopped) return;
+        cursor.current = batch.cursor;
+        setReadError(false);
+        if (batch.entries.length) setLogs((previous) => previous.concat(batch.entries).slice(-500));
+      } catch {
+        if (!stopped) setReadError(true);
+      }
+      if (!stopped) timer = window.setTimeout(resume, 300);
+    };
+    // One in-flight read, even when the window is quickly hidden and restored.
+    let pending = false;
+    const resume = () => {
+      window.clearTimeout(timer);
+      if (pending || document.hidden) return;
+      pending = true;
+      void update().finally(() => {
+        pending = false;
+      });
+    };
+    resume();
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [open, paused]);
+
+  const term = query.trim().toLowerCase();
   const filtered = useMemo(
     () =>
       logs.filter((l) => {
+        if (term && !l.text.toLowerCase().includes(term) && !l.source.toLowerCase().includes(term))
+          return false;
         if (filter === 'all') return true;
         if (filter === 'game') return l.source === 'minecraft' || l.level === 'game';
         if (filter === 'error') return l.level === 'error' || l.level === 'warn';
         return l.source !== 'minecraft' && l.level !== 'game';
       }),
-    [logs, filter],
+    [logs, filter, term],
   );
 
   useEffect(() => {
     if (open && pinnedToBottomRef.current) {
       bottomRef.current?.scrollIntoView({ behavior: 'auto' });
     }
-  }, [open, filtered.length]);
+  }, [open, filtered]);
 
   useEffect(() => {
     if (!open) return;
     pinnedToBottomRef.current = true;
     const rafId = requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: 'auto' }));
     return () => cancelAnimationFrame(rafId);
-  }, [open, filter]);
+  }, [open, filter, term]);
 
   if (!open) return null;
 
@@ -112,10 +167,13 @@ export const LogsDrawer: React.FC<Props> = ({
     const el = scrollRef.current;
     if (!el) return;
     pinnedToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    setPinned(pinnedToBottomRef.current);
   };
 
   const handleCopy = async () => {
-    const text = filtered.map((l) => `[${l.ts}] [${l.level.toUpperCase()}] [${l.source}] ${l.text}`).join('\n');
+    const text = filtered
+      .map((l) => `[${l.ts}] [${l.level.toUpperCase()}] [${l.source}] ${l.text}`)
+      .join('\n');
     try {
       await navigator.clipboard.writeText(text);
       if (!mountedRef.current) return;
@@ -147,10 +205,12 @@ export const LogsDrawer: React.FC<Props> = ({
     const idx = LOG_TABS.findIndex(([id]) => id === filter);
     const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : -1) + LOG_TABS.length) % LOG_TABS.length;
     setFilter(LOG_TABS[nextIdx][0]);
+    e.currentTarget.querySelectorAll('button')[nextIdx]?.focus();
   };
 
-  const emptyMessage =
-    filter === 'error'
+  const emptyMessage = term
+    ? 'Совпадений нет. Измените запрос или фильтр.'
+    : filter === 'error'
       ? 'Ошибок и предупреждений не найдено.'
       : filter === 'game'
         ? 'Записей Minecraft пока нет.'
@@ -167,6 +227,13 @@ export const LogsDrawer: React.FC<Props> = ({
     >
       <div
         ref={drawerRef}
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF') {
+            e.preventDefault();
+            searchRef.current?.focus();
+            searchRef.current?.select();
+          }
+        }}
         role="dialog"
         aria-modal="true"
         aria-labelledby="logs-drawer-title"
@@ -177,18 +244,23 @@ export const LogsDrawer: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <Terminal className="w-4 h-4 text-[#64bd86]" />
             <span id="logs-drawer-title" className="text-sm font-bold text-white">
-              Консоль и журнал
+              Журнал
             </span>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={!filtered.length}
               onClick={handleCopy}
               title="Скопировать показанные строки с полным временем"
               className="mc-btn-matte px-2.5 py-1 text-xs text-zinc-200 inline-flex items-center gap-1.5"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-[#64bd86]" /> : <Copy className="w-3.5 h-3.5 text-zinc-400" />}
-              {copied ? 'Скопировано' : 'Копировать показанное'}
+              {copied ? (
+                <Check className="w-3.5 h-3.5 text-[#64bd86]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-zinc-400" />
+              )}
+              {copied ? 'Скопировано' : 'Копировать'}
             </button>
             {onOpenPerfReport && (
               <button
@@ -198,10 +270,11 @@ export const LogsDrawer: React.FC<Props> = ({
                   onOpenPerfReport();
                 }}
                 title="Отправить отчёт о производительности и логах разработчику"
+                aria-label="Сообщить о проблеме"
                 className="mc-btn-play px-2.5 py-1 text-xs font-semibold text-white inline-flex items-center gap-1.5"
               >
                 <Activity className="w-3.5 h-3.5" />
-                Сообщить о проблеме
+                Отчёт
               </button>
             )}
             <button
@@ -226,7 +299,8 @@ export const LogsDrawer: React.FC<Props> = ({
         </div>
 
         <div
-          role="tablist"
+          role="group"
+          aria-label="Фильтр журнала"
           onKeyDown={handleTabKeyDown}
           className="px-4 py-2 border-b border-white/[0.07] flex gap-1.5 bg-[#122033]"
         >
@@ -234,8 +308,7 @@ export const LogsDrawer: React.FC<Props> = ({
             <button
               key={id}
               type="button"
-              role="tab"
-              aria-selected={filter === id}
+              aria-pressed={filter === id}
               onClick={() => setFilter(id)}
               className={`px-3 py-1 text-xs font-semibold transition ${
                 filter === id
@@ -248,6 +321,41 @@ export const LogsDrawer: React.FC<Props> = ({
           ))}
         </div>
 
+        <div className="log-search">
+          <label>
+            <Search size={15} />
+            <input
+              type="search"
+              ref={searchRef}
+              aria-label="Поиск по журналу"
+              placeholder="Поиск по журналу"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <span title="Последние 500 строк. Полный журнал доступен в архиве диагностики.">
+              {filtered.length} из {logs.length}
+            </span>
+          </label>
+          <button type="button" className="mc-btn-matte" onClick={() => setPaused((v) => !v)}>
+            {paused ? <Play size={14} /> : <Pause size={14} />}
+            {paused ? 'Продолжить' : 'Пауза'}
+          </button>
+          {!pinned && (
+            <button
+              type="button"
+              className="mc-btn-matte"
+              onClick={() => bottomRef.current?.scrollIntoView()}
+            >
+              <ArrowDown size={14} />
+              Вниз
+            </button>
+          )}
+        </div>
+        {readError && (
+          <p role="alert" className="px-4 py-2 text-xs text-amber-200">
+            Не удалось прочитать журнал. Повторяем…
+          </p>
+        )}
         <div
           ref={scrollRef}
           onScroll={handleScroll}

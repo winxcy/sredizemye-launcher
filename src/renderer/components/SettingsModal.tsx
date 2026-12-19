@@ -55,6 +55,8 @@ interface Props {
   canOpenInstanceFolder: boolean;
   onOpenFolder: () => void;
   onOpenScreenshotsGallery: () => void;
+  seasons?: { profileId: string; displayName: string; minecraft: string }[];
+  onSelectSeason?: (id: string) => void;
   onToast: (msg: string) => void;
 }
 
@@ -125,6 +127,7 @@ export const SettingsModal: React.FC<Props> = ({
   canOpenInstanceFolder,
   onOpenFolder,
   onOpenScreenshotsGallery,
+  seasons, onSelectSeason,
   onToast,
 }) => {
   const budget = memoryBudget(totalRamMb, recommendedRamMb);
@@ -141,6 +144,7 @@ export const SettingsModal: React.FC<Props> = ({
   const closeOnLaunch = windowMode === 'minimize';
   const hideToTrayOnLaunch = windowMode === 'tray';
   const [quickPlayOnLaunch, setQuickPlayOnLaunch] = useState(Boolean(settings.quickPlayOnLaunch));
+  const [reduceEffects, setReduceEffects] = useState(Boolean(settings.reduceEffects));
   const [theme, setTheme] = useState<LightingMode>(() => lightingMode(settings));
   const [btTelemetryAutoSend, setBtTelemetryAutoSend] = useState(Boolean(settings.btTelemetryAutoSend));
   const [keepVoiceBridgeOnLaunch, setKeepVoiceBridgeOnLaunch] = useState(
@@ -239,6 +243,7 @@ export const SettingsModal: React.FC<Props> = ({
     closeOnLaunch !== settings.closeOnLaunch ||
     hideToTrayOnLaunch !== Boolean(settings.hideToTrayOnLaunch) ||
     quickPlayOnLaunch !== Boolean(settings.quickPlayOnLaunch) ||
+    reduceEffects !== Boolean(settings.reduceEffects) ||
     theme !== lightingMode(settings) ||
     btTelemetryAutoSend !== Boolean(settings.btTelemetryAutoSend) ||
     keepVoiceBridgeOnLaunch !== Boolean(settings.keepVoiceBridgeOnLaunch) ||
@@ -274,6 +279,7 @@ export const SettingsModal: React.FC<Props> = ({
     closeOnLaunch,
     hideToTrayOnLaunch,
     quickPlayOnLaunch,
+    reduceEffects,
     timeOfDayBackground: theme === 'auto',
     ...(theme !== 'auto' ? { fixedBackground: theme } : {}),
     btTelemetryAutoSend,
@@ -282,7 +288,6 @@ export const SettingsModal: React.FC<Props> = ({
     ...(pendingPreset === 'shaders' ? { shaderChoice: shader } : {}),
     ...(autoChanged || pendingPreset || ramMb !== initialSnappedRam ? { graphicsAuto } : {}),
     ...(createChanged ? { createOptimized } : {}),
-    verifyBeforeLaunch: true,
     customJvmArgs: trimmedJvmArgs,
     feedBaseUrls: parsedFeedUrls,
   });
@@ -623,6 +628,14 @@ export const SettingsModal: React.FC<Props> = ({
                   <p className="text-xs text-zinc-400">В режиме «Авто» день начинается в 05:00, ночь — в 20:00 по местному времени.</p>
                 </fieldset>
 
+                <label className="flex items-center cursor-pointer text-zinc-200">
+                  <input type="checkbox" role="switch" className="settings-switch shrink-0"
+                    checked={reduceEffects} onChange={e => setReduceEffects(e.target.checked)}/>
+                  <span>Снизить нагрузку на главной
+                    <span className="block text-xs text-zinc-400">Статичный фон без снега и видео. Персонаж реагирует на нажатия, забег остаётся доступен.</span>
+                  </span>
+                </label>
+
                 <label
                   htmlFor="settings-bt-telemetry"
                   className="flex items-center gap-2.5 text-[13px] text-zinc-200 cursor-pointer"
@@ -730,6 +743,14 @@ export const SettingsModal: React.FC<Props> = ({
           )}
           {section === 'Сборка' && (
             <>
+              {seasons && seasons.length > 1 && (
+                <label className="flex gap-4 items-center text-sm">Сезон
+                  <select className="flex-1 py-2 px-3" disabled={saving || locked || isDirty}
+                    value={settings.selectedProfileId} onChange={e => { onSelectSeason?.(e.target.value); onClose(); }}>
+                    {seasons.map(s => <option key={s.profileId} value={s.profileId}>{s.displayName} · {s.minecraft}</option>)}
+                  </select>
+                </label>
+              )}
               {/* Technical Pack & Server Details */}
               <div className="bg-white/[0.03] px-3.5 py-2.5 space-y-1.5 border-l-2 border-[#dfaa4c]/70">
                 <div className="flex items-center justify-between gap-3">

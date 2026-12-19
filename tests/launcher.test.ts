@@ -197,6 +197,22 @@ describe('Manifest Security Validation', () => {
     ],
   };
 
+  it('compares pack paths independent of list order and includes changed non-mod files', () => {
+    const file = baseManifest.files[0];
+    const keep = { ...file, path:'config/example.json' };
+    const prev = { ...baseManifest, files:[file, keep] };
+    expect(computePackDiff(prev, { ...prev, files:[keep, file] },false).available).toBe(false);
+    const after = { ...baseManifest, files:[{ ...keep, sha256:'c'.repeat(64) },{ ...file, path:'mods/new.jar' }] };
+    const diff = computePackDiff(prev, after, false);
+    expect(diff.changes).toEqual([
+      { path:keep.path, kind:'updated', size:10 },
+      { path:'mods/new.jar', kind:'added', size:10 },
+      { path:file.path, kind:'removed' },
+    ]);
+    expect(diff.addedMods).toEqual(['new.jar']);
+    expect(diff.removedMods).toEqual(['test.jar']);
+  });
+
   it('cancels during verification without downloading missing mods or changing the game directory', async () => {
     const root = mkTempDir('srz-cancel-');
     const game = path.join(root, 'game');
@@ -860,8 +876,8 @@ describe('Mirror Failover, Signed Channel Anti-Rollback, Transactional Pack Sync
     expect(ping.playersOnline).toBe(3);
     expect(ping.playersMax).toBe(25);
     expect(ping.latencyMs).toBeUndefined();
-    expect(ping.playersSample?.map((p) => p.name)).toEqual(['winxcy', 't0nuki']);
-    expect(ping.motd).toBe('СРЕДИЗЕМЬЕ');
+    expect(ping.sampleIds).toEqual(['d4a191994bd13ff9a40fc50add86da08', 'd8cbe6e76440365ca833a4fd02409919']);
+    expect(JSON.stringify(ping)).not.toMatch(/motd|СРЕДИЗЕМЬЕ|winxcy|t0nuki/);
 
     // Closed port must map to friendly Russian error, never raw ECONNREFUSED
     const refused = await pingMinecraftServer('127.0.0.1', port, 1000);

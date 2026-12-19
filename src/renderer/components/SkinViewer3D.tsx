@@ -6,8 +6,7 @@ import { createAvatarStage } from '../utils/avatar-stage';
 import { CanvasAvatar } from './CanvasAvatar';
 import { attachHomeAvatar } from '../utils/home-avatar';
 import { prepareEyes } from '../utils/avatar-eyes';
-import { Runner, type Session } from '../runner/Runner';
-import { createRunView } from '../runner/view';
+import { Runner, type Session } from '../runner/LazyRunner';
 
 interface Props {
   skinDataUrl?: string;
@@ -16,6 +15,7 @@ interface Props {
   width?: number;
   height?: number;
   paused?: boolean;
+  reduceEffects?: boolean;
   home?: boolean;
   onRun?: (origin: DOMRect) => void;
   run?: Session;
@@ -84,6 +84,7 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
   width = 180,
   height = 200,
   paused = false,
+  reduceEffects = false,
   home = false,
   onRun,
   run,
@@ -97,7 +98,7 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
   const lastAppliedSkinRef = useRef<string | null>(null);
   const eyesRef = useRef<ReturnType<typeof prepareEyes>>(null);
   const [webglFailed, setWebglFailed] = useState(false);
-  const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
+  const [systemReduced, setReducedMotion] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   });
@@ -109,6 +110,8 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
+
+  const reducedMotion = systemReduced || reduceEffects;
 
   // Create WebGL SkinViewer only on mount or canvas dimension changes
   useLayoutEffect(() => {
@@ -255,7 +258,7 @@ export const SkinViewer3D: React.FC<Props> = React.memo(({
         role="button" tabIndex={paused ? -1 : 0} aria-disabled={paused} aria-hidden={Boolean(run)}
         title={run ? undefined : 'Двойной клик — забег · Один клик — реакция'}
         aria-label="Персонаж. Двойной клик или Enter — начать забег. Пробел — реакция"/>
-      {run && <Runner session={run} reduced={reducedMotion} createView={() => {
+      {run && <Runner session={run} reduced={reducedMotion} createView={({ createRunView }) => {
         eyesRef.current?.(null);
         return createRunView(viewerRef.current!, stageRef.current!, run.origin, reducedMotion);
       }}/>}

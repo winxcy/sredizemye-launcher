@@ -665,15 +665,18 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
       expect(fs.readFileSync(`${dest}.resume`)).toEqual(partial);
 
       // Attempt 2 resumes via Range and verifies full SHA-256
+      let received = 0;
       const res = await netClient.downloadFile({
         urls: [`${baseUrl}/large.bin`],
         destPath: dest,
         expectedSize: fullPayload.length,
         expectedSha256: fullSha,
         resumable: true,
+        onProgress: (_dl, _total, _source, delta) => { received += delta ?? 0; },
       });
+      expect(received).toBe(fullPayload.length - partial.length);
       expect(rangeReqCount).toBe(2);
-    expect(sawRangeHeader).toBe(`bytes=${partial.length}-`);
+      expect(sawRangeHeader).toBe(`bytes=${partial.length}-`);
       expect(res.sha256).toBe(fullSha);
       expect(fs.readFileSync(dest).equals(fullPayload)).toBe(true);
       expect(fs.existsSync(`${dest}.resume`)).toBe(false);
@@ -688,6 +691,16 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
       });
       expect(gzRes.size).toBe(tinyRaw.length);
       expect(fs.readFileSync(gzDest).equals(tinyRaw)).toBe(true);
+
+      const totals: number[] = [];
+      const streamed = await netClient.downloadFile({
+        urls: [`${baseUrl}/tiny-gzip.dat`],
+        destPath: path.join(tmp, 'unknown.dat'),
+        expectedSha256: sha256Buffer(tinyRaw),
+        onProgress: (_dl, total) => totals.push(total),
+      });
+      expect(streamed.size).toBe(tinyRaw.length);
+      expect(new Set(totals)).toEqual(new Set([0]));
     } finally {
       srv.closeAllConnections();
       await new Promise<void>((r) => srv.close(() => r()));
@@ -924,7 +937,7 @@ describe('Core Security, Hardening & Feature Upgrades', () => {
     fs.utimesSync(path.join(shotsDir, 'new.png'), new Date(2000), new Date(2000));
     fs.writeFileSync(path.join(shotsDir, 'ignored.txt'), 'not an image');
 
-    const shots = listScreenshotsInGameDir(gameDir, () => 'data:image/jpeg;base64,AAA');
+    const shots = await listScreenshotsInGameDir(gameDir);
     expect(shots.map((s) => s.filename)).toEqual(['new.png', 'old.png']);
     expect(resolveSafeScreenshotPath(gameDir, 'new.png')).toBe(path.join(shotsDir, 'new.png'));
     expect(() => resolveSafeScreenshotPath(gameDir, '../options.txt')).toThrow();

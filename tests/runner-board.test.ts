@@ -47,6 +47,11 @@ describe('Runner standings', () => {
     const all = standings(result.entries, false, false);
     expect(all.map(r => r.rank)).toEqual([1, 1, 3]);
     expect(all[2].self).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('Fox');
+    expect(all[1].name).toBe('Игрок');
+    const guest=await runnerBoard(server,{...auth,getCurrentAccount:()=>null},friends);
+    if('error' in guest) throw Error(guest.error);
+    expect(guest.entries.every(row=>row.name==='Игрок'&&!row.friend&&!row.self)).toBe(true);
     expect(standings(result.entries, false, true).map(r => r.name)).toEqual(['Oak', 'Ranger']);
     expect(standings(result.entries, true, true)).toMatchObject([{ name: 'Oak', stars: 3 }]);
   });

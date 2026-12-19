@@ -25,8 +25,9 @@ export function attachHomeAvatar(
   let press: Press | null = null;
   let paused = true;
   let running = false;
-  let tap: { time: number; x: number; y: number } | null = null;
-  let pokeTimer = 0;
+  let tap: { time: number; x: number; y: number; hit: Contact } | null = null;
+  const repeats = (event: PointerEvent) => tap && event.timeStamp - tap.time <= 420 &&
+    Math.hypot(event.clientX - tap.x, event.clientY - tap.y) <= (event.pointerType === 'touch' ? 24 : 10);
   let reduced = false;
   let frame = 0;
   let last = 0;
@@ -74,7 +75,6 @@ export function attachHomeAvatar(
     canvas.style.cursor = '';
   }
   function cancel() {
-    window.clearTimeout(pokeTimer);
     tap = null;
     motion.drop();
     motion.idle.relax();
@@ -88,9 +88,16 @@ export function attachHomeAvatar(
   }
   function react(hit: Contact) {
     motion.poke(hit);
-    if (reduced) {
+    if (!reduced) {
+      // Render the first recoil immediately. Do not wait for the double-click window.
+      last = performance.now();
+      draw(1 / 60);
+    } else {
       // One still expression, with no idle loop, sparks or physics.
       const gaze = motion.idle.step(player, 0);
+      player.skin.head.rotation.x += 0.16;
+      player.skin.leftArm.rotation.z += 0.16;
+      player.skin.rightArm.rotation.z -= 0.16;
       render(motion, { ...gaze, anger: 1 }, true);
       window.clearTimeout(resetTimer);
       resetTimer = window.setTimeout(reset, 800);
@@ -98,9 +105,9 @@ export function attachHomeAvatar(
   }
   function down(event: PointerEvent) {
     if (paused || press || event.button !== 0 || !event.isPrimary) return;
-    const hit = pick(event);
+    // An arm can move away from the pointer before the second tap.
+    const hit = pick(event) ?? (onRun && repeats(event) ? tap?.hit : null);
     if (!hit) { tap = null; return; }
-    window.clearTimeout(pokeTimer);
     event.preventDefault();
     hover = null;
     canvas.setPointerCapture(event.pointerId);
@@ -136,20 +143,16 @@ export function attachHomeAvatar(
     if (moved) {
       tap = null;
       motion.drop();
-    } else if (onRun && tap && event.timeStamp - tap.time <= 450 &&
-      Math.hypot(event.clientX - tap.x, event.clientY - tap.y) <= (event.pointerType === 'touch' ? 24 : 10)) {
+    } else if (onRun && repeats(event)) {
       startRun();
     } else {
-      tap = { time: event.timeStamp, x: event.clientX, y: event.clientY };
-      // Keep the limb under the cursor for the second click, without playing
-      // a flinch or flashing the anger mark during the turn.
-      if (onRun) pokeTimer = window.setTimeout(() => react(hit), 220);
-      else react(hit);
+      tap = { time: event.timeStamp, x: event.clientX, y: event.clientY, hit };
+      react(hit);
     }
   }
   function startRun() {
-    window.clearTimeout(pokeTimer);
     tap = null;
+    window.clearTimeout(resetTimer);
     canvas.focus({ preventScroll: true });
     onRun?.(canvas.getBoundingClientRect());
   }
@@ -198,7 +201,6 @@ export function attachHomeAvatar(
     dispose() {
       release();
       cancelAnimationFrame(frame);
-      window.clearTimeout(pokeTimer);
       window.clearTimeout(resetTimer);
       canvas.removeEventListener('pointerdown', down);
       canvas.removeEventListener('pointerup', up);

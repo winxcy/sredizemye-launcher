@@ -1,14 +1,15 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, Pause, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Keyboard, Pause, Trophy, Volume2, VolumeX } from 'lucide-react';
 import type { AccountProfile, LaunchProgress } from '../../shared/types';
 import { useDialogA11y } from '../hooks/useDialogA11y';
 import { actionForKey, dailyRun, introTime, Run, type Action } from './run';
 import { announcements, readSplits } from './feedback';
-import { Controls, Distance, Result, RouteBar, snapshot } from './RunHud';
+import { Controls, Distance, Result, RouteBar, RunHelp, snapshot } from './RunHud';
 import { vistas } from './landscapes';
 import { hex } from './route';
 import { runSounds } from './sound';
-import type { RunView } from './view';
+import { createRunView, type RunView } from './view';
+import { canvasRunView } from './canvas-view';
 import { Standings } from './Standings';
 import './runner.css';
 
@@ -35,7 +36,7 @@ function dailyBest(dailyKey: string, day: string) {
 interface Props {
   session: Session;
   reduced: boolean;
-  createView: () => RunView;
+  createView: (factories: { createRunView: typeof createRunView; canvasRunView: typeof canvasRunView }) => RunView;
 }
 
 export function Runner({ session, reduced, createView }: Props) {
@@ -53,7 +54,8 @@ export function Runner({ session, reduced, createView }: Props) {
   const [record, setRecord] = useState(() => Number(read(pointsKey)) || 0);
   const [sound, setSound] = useState(() => read(audioKey) !== 'off');
   const audio = useRef<ReturnType<typeof runSounds> | null>(null);
-  const fly = useRef<() => void>(() => {});
+  const control = useRef<(action:Action) => void>(() => {});
+  const [ranking, setRanking] = useState(false);
   const [replay, setReplay] = useState<string>();
   const [reference, setReference] = useState<number[]>([]);
   const [countdown, setCountdown] = useState(0);
@@ -63,9 +65,11 @@ export function Runner({ session, reduced, createView }: Props) {
   // A session owns the home viewer until it exits. Progress updates from the
   // launcher must never reset the run or re-create scene resources.
   useLayoutEffect(() => {
-    const view = createView();
+    const view = createView({ createRunView, canvasRunView });
     let run = new Run();
     let intro = reduced ? 1 : 0;
+    // Preserve quick input during the camera turn without advancing the replay clock.
+    const entryActions: Action[] = [];
     let paused = false;
     let countdownLeft = 0;
     let start: PointerEvent | null = null;
@@ -89,14 +93,17 @@ export function Runner({ session, reduced, createView }: Props) {
       }
     };
     const render = () => {
-      if (sky.current && sky.current.style.opacity !== '1') sky.current.style.opacity = String(Math.min(1, Math.max(0, (intro - 0.12) * 1.7)));
+      if (sky.current && sky.current.style.opacity !== '1') {
+        const phase=Math.min(1,Math.max(0,(intro-.025)/.43));
+        sky.current.style.opacity=String(phase*phase*(3-2*phase));
+      }
       view.draw(run, intro);
       if (cue !== run.cue) {
         cue = run.cue;
         if (cue) sounds.play(cue.kind, run.streak, run.flightHits);
       }
       const flash = announce(run);
-      const key = [run.score, run.charge, run.multiplier, run.protected, run.flying, run.shield,
+      const key = [run.score, run.finished, run.charge, run.multiplier, run.protected, run.flying, run.shield,
         run.day, run.crash, flash?.at, run.lane, Math.ceil(run.graceLeft)].join('/');
       if (key !== previous) {
         previous = key;
@@ -118,8 +125,12 @@ export function Runner({ session, reduced, createView }: Props) {
         frame = requestAnimationFrame(animate);
         return;
       }
-      if (intro < 1) intro = Math.min(1, intro + dt / introTime);
-      else run.step(dt);
+      if (intro < 1) {
+        intro = Math.min(1, intro + dt / (entryActions.length ? 0.32 : introTime));
+        if (intro === 1) {
+          for (const action of entryActions.splice(0)) run.request(action);
+        }
+      } else run.step(dt);
       render();
       if (run.crash || run.finished) {
         save();
@@ -133,6 +144,7 @@ export function Runner({ session, reduced, createView }: Props) {
     const pause = () => {
       if (paused || run.crash || run.finished) return;
       paused = true;
+      entryActions.length = 0;
       start = null;
       countdownLeft = 0;
       setCountdown(0);
@@ -159,6 +171,7 @@ export function Runner({ session, reduced, createView }: Props) {
         setCountdown(3);
       }
       paused = false;
+      setRanking(false);
       surface.current?.focus({ preventScroll: true });
       last = 0;
       setStatus('running');
@@ -166,7 +179,11 @@ export function Runner({ session, reduced, createView }: Props) {
     };
     toggle.current = toggleRun;
     const input = (action: Action) => {
-      if (paused || run.crash || run.finished || intro < 1) return;
+      if (paused || run.crash || run.finished) return;
+      if (intro < 1) {
+        if (action !== 'fly' && entryActions.length < 3) entryActions.push(action);
+        return;
+      }
       if (countdownLeft) {
         countdownLeft = 0;
         setCountdown(0);
@@ -174,8 +191,8 @@ export function Runner({ session, reduced, createView }: Props) {
       }
       run.request(action);
     };
-    fly.current = () => {
-      input('fly');
+    control.current = action => {
+      input(action);
       surface.current?.focus({ preventScroll: true });
     };
     const key = (event: KeyboardEvent) => {
@@ -194,7 +211,7 @@ export function Runner({ session, reduced, createView }: Props) {
       else if (action) input(action);
     };
     const down = (event: PointerEvent) => {
-      if (paused || run.crash || run.finished || intro < 1 || event.target !== surface.current ||
+      if (paused || run.crash || run.finished || event.target !== surface.current ||
           !event.isPrimary || event.button !== 0) return;
       start = event;
       surface.current?.setPointerCapture(event.pointerId);
@@ -258,7 +275,7 @@ export function Runner({ session, reduced, createView }: Props) {
         </div>;
       })}
     </div>
-    <div className="run-hud" data-mac={session.isMac} data-status={status} ref={surface}
+    <div className="run-hud" data-mac={session.isMac} data-status={status} data-reduced={reduced} data-lane={score.lane} ref={surface}
       role="dialog" tabIndex={-1} aria-modal="true" aria-label="Снежный перевал" aria-describedby={status === 'running' ? 'run-guide' : undefined}>
       <div className="run-bar">
         {status === 'running' ? <Distance score={score}/> : <div className="run-title">Снежный перевал</div>}
@@ -277,8 +294,11 @@ export function Runner({ session, reduced, createView }: Props) {
             }}>
             {sound ? <Volume2 size={18}/> : <VolumeX size={18}/>}
           </button>
-          {status === 'running' && <button type="button" title="Рейтинг игроков" aria-label="Рейтинг игроков" onClick={() => toggle.current()}>
-            <Trophy size={18} color="#ffda76"/>
+          {!over && <button type="button" title={ranking?'Управление':'Рейтинг забегов'} aria-label={ranking?'Управление':'Рейтинг забегов'} onClick={()=>{
+            setRanking(!ranking);
+            if(status==='running') toggle.current();
+          }}>
+            {ranking?<><Keyboard size={18}/>Управление</>:<Trophy size={18} color="#ffda76"/>}
           </button>}
           {status === 'running' && <button type="button" aria-label="Пауза" title="Пауза (P)" onClick={() => toggle.current()}>
             <Pause size={18} fill="currentColor"/>
@@ -289,13 +309,13 @@ export function Runner({ session, reduced, createView }: Props) {
         </div>
       </div>
       {status === 'running' ? <>
-        <Controls score={score} best={best} onFly={() => fly.current()}/>
+        <Controls score={score} best={best} onAction={action => control.current(action)}/>
         {countdown > 0 && <div className="run-countdown" role="status">
           <b key={countdown}>{countdown}</b><span>Начни движение, чтобы продолжить</span>
         </div>}
       </> : <div className="run-break" data-finish={score.stars > 0}>
         <Result score={score} over={over} record={record} reference={reference} resume={resume} toggle={toggle.current}/>
-        <Standings day={score.day} player={session.account?.type === 'ely' ? session.account.username : undefined} over={over} replay={replay} score={score.score}/>
+        {over||ranking ? <Standings day={score.day} player={session.account?.type === 'ely' ? session.account.username : undefined} over={over} replay={replay} score={score.score}/> : <RunHelp onBoard={()=>setRanking(true)}/>}
       </div>}
     </div>
   </>;

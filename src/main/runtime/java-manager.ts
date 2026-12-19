@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { DownloadRate } from '../../shared/download-rate';
 import path from 'path';
 import os from 'os';
 import { execFile } from 'child_process';
@@ -44,13 +45,14 @@ export function parseMajorJavaVersion(raw: string): number {
  * Execute `java -XshowSettings:properties -version` (shell: false) to verify real major version
  * and CPU architecture — guarantees Apple Silicon never accidentally runs Rosetta x86_64 Java.
  */
-export async function probeJavaBinary(javaExe: string): Promise<ProbedJava | null> {
+export async function probeJavaBinary(javaExe: string, signal?: AbortSignal): Promise<ProbedJava | null> {
+  signal?.throwIfAborted();
   if (!javaExe || !fs.existsSync(javaExe)) return null;
   try {
     const { stdout, stderr } = await execFileAsync(
       javaExe,
       ['-XshowSettings:properties', '-version'],
-      { timeout: 6_000, windowsHide: true },
+      { timeout: 6_000, windowsHide: true, signal },
     );
     const combined = `${stdout}\n${stderr}`;
     const verMatch = combined.match(/java\.specification\.version\s*=\s*([^\r\n]+)/);
@@ -69,6 +71,7 @@ export async function probeJavaBinary(javaExe: string): Promise<ProbedJava | nul
       arch,
     };
   } catch {
+    signal?.throwIfAborted();
     return null;
   }
 }
@@ -179,19 +182,21 @@ export class JavaRuntimeManager {
 
   private probeCache = new Map<string, ProbedJava | null>();
 
-  private async probeJavaCached(normExe: string): Promise<ProbedJava | null> {
+  private async probeJavaCached(normExe: string, signal?: AbortSignal): Promise<ProbedJava | null> {
+    signal?.throwIfAborted();
     try {
       const st = fs.statSync(normExe);
       const cacheKey = `${normExe}|${st.size}|${Math.trunc(st.mtimeMs)}`;
       if (this.probeCache.has(cacheKey)) {
         return this.probeCache.get(cacheKey) ?? null;
       }
-      const probed = await probeJavaBinary(normExe);
+      const probed = await probeJavaBinary(normExe, signal);
       if (probed) {
         this.probeCache.set(cacheKey, probed);
       }
       return probed;
     } catch {
+      signal?.throwIfAborted();
       return null;
     }
   }
@@ -199,14 +204,15 @@ export class JavaRuntimeManager {
   /**
    * Look for an already-installed matching Java (managed dir first, then common OS/launcher paths).
    */
-  async findExistingJava(major: number): Promise<ProbedJava | null> {
+  async findExistingJava(major: number, signal?: AbortSignal): Promise<ProbedJava | null> {
+    signal?.throwIfAborted();
     const wantArch = expectedJavaArch();
 
     // 1. Fast path: probe launcher's own managed runtime BEFORE scanning OS/external launcher directories!
     const managedExe = findJavaExecutableInDir(this.managedJavaDir(major));
     if (managedExe) {
       const normManaged = path.resolve(managedExe);
-      const probed = await this.probeJavaCached(normManaged);
+      const probed = await this.probeJavaCached(normManaged, signal);
       if (probed && probed.major === major && probed.arch === wantArch) {
         return probed;
       }
@@ -269,7 +275,7 @@ export class JavaRuntimeManager {
       const norm = path.resolve(exe);
       if (seen.has(norm)) continue;
       seen.add(norm);
-      const probed = await this.probeJavaCached(norm);
+      const probed = await this.probeJavaCached(norm, signal);
       if (probed && probed.major === major && probed.arch === wantArch) {
         return probed;
       }
@@ -292,11 +298,12 @@ export class JavaRuntimeManager {
     opts.onProgress?.({
       stage: 'ensuring-java',
       message: `Проверка Java ${major} (${expectedJavaArch()})…`,
-      percent: 5,
+      percent: -1,
       cancellable: true,
     });
 
-    const existing = await this.findExistingJava(major);
+    const existing = await this.findExistingJava(major, opts.signal);
+    opts.signal?.throwIfAborted();
     if (existing) {
       this.logger.info(
         'java',
@@ -320,7 +327,7 @@ export class JavaRuntimeManager {
     const archiveExt = spec.archiveType === 'zip' ? 'zip' : 'tar.gz';
     const archivePath = path.join(this.runtimeBaseDir, `temurin-${major}-${platKey}.${archiveExt}`);
 
-    const startTs = Date.now();
+    const rate = new DownloadRate();
     await this.net.downloadFile({
       urls: spec.urls,
       destPath: archivePath,
@@ -328,9 +335,8 @@ export class JavaRuntimeManager {
       expectedSha256: spec.sha256,
       resumable: true,
       signal: opts.signal,
-      onProgress: (dl, tot, src) => {
-        const elapsed = Math.max((Date.now() - startTs) / 1000, 0.2);
-        const pct = tot > 0 ? Math.min(85, Math.round((dl / tot) * 85)) : 40;
+      onProgress: (dl, tot, src, received) => {
+        const pct = tot > 0 ? Math.min(99, Math.floor((dl / tot) * 100)) : -1;
         opts.onProgress?.({
           stage: 'ensuring-java',
           message: `Загрузка Java ${major} (${spec.version})`,
@@ -338,17 +344,18 @@ export class JavaRuntimeManager {
           percent: pct,
           bytesDownloaded: dl,
           bytesTotal: tot,
-          speedBps: dl / elapsed,
+          speedBps: rate.record(received),
           source: src,
           cancellable: true,
         });
       },
     });
 
+    opts.signal?.throwIfAborted();
     opts.onProgress?.({
       stage: 'ensuring-java',
       message: `Распаковка Java ${major}…`,
-      percent: 90,
+      percent: -1,
       cancellable: false,
     });
 

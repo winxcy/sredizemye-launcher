@@ -3,7 +3,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
-  Ban,
+  LayoutDashboard,
   CheckCircle2,
   Database,
   DownloadCloud,
@@ -16,12 +16,9 @@ import {
   Power,
   RefreshCw,
   Rocket,
-  Search,
-  Send,
   Server,
   Shield,
   Terminal,
-  Trash2,
   Upload,
   UserCheck,
   Users,
@@ -35,7 +32,6 @@ import type {
   AdminModrinthModHit,
   AdminModSyncPlan,
   AdminPackEditableConfig,
-  AdminPlayerRecord,
   AdminPterodactylBackup,
   AdminPterodactylResources,
   AdminSecretsStatus,
@@ -45,39 +41,23 @@ import type {
 } from '../../shared/types';
 import { reviewMods, type CompatibilityReport } from '../../shared/mod-compatibility';
 import { applyModSyncSelections } from '../../shared/admin-mod-plan';
-import { PlayerHeadAvatar } from './PlayerHeadAvatar';
+import {ModInventory} from './admin/ModInventory';
+import {AdminPlayers} from './admin/AdminPlayers';
+import {AdminConsole,useConsoleSession} from './admin/AdminConsole';
+import {AdminConfirm,useSnapshotRefresh} from './admin/AdminControls';
+import {useMetricHistory} from './admin/MetricHistory';
+import {AdminOverview} from './admin/AdminOverview';
+import type {AdminTab} from './admin/model';
+import './admin/admin.css';
 import { AdminDiagnosticsTab } from './AdminDiagnosticsTab';
-
-type AdminTab = 'players' | 'diagnostics' | 'mods' | 'branding' | 'console' | 'setup';
-type PlayerFilter = 'online' | 'all' | 'bans_wl';
 
 interface AdminPanelProps {
   adminState: AdminBridgeState;
+  active: boolean;
   activeProfileId?: string;
   onBack: () => void;
   onToast: (msg: string) => void;
   onRefreshLauncherUpdates: () => Promise<void>;
-}
-
-function formatDuration(totalSec: number): string {
-  if (!totalSec || totalSec < 60) return '< 1 м';
-  const hrs = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  return hrs > 0 ? `${hrs} ч ${mins} м` : `${mins} м`;
-}
-
-function formatDateTime(ms: number): string {
-  if (!ms || ms <= 0) return '—';
-  try {
-    return new Date(ms).toLocaleString('ru-RU', {
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return '—';
-  }
 }
 
 function formatBytesShort(bytes: number): string {
@@ -100,12 +80,13 @@ function isValidHttpUrl(raw: string): boolean {
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   adminState,
+  active,
   activeProfileId,
   onBack,
   onToast,
   onRefreshLauncherUpdates,
 }) => {
-  const [tab, setTab] = useState<AdminTab>('players');
+  const [tab, setTab] = useState<AdminTab>('overview');
   const [secretsStatus, setSecretsStatus] = useState<AdminSecretsStatus | null>(null);
 
   // Remote GitHub pack state + concurrency guard
@@ -116,27 +97,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [pendingDeploySha, setPendingDeploySha] = useState<string | null>(null);
   const loadGenRef = useRef(0);
 
-  // Players tab state
-  const [playerFilter, setPlayerFilter] = useState<PlayerFilter>('all');
-  const [playerQuery, setPlayerQuery] = useState('');
-  const [broadcastText, setBroadcastText] = useState('');
-  const [manualNick, setManualNick] = useState('');
-  const [banTarget, setBanTarget] = useState<{ name: string; uuid?: string } | null>(null);
-  const [banReason, setBanReason] = useState('Нарушение правил сервера');
-  const [pendingPlayerConfirm, setPendingPlayerConfirm] = useState<
-    | { type: 'kick'; name: string }
-    | { type: 'op'; name: string; nextOp: boolean }
-    | null
-  >(null);
+  const [broadcastText,setBroadcastText]=useState('');
+  const [announce,setAnnounce]=useState(false);
+  const [publish,setPublish]=useState<'mods'|'branding'|null>(null);
+  const packRequested=useRef(false);
   const [confirmDeleteMod, setConfirmDeleteMod] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const consolePreRef = useRef<HTMLPreElement | null>(null);
+  const consoleSession=useConsoleSession();
   const mountedRef = useRef(true);
 
   // Mods & pack tab state
   const [packConfig, setPackConfig] = useState<AdminPackEditableConfig | null>(null);
   const [currentClientMods, setCurrentClientMods] = useState<PackFileEntry[]>([]);
-  const [serverMods, setServerMods] = useState<AdminServerModEntry[]>([]);
+  const [serverInventory, setServerMods] = useState<AdminServerModEntry[]>();
+  const serverMods = useMemo(()=>serverInventory??[],[serverInventory]);
   const [blockedRelease, setBlockedRelease] = useState<CompatibilityReport | null>(null);
   const [syncPlan, setSyncPlan] = useState<AdminModSyncPlan | null>(null);
   const [includedOptional, setIncludedOptional] = useState<Record<string, boolean>>({});
@@ -166,8 +140,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [pickedWordmarkFile, setPickedWordmarkFile] = useState<{ handle: string; name: string } | null>(null);
 
   // Console & Pterodactyl tab state
-  const [commandInput, setCommandInput] = useState('');
-  const [commandOutput, setCommandOutput] = useState<string[]>([]);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [pteroRes, setPteroRes] = useState<AdminPterodactylResources | null>(null);
   const [pteroBackups, setPteroBackups] = useState<AdminPterodactylBackup[]>([]);
@@ -287,38 +259,49 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setPackConfig(null);
     setBaseRevisionSha(null);
     setPendingDeploySha(null);
-    setServerMods([]);
+    setServerMods(undefined);
     setLogLines([]);
-    setCommandOutput([]);
+    setBroadcastText('');
     setPteroRes(null);
     setPteroBackups([]);
-    setBanTarget(null);
-    setPendingPlayerConfirm(null);
+    setPublish(null);
     setConfirmDeleteMod(null);
     setConfirmPower(null);
     resetDrafts();
-    api.adminConnectBridge(activeProfileId).catch(() => {});
-    loadRemotePackRef.current(activeProfileId);
+    packRequested.current=false;
+    loadGenRef.current++;
+    setRemoteLoadStatus('loading');
+    setRemoteLoadError(null);
+    void api.adminConnectBridge(activeProfileId).then(result=>{
+      if(mountedRef.current&&!result.ok) onToastRef.current(result.error||'Не удалось подключиться к серверу');
+    }).catch(()=>{ if(mountedRef.current) onToastRef.current('Не удалось подключиться к серверу'); });
   }, [activeProfileId, api]);
+
+  // Player management and diagnostics need no remote pack, credentials or workflows from GitHub.
+  useEffect(()=>{
+    if ((tab==='mods' || tab==='branding') && !packRequested.current) {
+      packRequested.current=true;
+      void loadRemotePackRef.current(activeProfileId);
+    }
+  },[tab,activeProfileId]);
 
   const targetProfileMatches =
     !adminState.targetProfileId || !activeProfileId || adminState.targetProfileId === activeProfileId;
-  const scopedSnapshot = targetProfileMatches ? adminState.snapshot : null;
+  const connection = targetProfileMatches ? adminState.status : 'connecting';
+  const connected=connection==='connected';
+  const snapshot = connected ? adminState.snapshot : null;
+  const history=useMetricHistory(snapshot);
+  const live=tab==='overview'||tab==='players'||tab==='console';
+  const {loading:refreshing,error:refreshError,refresh}=useSnapshotRefresh(
+    activeProfileId,active&&connected&&live&&!busyAction,snapshot?.capturedAt,
+  );
 
   useEffect(() => {
-    if (scopedSnapshot?.recentLogs) {
-      setLogLines(scopedSnapshot.recentLogs);
-    }
-  }, [scopedSnapshot]);
-
-  // Auto-scroll server console log pane whenever logs or command outputs update
+    setLogLines(snapshot?.recentLogs ?? []);
+  }, [snapshot]);
   useEffect(() => {
-    if (tab !== 'console') return;
-    const pre = consolePreRef.current;
-    if (pre) {
-      pre.scrollTop = pre.scrollHeight;
-    }
-  }, [tab, logLines, commandOutput]);
+    if (!connected && !secretsStatus?.hasPterodactylKey) setConfirmPower(null);
+  }, [connected, secretsStatus?.hasPterodactylKey]);
 
   // Track exact published commit SHA through GitHub Actions deployment completion (sequential, cancelled-safe)
   useEffect(() => {
@@ -377,110 +360,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     };
   }, [pendingDeploySha, activeProfileId, api]);
 
-  const snapshot = scopedSnapshot;
   const metrics = snapshot?.metrics;
   const targetServerProfileId = activeProfileId ?? packConfig?.profileId;
   const canPublishToRepo = remoteLoadStatus === 'ready' && Boolean(baseRevisionSha);
 
-  const filteredPlayers = useMemo(() => {
-    const list: AdminPlayerRecord[] = snapshot?.players ?? [];
-    const q = playerQuery.trim().toLowerCase();
-    return list.filter((p) => {
-      if (playerFilter === 'online' && !p.online) return false;
-      if (playerFilter === 'bans_wl' && !p.banned && !p.whitelisted && !p.op) return false;
-      if (!q) return true;
-      return p.name.toLowerCase().includes(q) || p.uuid.toLowerCase().includes(q);
-    });
-  }, [snapshot?.players, playerFilter, playerQuery]);
-
   const handleReconnectBridge = async () => {
+    if (busyAction || connection==='connecting') return;
     setBusyAction('bridge');
     try {
       const res = await api.adminConnectBridge(targetServerProfileId);
-      if (res.ok) onToast('Админ-мост (Ed25519 + ECDH + AES-256-GCM) подключён');
-      else onToast(res.error || 'Не удалось подключиться к серверу');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleRefreshSnapshot = async () => {
-    setBusyAction('snap');
-    try {
-      const res = await api.adminRefreshSnapshot(targetServerProfileId);
-      if (!res.ok) onToast(res.error || 'Ошибка обновления данных');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleBroadcast = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!broadcastText.trim()) return;
-    setBusyAction('broadcast');
-    try {
-      const res = await api.adminBroadcast(broadcastText.trim(), targetServerProfileId);
-      if (res.ok) {
-        setBroadcastText('');
-        onToast('Объявление отправлено в игровой чат');
-      } else {
-        onToast(res.error || 'Не удалось отправить сообщение');
-      }
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleConfirmBan = async () => {
-    if (!banTarget || busyAction) return;
-    const targetName = banTarget.name;
-    setBusyAction(`ban:${targetName}`);
-    try {
-      const res = await api.adminBanPlayer({
-        name: targetName,
-        uuid: banTarget.uuid,
-        reason: banReason.trim() || 'Заблокирован администратором',
-        expectedProfileId: targetServerProfileId,
-      });
-      setBanTarget(null);
-      if (res.ok && manualNick.trim().toLowerCase() === targetName.toLowerCase()) {
-        setManualNick('');
-      }
-      onToast(res.ok ? `Игрок ${targetName} забанен` : res.error || 'Ошибка бана');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleConfirmPlayerAction = async () => {
-    if (!pendingPlayerConfirm || busyAction) return;
-    const action = pendingPlayerConfirm;
-    setBusyAction(`player:${action.type}:${action.name}`);
-    try {
-      if (action.type === 'kick') {
-        const res = await api.adminKickPlayer({
-          name: action.name,
-          reason: 'Кикнут администратором',
-          expectedProfileId: targetServerProfileId,
-        });
-        onToast(res.ok ? `${action.name} кикнут` : res.error || 'Ошибка');
-      } else {
-        const res = await api.adminSetOp({
-          name: action.name,
-          op: action.nextOp,
-          expectedProfileId: targetServerProfileId,
-        });
-        onToast(res.ok ? `Права OP для ${action.name} обновлены` : res.error || 'Ошибка');
-      }
-      setPendingPlayerConfirm(null);
+      if (!res.ok) onToast(res.error || 'Не удалось подключиться к серверу');
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -535,6 +424,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleScanServerMods = async () => {
+    if (busyAction || !canPublishToRepo || !connected) return;
     setBusyAction('scan');
     try {
       const srvRes = await api.adminListServerMods(targetServerProfileId);
@@ -543,6 +433,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         return;
       }
       setServerMods(srvRes.mods);
+      setSyncPlan(null);
+      setPlanBaseSha(null);
       const planRes = await api.adminPlanModSync(srvRes.mods, targetServerProfileId);
       if (!planRes.ok || !planRes.plan) {
         onToast(planRes.error || 'Ошибка анализа Modrinth');
@@ -605,6 +497,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleSearchModrinth = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busyAction||!modrinthQuery.trim()||!canPublishToRepo) return;
     setBusyAction('mr-search');
     try {
       const res = await api.adminSearchModrinthMods(
@@ -812,32 +705,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleRunCommand = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!commandInput.trim()) return;
-    const cmd = commandInput.trim();
-    setBusyAction('cmd');
-    try {
-      const res = await api.adminRunCommand(cmd, targetServerProfileId);
-      if (res.ok) {
-        setCommandInput('');
-        setCommandOutput((prev) => [
-          ...prev.slice(-30),
-          `> /${cmd.replace(/^\//, '')}`,
-          ...(res.output && res.output.length > 0 ? res.output : ['(команда выполнена)']),
-        ]);
-        const tail = await api.adminLogsTail(160, targetServerProfileId);
-        if (tail.ok && tail.lines) setLogLines(tail.lines);
-      } else {
-        onToast(res.error || 'Ошибка команды');
-      }
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
   const loadPterodactylOverview = async () => {
     try {
       const [rRes, bRes] = await Promise.all([api.adminPteroResources(), api.adminPteroListBackups()]);
@@ -871,7 +738,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         resetDrafts();
       }
       onToast(saveRes.status.persistenceWarning || 'Настройки подключения обновлены');
-      await loadRemotePack(activeProfileId);
+      if (packRequested.current) await loadRemotePack(activeProfileId);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -879,12 +746,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  useEffect(()=>{
+    if(tab==='console' && secretsStatus?.hasPterodactylKey) void loadPterodactylOverview();
+  },[tab,secretsStatus?.hasPterodactylKey,activeProfileId]);
+
+  const navigate=(next:AdminTab)=>{
+    setConfirmPower(null);
+    setConfirmDeleteMod(null);
+    setPublish(null);
+    setAnnounce(false);
+    setTab(next);
+  };
   const tabItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+    { id:'overview',label:'Обзор',icon:<LayoutDashboard size={15}/> },
     { id: 'players', label: 'Игроки', icon: <Users className="w-3.5 h-3.5" /> },
-    { id: 'diagnostics', label: 'БТ-Диагностика', icon: <Activity className="w-3.5 h-3.5" /> },
-    { id: 'mods', label: 'Сборка и моды', icon: <Package className="w-3.5 h-3.5" /> },
+    { id: 'diagnostics', label: 'Диагностика', icon: <Activity className="w-3.5 h-3.5" /> },
+    { id: 'mods', label: 'Сборка', icon: <Package className="w-3.5 h-3.5" /> },
     { id: 'branding', label: 'Оформление', icon: <Palette className="w-3.5 h-3.5" /> },
-    { id: 'console', label: 'Консоль и сервер', icon: <Terminal className="w-3.5 h-3.5" /> },
+    { id: 'console', label: 'Консоль', icon: <Terminal className="w-3.5 h-3.5" /> },
     { id: 'setup', label: 'Подключение', icon: <KeyRound className="w-3.5 h-3.5" /> },
   ];
 
@@ -893,7 +772,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     : workflows[0];
 
   return (
-    <div className="workspace-panel flex-1 flex flex-col min-h-0">
+    <div className="admin-panel workspace-panel flex-1 flex flex-col min-h-0">
       {/* Header */}
       <div className="workspace-toolbar px-4 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -907,41 +786,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </button>
           <Shield className="w-4 h-4 text-[#dfaa4c] shrink-0" />
           <span className="text-sm font-bold text-white truncate">Админ-панель</span>
-          {packConfig && (
-            <span className="text-[11px] font-mono text-zinc-400 shrink-0">
-              [{packConfig.profileId} · v{packConfig.version}]
-            </span>
-          )}
+          {activeProfileId && <span className="ad-profile">{activeProfileId}{packConfig?' · '+packConfig.version:''}</span>}
         </div>
-
-        <div className="flex items-center gap-2 text-[11px]">
-          <span
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 border ${
-              adminState.status === 'connected'
-                ? 'bg-[#2f7d4e]/20 border-[#64bd86]/40 text-[#8ad7a7]'
-                : adminState.status === 'connecting'
-                  ? 'bg-amber-950/30 border-amber-500/30 text-amber-200'
-                  : 'bg-zinc-900 border-white/10 text-zinc-400'
-            }`}
-          >
-            {adminState.status === 'connected' ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
-            {adminState.status === 'connected'
-              ? 'Мост ECDH активен'
-              : adminState.status === 'connecting'
-                ? 'Подключение…'
-                : 'Мост отключён'}
+        <div className="ad-controls">
+          {snapshot && live && <span className="ad-stamp" title="Автообновление каждые 20 секунд в активном окне">
+            Данные на {new Date(snapshot.capturedAt).toLocaleTimeString('ru-RU')}
+          </span>}
+          <span className="ad-link-state" data-connected={connected}>
+            {connected?<Wifi size={14}/>:<WifiOff size={14}/>}
+            {connected?'Подключено':connection==='connecting'?'Подключение…':'Нет связи'}
           </span>
-
-          {adminState.status !== 'connected' && (
-            <button
-              type="button"
-              onClick={handleReconnectBridge}
-              disabled={busyAction === 'bridge'}
-              className="mc-btn-matte px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:text-white"
-            >
-              Подключить
-            </button>
-          )}
+          {connected && live && <button type="button" className="ad-button" onClick={()=>void refresh()}
+            disabled={!!busyAction||refreshing} title="Обновить данные сервера" aria-label="Обновить данные сервера">
+            <RefreshCw size={14} className={refreshing?'animate-spin':''}/>Обновить
+          </button>}
+          {!connected && connection!=='connecting' && <button type="button" className="ad-button" onClick={handleReconnectBridge} disabled={!!busyAction}>Подключить</button>}
         </div>
       </div>
 
@@ -950,15 +809,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         role="tablist"
         aria-label="Разделы админ-панели"
         onKeyDown={(e) => {
-          if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+          if (!['Home','End','ArrowLeft','ArrowRight'].includes(e.key)) return;
           e.preventDefault();
           const idx = tabItems.findIndex((item) => item.id === tab);
-          const next = tabItems[(idx + (e.key === 'ArrowRight' ? 1 : -1) + tabItems.length) % tabItems.length];
-          setTab(next.id);
-          e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[tabItems.indexOf(next)]?.focus();
-          if (next.id === 'console' && secretsStatus?.hasPterodactylKey) {
-            loadPterodactylOverview();
-          }
+          const next = e.key==='Home'?0:e.key==='End'?tabItems.length-1:(idx+(e.key==='ArrowRight'?1:-1)+tabItems.length)%tabItems.length;
+          navigate(tabItems[next].id);
+          e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
         }}
         className="px-4 pt-2 bg-[#101e2d] border-b border-white/[0.07] flex items-center gap-1 shrink-0 overflow-x-auto"
       >
@@ -969,12 +825,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             role="tab"
             tabIndex={tab === t.id ? 0 : -1}
             aria-selected={tab === t.id}
-            onClick={() => {
-              setTab(t.id);
-              if (t.id === 'console' && secretsStatus?.hasPterodactylKey) {
-                loadPterodactylOverview();
-              }
-            }}
+            id={'ad-tab-'+t.id} aria-controls="ad-content"
+            onClick={() => navigate(t.id)}
             className={`px-3 py-2 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition whitespace-nowrap ${
               tab === t.id
                 ? 'border-[#83ebcb] text-white bg-white/[0.05]'
@@ -988,16 +840,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       </div>
 
       {/* Bridge Error Banner (server tabs) */}
-      {adminState.error && (tab === 'players' || tab === 'diagnostics' || tab === 'console') && (
-        <div className="mx-4 mt-3 px-3 py-2 bg-amber-950/35 border border-amber-500/35 text-xs text-amber-200 flex items-center justify-between gap-2 shrink-0">
-          <span className="truncate">{adminState.error}</span>
-          <button
-            type="button"
-            onClick={handleReconnectBridge}
-            className="mc-btn-matte px-2.5 py-1 text-[11px] font-semibold text-white shrink-0"
-          >
-            Повторить
-          </button>
+      {targetProfileMatches && (live||tab==='diagnostics') && (adminState.error || (connected&&refreshError)) && (
+        <div className="ad-banner" role="alert">
+          {adminState.error||refreshError}
         </div>
       )}
 
@@ -1019,395 +864,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )}
 
       {/* Active Tab Content */}
-      <div key={tab} className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div key={tab} id="ad-content" role="tabpanel" aria-labelledby={'ad-tab-'+tab} className="ad-content flex-1 overflow-y-auto p-4 space-y-4">
+        {tab==='overview' && <AdminOverview history={history} refreshError={refreshError} status={connection} snapshot={snapshot} secrets={secretsStatus} go={navigate}
+          openLog={value=>{consoleSession.setFilter(value);consoleSession.setQuery('');navigate('console');}}
+          announce={()=>{navigate('players');setAnnounce(true);}}/>}
+        {publish && <AdminConfirm title={publish==='mods'?'Опубликовать сборку для всех игроков?':'Опубликовать оформление для всех игроков?'}
+          onClose={()=>setPublish(null)} submit="Опубликовать" busy={!!busyAction}
+          onConfirm={()=>{setPublish(null);void (publish==='mods'?handlePublishMods():handlePublishBranding());}}>
+          <p>Профиль {targetServerProfileId} · {secretsStatus?.githubRepo}</p>
+          {publish==='mods'?<p>Версия {nextVersion.trim()||'автоматически'} · Модов {(candidate??currentClientMods).length}</p>
+            :<p>{brandName} · {brandServerHost} · {brandServerPort}</p>}
+          <p>После публикации игроки получат изменения при проверке обновлений.</p>
+        </AdminConfirm>}
         {/* ================= DIAGNOSTICS TAB ================= */}
         {tab === 'diagnostics' && (
           <AdminDiagnosticsTab
             targetProfileId={targetServerProfileId}
-            bridgeConnected={adminState.status === 'connected'}
+            bridgeConnected={connected}
             onToast={onToast}
           />
         )}
 
         {/* ================= PLAYERS TAB ================= */}
-        {tab === 'players' && (
-          <>
-            <div className="grid grid-cols-5 gap-2">
-              <div className="desk-surface border border-white/[0.08] px-3 py-2">
-                <div className="text-[10px] text-zinc-400 uppercase">Онлайн</div>
-                <div className="text-sm font-bold text-white mt-0.5">
-                  {metrics ? `${metrics.onlineCount} / ${metrics.maxPlayers}` : '—'}
-                </div>
-              </div>
-              <div className="desk-surface border border-white/[0.08] px-3 py-2">
-                <div className="text-[10px] text-zinc-400 uppercase">TPS / MSPT</div>
-                <div className="text-sm font-bold text-[#64bd86] mt-0.5">
-                  {metrics ? `${metrics.tps.toFixed(1)} · ${metrics.mspt.toFixed(0)}мс` : '—'}
-                </div>
-              </div>
-              <div className="desk-surface border border-white/[0.08] px-3 py-2">
-                <div className="text-[10px] text-zinc-400 uppercase">Память JVM</div>
-                <div className="text-sm font-bold text-zinc-100 mt-0.5">
-                  {metrics ? `${(metrics.ramUsedMb / 1024).toFixed(1)} / ${(metrics.ramMaxMb / 1024).toFixed(0)} ГБ` : '—'}
-                </div>
-              </div>
-              <div className="desk-surface border border-white/[0.08] px-3 py-2 flex items-center justify-between">
-                <div>
-                  <div className="text-[10px] text-zinc-400 uppercase">Whitelist</div>
-                  <div className="text-xs font-bold text-zinc-200 mt-0.5">
-                    {metrics ? (metrics.whitelistEnabled ? 'Включён' : 'Выключен') : '—'}
-                  </div>
-                </div>
-                {metrics && (
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={async () => {
-                      setBusyAction('wl-toggle');
-                      try {
-                        const res = await api.adminSetWhitelist({
-                          enabled: !metrics.whitelistEnabled,
-                          expectedProfileId: targetServerProfileId,
-                        });
-                        onToast(res.ok ? 'Whitelist обновлён' : res.error || 'Ошибка');
-                      } catch (err) {
-                        onToast(err instanceof Error ? err.message : String(err));
-                      } finally {
-                        setBusyAction(null);
-                      }
-                    }}
-                    className="mc-btn-matte px-2 py-1 text-[11px] font-semibold text-zinc-200 shrink-0"
-                  >
-                    {metrics.whitelistEnabled ? 'Выкл' : 'Вкл'}
-                  </button>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={handleRefreshSnapshot}
-                disabled={busyAction === 'snap'}
-                className="desk-surface border border-white/[0.08] px-3 py-2 flex items-center justify-center gap-1.5 text-xs font-semibold text-zinc-200 transition"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 text-[#64bd86] ${busyAction === 'snap' ? 'animate-spin' : ''}`} />
-                Обновить
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <form onSubmit={handleBroadcast} className="flex gap-1.5">
-                <input
-                  value={broadcastText}
-                  onChange={(e) => setBroadcastText(e.target.value)}
-                  placeholder="Объявление в игровой чат…"
-                  className="flex-1 desk-surface border border-white/10 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#64bd86]"
-                />
-                <button
-                  type="submit"
-                  disabled={!broadcastText.trim() || busyAction === 'broadcast'}
-                  className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-zinc-100 disabled:opacity-40 flex items-center gap-1"
-                >
-                  <Send className="w-3.5 h-3.5 text-[#64bd86]" />
-                  В чат
-                </button>
-              </form>
-
-              <div className="flex gap-1.5">
-                <input
-                  value={manualNick}
-                  onChange={(e) => setManualNick(e.target.value)}
-                  placeholder="Ник для ручного бана / WL…"
-                  className="flex-1 desk-surface border border-white/10 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#64bd86]"
-                />
-                <button
-                  type="button"
-                  disabled={!manualNick.trim() || busyAction !== null}
-                  onClick={() => {
-                    setPendingPlayerConfirm(null);
-                    setBanTarget({ name: manualNick.trim() });
-                    setBanReason('Заблокирован администратором');
-                  }}
-                  className="mc-btn-matte px-2.5 py-1.5 text-xs font-semibold text-red-300 disabled:opacity-40"
-                >
-                  Бан
-                </button>
-                <button
-                  type="button"
-                  disabled={!manualNick.trim() || busyAction !== null}
-                  onClick={async () => {
-                    const nick = manualNick.trim();
-                    setBusyAction(`wl-add:${nick}`);
-                    try {
-                      const res = await api.adminSetWhitelist({
-                        addName: nick,
-                        expectedProfileId: targetServerProfileId,
-                      });
-                      onToast(res.ok ? `${nick} добавлен в Whitelist` : res.error || 'Ошибка');
-                      if (res.ok) setManualNick('');
-                    } catch (err) {
-                      onToast(err instanceof Error ? err.message : String(err));
-                    } finally {
-                      setBusyAction(null);
-                    }
-                  }}
-                  className="mc-btn-matte px-2.5 py-1.5 text-xs font-semibold text-[#8ad7a7] disabled:opacity-40"
-                >
-                  +WL
-                </button>
-              </div>
-            </div>
-
-            {banTarget && (
-              <div className="p-3 bg-red-950/35 border border-red-500/40 flex items-center gap-2">
-                <Ban className="w-4 h-4 text-red-400 shrink-0" />
-                <span className="text-xs font-semibold text-white shrink-0">Бан {banTarget.name}:</span>
-                <input
-                  value={banReason}
-                  onChange={(e) => setBanReason(e.target.value)}
-                  placeholder="Причина бана…"
-                  className="flex-1 bg-[#0c0f0e] border border-white/15 px-2.5 py-1 text-xs text-white"
-                />
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={handleConfirmBan}
-                  className="px-3 py-1 bg-red-700 hover:bg-red-600 disabled:opacity-50 text-xs font-bold text-white"
-                >
-                  {busyAction?.startsWith('ban:') ? 'Блокировка…' : 'Забанить'}
-                </button>
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => setBanTarget(null)}
-                  className="mc-btn-matte px-2.5 py-1 text-xs text-zinc-300"
-                >
-                  Отмена
-                </button>
-              </div>
-            )}
-
-            {pendingPlayerConfirm && (
-              <div className="p-3 bg-amber-950/35 border border-amber-500/40 flex items-center justify-between gap-2 text-xs">
-                <span className="text-amber-100">
-                  {pendingPlayerConfirm.type === 'kick'
-                    ? `Кикнуть игрока ${pendingPlayerConfirm.name} с сервера?`
-                    : pendingPlayerConfirm.nextOp
-                      ? `Выдать права администратора (OP) игроку ${pendingPlayerConfirm.name}?`
-                      : `Снять права администратора (OP) с игрока ${pendingPlayerConfirm.name}?`}
-                </span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={handleConfirmPlayerAction}
-                    className="px-3 py-1 bg-amber-700 hover:bg-amber-600 disabled:opacity-50 text-xs font-bold text-white"
-                  >
-                    {busyAction?.startsWith('player:') ? 'Выполнение…' : 'Подтвердить'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => setPendingPlayerConfirm(null)}
-                    className="mc-btn-matte px-2.5 py-1 text-xs text-zinc-300"
-                  >
-                    Отмена
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    ['all', `Все игроки (${snapshot?.players.length ?? 0})`],
-                    ['online', `Онлайн (${snapshot?.onlinePlayers.length ?? 0})`],
-                    ['bans_wl', 'Баны / WL / OP'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setPlayerFilter(key)}
-                    className={`px-2.5 py-1 text-xs font-semibold border transition ${
-                      playerFilter === key
-                        ? 'bg-[#2f7d4e]/25 border-[#64bd86]/45 text-white'
-                        : 'desk-surface border-white/[0.08] text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="relative w-56">
-                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  value={playerQuery}
-                  onChange={(e) => setPlayerQuery(e.target.value)}
-                  placeholder="Поиск по нику / UUID…"
-                  className="w-full desk-surface border border-white/10 pl-8 pr-2.5 py-1 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#64bd86]"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              {filteredPlayers.length === 0 && (
-                <div className="p-6 text-center text-xs text-zinc-400 desk-surface border border-white/[0.06]">
-                  {adminState.status !== 'connected'
-                    ? 'Подключите админ-мост к запущенному серверу для просмотра игроков.'
-                    : 'Игроки по фильтру не найдены.'}
-                </div>
-              )}
-
-              {filteredPlayers.map((pl) => {
-                const live = snapshot?.onlinePlayers.find((o) => o.uuid === pl.uuid);
-                return (
-                  <div
-                    key={pl.uuid || pl.name}
-                    className="desk-surface border border-white/[0.08] px-3 py-2 flex items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <PlayerHeadAvatar name={pl.name} size={28} />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-bold text-white truncate">{pl.name}</span>
-                          {pl.online && (
-                            <span className="px-1.5 py-0.5 bg-[#2f7d4e]/30 border border-[#64bd86]/45 text-[10px] font-semibold text-[#8ad7a7]">
-                              ОНЛАЙН
-                            </span>
-                          )}
-                          {pl.banned && (
-                            <span
-                              title={pl.banReason || 'Забанен'}
-                              className="px-1.5 py-0.5 bg-red-950/60 border border-red-500/45 text-[10px] font-semibold text-red-300"
-                            >
-                              БАН{pl.banReason ? `: ${pl.banReason}` : ''}
-                            </span>
-                          )}
-                          {pl.op && (
-                            <span className="px-1.5 py-0.5 bg-[#dfaa4c]/20 border border-[#dfaa4c]/45 text-[10px] font-semibold text-[#f2ca77]">
-                              OP
-                            </span>
-                          )}
-                          {pl.whitelisted && (
-                            <span className="px-1.5 py-0.5 bg-sky-950/50 border border-sky-500/40 text-[10px] font-semibold text-sky-300">
-                              WL
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="text-[11px] text-zinc-400 flex items-center gap-2 mt-0.5 flex-wrap">
-                          <span>Вход: {formatDateTime(pl.lastSeenMs)}</span>
-                          <span>·</span>
-                          <span>Входов: {pl.joinCount}</span>
-                          <span>·</span>
-                          <span>Время: {formatDuration(pl.totalPlaySeconds)}</span>
-                          {live && (
-                            <>
-                              <span>·</span>
-                              <span className="font-mono text-zinc-300">
-                                {live.pingMs} мс · {live.dimension.replace('minecraft:', '')} ({live.x}, {live.y}, {live.z})
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      {pl.online && (
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => {
-                            setBanTarget(null);
-                            setPendingPlayerConfirm({ type: 'kick', name: pl.name });
-                          }}
-                          className="mc-btn-matte px-2 py-1 text-[11px] text-zinc-200 hover:text-white"
-                        >
-                          Кик
-                        </button>
-                      )}
-                      {pl.banned ? (
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={async () => {
-                            setBusyAction(`unban:${pl.name}`);
-                            try {
-                              const res = await api.adminUnbanPlayer({
-                                name: pl.name,
-                                uuid: pl.uuid || undefined,
-                                expectedProfileId: targetServerProfileId,
-                              });
-                              onToast(res.ok ? `${pl.name} разбанен` : res.error || 'Ошибка');
-                            } catch (err) {
-                              onToast(err instanceof Error ? err.message : String(err));
-                            } finally {
-                              setBusyAction(null);
-                            }
-                          }}
-                          className="mc-btn-matte px-2 py-1 text-[11px] font-semibold text-[#8ad7a7]"
-                        >
-                          Разбан
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => {
-                            setPendingPlayerConfirm(null);
-                            setBanTarget({ name: pl.name, uuid: pl.uuid || undefined });
-                            setBanReason('Нарушение правил сервера');
-                          }}
-                          className="mc-btn-matte px-2 py-1 text-[11px] font-semibold text-red-300 hover:text-red-200"
-                        >
-                          Бан
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={async () => {
-                          setBusyAction(`wl:${pl.name}`);
-                          try {
-                            const res = await api.adminSetWhitelist(
-                              pl.whitelisted
-                                ? { removeName: pl.name, expectedProfileId: targetServerProfileId }
-                                : { addName: pl.name, expectedProfileId: targetServerProfileId },
-                            );
-                            onToast(res.ok ? `Whitelist для ${pl.name} обновлён` : res.error || 'Ошибка');
-                          } catch (err) {
-                            onToast(err instanceof Error ? err.message : String(err));
-                          } finally {
-                            setBusyAction(null);
-                          }
-                        }}
-                        title={pl.whitelisted ? 'Убрать из Whitelist' : 'Добавить в Whitelist'}
-                        className="mc-btn-matte px-2 py-1 text-[11px] text-zinc-300 hover:text-white"
-                      >
-                        {pl.whitelisted ? '−WL' : '+WL'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={() => {
-                          setBanTarget(null);
-                          setPendingPlayerConfirm({ type: 'op', name: pl.name, nextOp: !pl.op });
-                        }}
-                        className="mc-btn-matte px-2 py-1 text-[11px] text-amber-200 hover:text-white"
-                      >
-                        {pl.op ? '−OP' : '+OP'}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        )}
+        {tab==='players' && <AdminPlayers profileId={targetServerProfileId} snapshot={snapshot} connected={connected}
+          busy={!!busyAction} setBusy={setBusyAction} onToast={onToast} announce={announce}
+          draft={broadcastText} setDraft={setBroadcastText}/>}
 
         {/* ================= MODS & PACK TAB ================= */}
+        {(tab==='mods'||tab==='branding') && remoteLoadStatus==='loading' &&
+          <p className="ad-banner" role="status">Получаем актуальную сборку из GitHub…</p>}
         {tab === 'mods' && (
           <>
             {(trackedWorkflow || pendingDeploySha) && (
@@ -1448,17 +933,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <button
                 type="button"
                 onClick={handleScanServerMods}
-                disabled={busyAction === 'scan' || !canPublishToRepo}
+                disabled={!!busyAction || !canPublishToRepo || !connected}
                 className="mc-btn-play px-3.5 py-2 text-xs font-bold text-white disabled:opacity-45 flex items-center gap-1.5"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'scan' ? 'animate-spin' : ''}`} />
-                Подтянуть и сверить моды с сервера
+                {busyAction==='scan'?'Сверяем файлы…':'Сверить с сервером'}
               </button>
 
               <button
                 type="button"
                 onClick={handleUploadCustomJar}
-                disabled={busyAction === 'upload-jar'}
+                disabled={!!busyAction||!connected}
                 className="mc-btn-matte px-3 py-2 text-xs font-semibold text-zinc-100 flex items-center gap-1.5"
               >
                 <Upload className="w-3.5 h-3.5 text-[#dfaa4c]" />
@@ -1629,7 +1114,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={handlePublishMods}
+                    onClick={()=>setPublish('mods')}
                     disabled={!canPublishToRepo || Boolean(busyAction) || Boolean(review?.errors.length)}
                     className="mc-btn-play px-4 py-2 text-xs font-bold text-white disabled:opacity-45 flex items-center gap-1.5"
                   >
@@ -1651,7 +1136,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
                 <button
                   type="submit"
-                  disabled={busyAction === 'mr-search'}
+                  disabled={!!busyAction||!modrinthQuery.trim()||!canPublishToRepo}
                   className="mc-btn-matte px-3 py-1.5 text-xs font-semibold text-white"
                 >
                   Найти
@@ -1677,7 +1162,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         ) : (
                           <button
                             type="button"
-                            disabled={busyAction === `mr:${h.projectId}`}
+                            disabled={!!busyAction||!connected||!canPublishToRepo}
                             onClick={() => handleInstallModrinthEverywhere(h)}
                             title="Установить на сервер и добавить в сборку"
                             className="mc-btn-matte px-2 py-1 text-[11px] font-semibold text-[#8ad7a7] shrink-0"
@@ -1692,63 +1177,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               )}
             </div>
 
-            {serverMods.length > 0 && (
-              <div className="desk-surface border border-white/[0.08] p-3 space-y-2">
-                <div className="text-xs font-bold text-zinc-200">Файлы в /mods/ на сервере ({serverMods.length})</div>
-                {confirmDeleteMod && (
-                  <div className="p-2.5 bg-red-950/40 border border-red-500/40 flex items-center justify-between gap-2 text-xs">
-                    <span className="text-red-200 truncate">
-                      Отключить <strong className="font-mono text-white">{confirmDeleteMod}</strong> на сервере (в mods-disabled/)?
-                    </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={() => handleConfirmDeleteMod(confirmDeleteMod)}
-                        className="px-3 py-1 bg-red-700 hover:bg-red-600 disabled:opacity-50 font-bold text-white"
-                      >
-                        {busyAction?.startsWith('del-mod:') ? 'Удаление…' : 'Отключить'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={() => setConfirmDeleteMod(null)}
-                        className="mc-btn-matte px-2.5 py-1 text-zinc-300"
-                      >
-                        Отмена
-                      </button>
-                    </div>
-                  </div>
-                )}
-                <div className="space-y-1 max-h-52 overflow-y-auto">
-                  {serverMods.map((m) => (
-                    <div key={m.filename} className="flex items-center justify-between gap-2 px-2 py-1 bg-black/25 text-xs">
-                      <span className="font-mono text-zinc-200 truncate">{m.filename}</span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-[11px] text-zinc-500">{formatBytesShort(m.size)}</span>
-                        {!m.filename.toLowerCase().startsWith('sredizemye-voice-bridge') && (
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() => setConfirmDeleteMod(m.filename)}
-                            title="Отключить на сервере (в mods-disabled/)"
-                            aria-label={`Отключить мод ${m.filename}`}
-                            className="p-1 text-zinc-500 hover:text-red-400 disabled:opacity-40"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            {remoteLoadStatus==='ready' && <ModInventory client={currentClientMods} server={serverInventory}
+              onDisable={setConfirmDeleteMod} busy={!!busyAction||!connected}/>}
+            {confirmDeleteMod && <AdminConfirm title="Отключить мод на сервере?" submit="Отключить"
+              busy={!!busyAction} onClose={()=>setConfirmDeleteMod(null)} onConfirm={()=>void handleConfirmDeleteMod(confirmDeleteMod)}>
+              <code>{confirmDeleteMod}</code>
+              <p>Файл переместится в mods-disabled. Изменение вступит в силу после перезапуска сервера.</p>
+            </AdminConfirm>}
           </>
         )}
 
         {/* ================= BRANDING TAB ================= */}
-        {tab === 'branding' && (
+        {tab === 'branding' && remoteLoadStatus==='ready' && (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -2009,8 +1449,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="flex justify-end">
               <button
                 type="button"
-                onClick={handlePublishBranding}
-                disabled={!canPublishToRepo || busyAction === 'publish-brand'}
+                onClick={()=>setPublish('branding')}
+                disabled={!canPublishToRepo || !!busyAction}
                 className="mc-btn-play px-4 py-2 text-xs font-bold text-white disabled:opacity-45 flex items-center gap-1.5"
               >
                 <Rocket className="w-3.5 h-3.5" />
@@ -2022,7 +1462,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
         {/* ================= CONSOLE & SERVER TAB ================= */}
         {tab === 'console' && (
-          <div className="space-y-3">
+          <div className="ad-console-workspace">
             <div className="desk-surface border border-white/[0.08] p-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs">
                 <Server className="w-4 h-4 text-[#64bd86]" />
@@ -2084,106 +1524,52 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 ) : (
                   <button
                     type="button"
-                    disabled={busyAction !== null}
+                    disabled={busyAction !== null || !connected}
                     onClick={() => setConfirmPower('stop')}
+                    aria-label="Сохранить и остановить сервер"
                     className="mc-btn-matte px-3 py-1 text-xs font-semibold text-red-300 flex items-center gap-1"
                   >
                     <Power className="w-3.5 h-3.5" />
-                    Сохранить и остановить (через мод)
+                    Сохранить и остановить
                   </button>
                 )}
               </div>
             </div>
 
             {confirmPower && (
-              <div className="p-2.5 bg-red-950/40 border border-red-500/40 flex items-center justify-between text-xs">
-                <span className="text-red-200">
-                  Подтвердить {confirmPower === 'restart' ? 'перезапуск' : 'остановку'} сервера (сейчас онлайн {metrics?.onlineCount ?? '?'} чел.)?
-                </span>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={async () => {
-                      const sig = confirmPower;
-                      setConfirmPower(null);
-                      setBusyAction('ptero-power');
-                      try {
-                        const res = secretsStatus?.hasPterodactylKey
-                          ? await api.adminPteroPower(sig)
-                          : await api.adminStopServer(targetServerProfileId, true);
-                        onToast(res.ok ? 'Команда отправлена' : res.error || 'Ошибка');
-                      } catch (err) {
-                        onToast(err instanceof Error ? err.message : String(err));
-                      } finally {
-                        setBusyAction(null);
-                      }
-                    }}
-                    className="px-3 py-1 bg-red-700 hover:bg-red-600 disabled:opacity-50 font-bold text-white"
-                  >
-                    Подтвердить
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => setConfirmPower(null)}
-                    className="mc-btn-matte px-2.5 py-1 text-zinc-300"
-                  >
-                    Отмена
-                  </button>
-                </div>
-              </div>
+              <AdminConfirm
+                title={confirmPower === 'restart' ? 'Перезапустить сервер?' : 'Остановить сервер?'}
+                submit={confirmPower === 'restart' ? 'Перезапустить' : 'Остановить'}
+                busy={!!busyAction}
+                onClose={() => setConfirmPower(null)}
+                onConfirm={async () => {
+                  const sig = confirmPower;
+                  setConfirmPower(null);
+                  setBusyAction('ptero-power');
+                  try {
+                    const res = secretsStatus?.hasPterodactylKey
+                      ? await api.adminPteroPower(sig)
+                      : await api.adminStopServer(targetServerProfileId, true);
+                    onToast(res.ok ? 'Команда отправлена' : res.error || 'Не удалось отправить команду.');
+                  } catch (err) {
+                    onToast(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+              >
+                <p>{secretsStatus?.hasPterodactylKey
+                  ? 'Сервер InCloudGame · ' + secretsStatus.pterodactylServerId
+                  : 'Профиль · ' + (targetServerProfileId ?? 'текущий')}</p>
+                <p>{metrics ? 'Сейчас в сети ' + metrics.onlineCount + '. ' : 'Число игроков неизвестно. '}
+                  Все активные игроки будут отключены.</p>
+                {confirmPower === 'stop' && !secretsStatus?.hasPterodactylKey &&
+                  <p>Перед выключением мир сохранится. Для запуска потребуется панель хостинга.</p>}
+              </AdminConfirm>
             )}
 
-            <div className="bg-[#091421] border border-white/[0.08] p-2.5 space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span>latest.log (последние строки)</span>
-                <button
-                  type="button"
-                  disabled={busyAction === 'logs-tail'}
-                  onClick={async () => {
-                    setBusyAction('logs-tail');
-                    try {
-                      const res = await api.adminLogsTail(200, targetServerProfileId);
-                      if (res.ok && res.lines) {
-                        setLogLines(res.lines);
-                        setCommandOutput([]);
-                      } else if (!res.ok) {
-                        onToast(res.error || 'Не удалось обновить лог');
-                      }
-                    } catch (err) {
-                      onToast(err instanceof Error ? err.message : String(err));
-                    } finally {
-                      setBusyAction(null);
-                    }
-                  }}
-                  className="text-[#64bd86] hover:underline disabled:opacity-50"
-                >
-                  {busyAction === 'logs-tail' ? 'Загрузка…' : 'Обновить лог'}
-                </button>
-              </div>
-              <pre
-                ref={consolePreRef}
-                className="h-56 overflow-y-auto text-[11px] font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed select-text"
-              >
-                {[...logLines, ...commandOutput].join('\n') || 'Лог пока пуст…'}
-              </pre>
-              <form onSubmit={handleRunCommand} className="flex gap-2 pt-1 border-t border-white/[0.08]">
-                <input
-                  value={commandInput}
-                  onChange={(e) => setCommandInput(e.target.value)}
-                  placeholder="Введите команду Minecraft (например: list, save-all, weather clear)…"
-                  className="flex-1 desk-surface border border-white/10 px-2.5 py-1.5 text-xs font-mono text-white"
-                />
-                <button
-                  type="submit"
-                  disabled={!commandInput.trim() || busyAction === 'cmd'}
-                  className="mc-btn-play px-3.5 py-1.5 text-xs font-bold text-white"
-                >
-                  Выполнить
-                </button>
-              </form>
-            </div>
+            <AdminConsole profileId={targetServerProfileId} connected={connected} busy={!!busyAction} setBusy={setBusyAction}
+              lines={logLines} setLines={setLogLines} onToast={onToast} session={consoleSession}/>
 
             {secretsStatus?.hasPterodactylKey && (
               <div className="desk-surface border border-white/[0.08] p-3 space-y-2">

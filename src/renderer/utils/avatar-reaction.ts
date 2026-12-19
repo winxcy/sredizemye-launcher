@@ -180,19 +180,20 @@ export class AvatarReaction {
     const side = sideOf(hit);
     const t = this.age;
     const kick = Math.sin(t * 19) * Math.exp(-t * 6.5) * 1.65 * this.heat;
-    const angry = Math.min(1, t * 9, Math.max(0, (1.35 * this.heat - t) * 3.5));
+    const angry = MathUtils.smoothstep(t, 0, 0.085) *
+      (1 - MathUtils.smoothstep(t, 0.64 * this.heat, 1.08 * this.heat));
     const glance = Math.sin(Math.PI * Math.min(1, t / 0.63));
     const lower = hit.joint.endsWith('Leg');
     const face = hit.joint === 'head';
     const chest = hit.joint === 'body';
     const weight = clamp(0.4 - hit.local.y * 0.055, 0.22, 1);
     // Recoil first. Inspect the contact, then turn back to the viewer and scowl.
-    head.rotation.x = MathUtils.lerp(head.rotation.x, 0.19, angry)
+    head.rotation.x = MathUtils.lerp(head.rotation.x, 0.265, angry)
       + (face ? -0.48 : 0.08) * kick + (lower ? 0.53 : face ? 0 : 0.24) * glance;
     head.rotation.y += -side * (face ? 0.62 : 0.12) * kick;
     const focus = -player.rotation.y + (face ? 0 : side * (chest ? 0.22 : 0.57) * glance);
     head.rotation.y = MathUtils.lerp(head.rotation.y, focus, angry * 0.86);
-    head.rotation.z += side * (0.18 * kick + 0.11 * angry);
+    head.rotation.z += side * (0.135 * kick + 0.035 * angry);
     body.rotation.y += side * 0.16 * kick;
     body.rotation.x -= (chest ? 0.36 : 0.09) * kick;
     head.position.z -= (chest ? 2.15 : 0.52) * kick;
@@ -211,7 +212,7 @@ export class AvatarReaction {
       }
     }
     gaze.anger = angry;
-    gaze.blink = Math.max(gaze.blink, Math.max(0, 1 - Math.abs(t - 0.065) * 15));
+    gaze.blink = gaze.blink * (1 - angry);
     gaze.x = MathUtils.lerp(gaze.x, face ? 0 : side * glance, angry);
     gaze.y = MathUtils.lerp(gaze.y, lower ? glance : 0, angry);
   }
@@ -222,7 +223,7 @@ export class AvatarReaction {
     if (this.grip || this.recovery > 0) this.applySwing(player, dt);
     if (this.impact) {
       this.age += dt;
-      if (this.age < 1.35 * this.heat) this.flinch(player, this.impact, gaze);
+      if (this.age < 1.12 * this.heat) this.flinch(player, this.impact, gaze);
       else this.impact = null;
     }
     return gaze;

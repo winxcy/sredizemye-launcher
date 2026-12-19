@@ -7,7 +7,6 @@ import { pathToFileURL } from 'url';
 import {
   app,
   BrowserWindow,
-  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -39,7 +38,7 @@ import { createElectronSafeStorageCipher } from './auth/token-store';
 import { LauncherOrchestrator } from './orchestrator';
 import { canUseLocalDevPack } from './sync/manifest';
 import { isKnownServerOnlyModFilename } from '../shared/admin-mod-plan';
-import { listScreenshotsInGameDir, resolveSafeScreenshotPath } from './screenshots';
+import { registerScreenshotHandlers } from './screenshot-ipc';
 import {
   APP_PROTOCOL_ORIGIN,
   APP_PROTOCOL_SCHEME,
@@ -48,6 +47,8 @@ import {
   parseSafeExternalHttpUrl,
   resolveAppProtocolFilePath,
 } from './security-guards';
+
+import { restrictMapPlayers } from './map-privacy';
 
 // Register custom privileged `app://sredizemye/` scheme BEFORE `app.whenReady()` so
 // packaged renderer receives true HTTP `Content-Security-Policy` headers & secure-context APIs (H1 + H2).
@@ -66,6 +67,7 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow: BrowserWindow | null = null;
 let appTray: Tray | null = null;
+let autoMinimized = false;
 let mapView: WebContentsView | null = null;
 let mapViewUrl: string | null = null;
 let mapViewOrigin: string | null = null;
@@ -146,6 +148,12 @@ function loadTrayIcon(): Electron.NativeImage {
   return nativeImage.createEmpty();
 }
 
+function minimizeForGame(): void {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized()) return;
+  autoMinimized = true;
+  mainWindow.minimize();
+}
+
 function restoreMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -196,18 +204,8 @@ function ensureTray(): void {
     });
     appTray = tray;
   } catch {
-    // Fallback cleanly if OS tray unavailable
-    mainWindow?.minimize();
+    // The launch callback will minimize instead if the OS has no tray.
   }
-}
-
-function buildScreenshotThumbnail(absPath: string): string {
-  const img = nativeImage.createFromPath(absPath);
-  if (img.isEmpty()) return '';
-  const size = img.getSize();
-  const targetWidth = size.width > 320 ? 320 : size.width;
-  const thumb = targetWidth > 0 && size.width > 320 ? img.resize({ width: targetWidth, quality: 'good' }) : img;
-  return `data:image/jpeg;base64,${thumb.toJPEG(78).toString('base64')}`;
 }
 
 function clampMapBounds(raw: unknown): MapViewBounds {
@@ -536,6 +534,7 @@ if (!gotSingleLock) {
 
     // Harden isolated BlueMap partition: deny all browser permission requests by default
     const bluemapSession = session.fromPartition('persist:bluemap');
+    restrictMapPlayers(bluemapSession);
     bluemapSession.setPermissionCheckHandler(() => false);
     bluemapSession.setPermissionRequestHandler((_wc, _permission, callback) => {
       callback(false);
@@ -628,21 +627,21 @@ if (!gotSingleLock) {
         }
         return undefined;
       },
-      onCloseForLaunch: () => {
-        mainWindow?.minimize();
-      },
+      onCloseForLaunch: minimizeForGame,
       onGameStarted: (settings) => {
         if (settings.hideToTrayOnLaunch) {
           ensureTray();
-          mainWindow?.hide();
+          if (appTray) mainWindow?.hide();
+          else minimizeForGame();
         } else if (settings.closeOnLaunch) {
-          mainWindow?.minimize();
+          minimizeForGame();
         }
       },
       onGameExited: () => {
-        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+        if (mainWindow && !mainWindow.isDestroyed() && (appTray || autoMinimized)) {
           restoreMainWindow();
         }
+        autoMinimized = false;
         destroyTray();
       },
     });
@@ -665,6 +664,8 @@ if (!gotSingleLock) {
     };
 
     mainWindow = createWindow();
+    // If the player came back manually, respect any subsequent manual minimization.
+    mainWindow.on('restore', () => { autoMinimized = false; });
     mainWindow.on('closed', () => {
       mainWindow = null;
       destroyTray();
@@ -674,11 +675,15 @@ if (!gotSingleLock) {
       destroyMapView();
     });
 
+    let taskbarProgress = -1;
     orchestrator.onProgress((p) => {
+      // Mirror measurable transfers in the Dock / taskbar, including while minimized.
+      const fraction = p.bytesTotal && p.percent >= 0 && p.percent < 100 ? Math.floor(p.percent) / 100 : -1;
+      if (taskbarProgress !== fraction && mainWindow && !mainWindow.isDestroyed()) {
+        taskbarProgress = fraction;
+        mainWindow.setProgressBar(fraction);
+      }
       sendToRenderer('launcher:progress', p);
-    });
-    orchestrator.logger.onLog((entry) => {
-      sendToRenderer('launcher:log', entry);
     });
     orchestrator.onStateChanged((st) => {
       sendToRenderer('launcher:stateChanged', st);
@@ -693,6 +698,7 @@ if (!gotSingleLock) {
       sendToRenderer('launcher:contentProgress', p);
     });
     orchestrator.adminBridge.onState((ast) => {
+      if (ast.snapshot && !isAdminAccount(orchestrator?.auth.getCurrentAccount())) return;
       sendToRenderer('launcher:adminState', ast);
     });
 
@@ -713,9 +719,13 @@ if (!gotSingleLock) {
     handleTrusted('launcher:selectProfile', (id) => orchestrator!.selectProfile(String(id)));
     handleTrusted('launcher:checkForUpdates', () => orchestrator!.checkForUpdates());
     handleTrusted('launcher:runnerBoard', (replay) => orchestrator!.runnerBoard(replay as string | undefined));
-    handleTrusted('launcher:getFriends', () => orchestrator!.getFriends());
     handleTrusted('launcher:pingServer', () => orchestrator!.pingServer());
-    handleTrusted('launcher:play', () => orchestrator!.play());
+    handleTrusted('launcher:play', (destination) => {
+      if (destination !== undefined && destination !== 'server' && destination !== 'menu') {
+        throw new Error('Неизвестный способ запуска');
+      }
+      return orchestrator!.play({ destination });
+    });
     handleTrusted('launcher:cancelLaunch', () => orchestrator!.cancelLaunch());
     handleTrusted('launcher:killGame', () => orchestrator!.killGame());
     handleTrusted('launcher:clearCrash', () => orchestrator!.clearCrash());
@@ -730,42 +740,9 @@ if (!gotSingleLock) {
     handleTrusted('launcher:applyGraphicsPreset', (preset) =>
       orchestrator!.applyGraphicsPreset(preset as GraphicsPreset),
     );
-    handleTrusted('launcher:listScreenshots', (profileId) => {
-      const gameDir = orchestrator!.resolveGameDirForProfile(
-        typeof profileId === 'string' && profileId.trim() ? profileId.trim() : undefined,
-      );
-      return listScreenshotsInGameDir(gameDir, buildScreenshotThumbnail);
-    });
-    handleTrusted('launcher:copyScreenshotToClipboard', (filename, profileId) => {
-      try {
-        const gameDir = orchestrator!.resolveGameDirForProfile(
-          typeof profileId === 'string' && profileId.trim() ? profileId.trim() : undefined,
-        );
-        const absPath = resolveSafeScreenshotPath(gameDir, filename);
-        const img = nativeImage.createFromPath(absPath);
-        if (img.isEmpty()) {
-          return { ok: false, error: 'Не удалось прочитать изображение скриншота' };
-        }
-        clipboard.writeImage(img);
-        return { ok: true };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
-      }
-    });
-    handleTrusted('launcher:openScreenshot', async (filename, profileId) => {
-      try {
-        const gameDir = orchestrator!.resolveGameDirForProfile(
-          typeof profileId === 'string' && profileId.trim() ? profileId.trim() : undefined,
-        );
-        const absPath = resolveSafeScreenshotPath(gameDir, filename);
-        const openErr = await shell.openPath(absPath);
-        return openErr ? { ok: false, error: openErr } : { ok: true };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
-      }
-    });
+    registerScreenshotHandlers(handleTrusted, () => mainWindow, id => orchestrator!.screenshotGameDir(id), loadTrayIcon);
     handleTrusted('launcher:repairPack', () => orchestrator!.repairPack());
-    handleTrusted('launcher:getRecentLogs', () => orchestrator!.logger.getRecent());
+    handleTrusted('launcher:getRecentLogs', after => orchestrator!.logger.readSince(after));
 
     handleTrusted('launcher:applyLauncherUpdate', async () => {
       return orchestrator!.applyLauncherUpdate(
@@ -833,12 +810,6 @@ if (!gotSingleLock) {
     handleTrusted('launcher:openInstanceFolder', async () => {
       if (!isAdminAccount(orchestrator!.auth.getCurrentAccount())) return;
       await shell.openPath(orchestrator!.getInstanceGameDir());
-    });
-
-    handleTrusted('launcher:openScreenshotsFolder', async () => {
-      const dir = path.join(orchestrator!.getInstanceGameDir(), 'screenshots');
-      fs.mkdirSync(dir, { recursive: true });
-      await shell.openPath(dir);
     });
 
     handleTrusted('launcher:contentSearch', (req) =>

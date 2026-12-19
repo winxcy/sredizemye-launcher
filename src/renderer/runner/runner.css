@@ -254,3 +254,43 @@
   }
   @keyframes run-spin { to { transform: rotate(360deg); } }
 }
+
+/* Bring the controls in with the bridge, instead of covering the turning avatar. */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes enter-run-hud {
+    from { opacity: 0; transform: translateY(7px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .run-hud[data-reduced=false] > :is(.run-bar,.run-guide,.run-wings) {
+    animation: enter-run-hud .28s .18s ease-out backwards;
+  }
+}
+
+.run-keys {display:flex;align-items:center;gap:5px;pointer-events:auto;}
+.run-keys button {
+  width:32px;height:30px;display:grid;place-items:center;font-size:16px;
+  border:1px solid #c3e5ff5e;border-bottom-width:2px;border-radius:5px;background:#244260;color:white;
+}
+.run-keys button:disabled {opacity:.4;}
+.run-keys button:hover:not(:disabled) {background:#34618c;}
+.run-keys button:active:not(:disabled) {background:#72e0c7;color:#122640;}
+.run-warning {bottom:88px;}
+.run-guide {padding:9px 12px;gap:12px;}
+.run-instructions {gap:14px;justify-content:space-between;}
+.run-instructions h3 {font-size:19px;}
+.run-instructions dl {display:grid;}
+.run-instructions dl div {display:flex;justify-content:space-between;align-items:center;border-top:1px solid #c4e3ff24;padding:12px 0;}
+.run-instructions dd {color:var(--ice);font-weight:600;}
+.run-instructions p {color:#c0d3e7;line-height:1.5;}
+.run-instructions>button {width:100%;justify-content:center;gap:8px;border:1px solid #adcfef42;background:#234260;color:white;}
+.run-instructions>button:hover {background:#325271;}
+@media(max-height:690px) {
+  .run-instructions dl div {padding:9px 0;}
+  .run-instructions {font-size:13px;gap:10px;}
+}
+@media (max-width:1100px) {
+  .run-stats strong {font-size:17px;}
+  .run-stats span {font-size:14px;}
+  .run-stats {gap:7px;}
+  .run-hud[data-mac=true] .run-bar {padding-left:83px;}
+}

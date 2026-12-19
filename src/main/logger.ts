@@ -26,7 +26,7 @@ function readTailUtf8(filePath: string, maxBytes: number): string {
 }
 
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
-  [/(--accessToken\s+)(\S+)/gi, '$1[REDACTED]'],
+  [/(--(?:accessToken|clientToken|totpToken|password)(?:,\s*|=|\s+))([^\s,\]]+)/gi, '$1[REDACTED]'],
   [/("accessToken"\s*:\s*")([^"]+)(")/gi, '$1[REDACTED]$3'],
   [/("password"\s*:\s*")([^"]+)(")/gi, '$1[REDACTED]$3'],
   [/("totpToken"\s*:\s*")([^"]+)(")/gi, '$1[REDACTED]$3'],
@@ -64,6 +64,7 @@ export class LauncherLogger {
   private entries: LogEntry[] = [];
   private entriesHead = 0;
   private listeners = new Set<(entry: LogEntry) => void>();
+  private cursor = 0;
   private logFilePath: string | null = null;
   private logsDir: string | null = null;
   private writesSinceRotateCheck = 0;
@@ -138,6 +139,13 @@ export class LauncherLogger {
     return this.entriesHead > 0 ? this.entries.slice(this.entriesHead) : [...this.entries];
   }
 
+  // Only the visible log drawer requests deltas. No renderer traffic while Minecraft runs.
+  readSince(after?: unknown) {
+    const known = typeof after === 'number' && Number.isSafeInteger(after) && after >= 0 && after <= this.cursor;
+    const count = Math.min(500, known ? this.cursor - after : this.cursor);
+    return { cursor: this.cursor, entries: count ? this.entries.slice(-count) : [] };
+  }
+
   private scheduleAsyncFlush(): void {
     if (this.flushTimer || !this.logFilePath) return;
     this.flushTimer = setTimeout(() => {
@@ -200,6 +208,7 @@ export class LauncherLogger {
       text: safe,
     };
     this.entries.push(entry);
+    this.cursor++;
     if (this.entries.length - this.entriesHead > MAX_MEMORY_LOGS) {
       this.entriesHead++;
       if (this.entriesHead >= MAX_MEMORY_LOGS) {

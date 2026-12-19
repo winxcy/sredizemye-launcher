@@ -1,5 +1,6 @@
 import net from 'net';
-import type { ServerPingResult } from '../../shared/types';
+import type { ServerProbe } from '../../shared/types';
+import { playerId } from '../../shared/friends';
 import { NETWORK_TIMEOUTS } from '../../shared/constants';
 
 const MAX_SLP_FRAME_BYTES = 64 * 1024; // 64 KiB cap against malicious/broken endpoints
@@ -31,23 +32,6 @@ function decodeVarInt(buf: Buffer, offset: number): { value: number; nextOffset:
   }
 }
 
-const MAX_MOTD_DEPTH = 16;
-
-function flattenMotd(desc: unknown, depth = 0): string {
-  if (depth > MAX_MOTD_DEPTH) return '';
-  if (typeof desc === 'string') return desc.replace(/§[0-9a-fk-or]/gi, '').trim();
-  if (desc && typeof desc === 'object') {
-    const obj = desc as { text?: string; extra?: unknown[] };
-    const parts: string[] = [];
-    if (typeof obj.text === 'string') parts.push(obj.text);
-    if (Array.isArray(obj.extra)) {
-      for (const item of obj.extra) parts.push(flattenMotd(item, depth + 1));
-    }
-    return parts.join('').replace(/§[0-9a-fk-or]/gi, '').trim();
-  }
-  return '';
-}
-
 function formatPingError(raw: string): string {
   const lower = raw.toLowerCase();
   if (lower.includes('timeout') || lower.includes('etimedout')) {
@@ -73,7 +57,7 @@ export async function pingMinecraftServer(
   host: string,
   port: number,
   timeoutMs = NETWORK_TIMEOUTS.pingMs,
-): Promise<ServerPingResult> {
+): Promise<ServerProbe> {
   const checkedAt = new Date().toISOString();
   const cleanHost = typeof host === 'string' ? host.trim() : '';
   if (!cleanHost || !Number.isInteger(port) || port < 1 || port > 65535) {
@@ -86,7 +70,7 @@ export async function pingMinecraftServer(
     };
   }
 
-  return new Promise<ServerPingResult>((resolve) => {
+  return new Promise<ServerProbe>((resolve) => {
     let done = false;
     let socket: net.Socket;
     try {
@@ -102,7 +86,7 @@ export async function pingMinecraftServer(
       return;
     }
 
-    const finish = (res: ServerPingResult) => {
+    const finish = (res: ServerProbe) => {
       if (done) return;
       done = true;
       clearTimeout(deadlineTimer);
@@ -112,7 +96,7 @@ export async function pingMinecraftServer(
 
     // A valid status and a measured RTT are independent. Some proxies close
     // after the status or omit the optional ping exchange entirely.
-    let pending: { status: ServerPingResult; sentAt: bigint } | undefined;
+    let pending: { status: ServerProbe; sentAt: bigint } | undefined;
     const fail = (error: string) => finish(pending?.status ?? {
       online: false, playersOnline: 0, playersMax: 0, checkedAt, error,
     });
@@ -181,29 +165,23 @@ export async function pingMinecraftServer(
           players?: {
             online?: number;
             max?: number;
-            sample?: Array<{ name?: string; id?: string }>;
+            sample?: Array<{ id?: string }>;
           };
-          description?: unknown;
         };
 
-        const playersSample = Array.isArray(payload.players?.sample)
-          ? payload.players!.sample
-              .filter((p) => typeof p?.name === 'string' && p.name.trim().length > 0)
-              .slice(0, 100)
-              .map((p) => ({
-                name: p.name!.trim(),
-                id: typeof p.id === 'string' ? p.id : '',
-              }))
+        // Never retain third-party display names, badges or MOTD in the probe.
+        // Only normalised IDs are needed for a transient local friend lookup.
+        const sampleIds = Array.isArray(payload.players?.sample)
+          ? [...new Set(payload.players.sample.map(entry => playerId(entry?.id)).filter(Boolean))]
           : undefined;
-
-        const status: ServerPingResult = {
+        const status: ServerProbe = {
           online: true,
           playerCountKnown: Number.isSafeInteger(payload.players?.online) && (payload.players?.online ?? -1) >= 0,
-          playersOnline: payload.players?.online ?? 0,
-          playersMax: payload.players?.max ?? 0,
-          playersSample,
-          version: payload.version?.name,
-          motd: flattenMotd(payload.description),
+          playersOnline: Number.isSafeInteger(payload.players?.online) ? Math.max(0, payload.players!.online!) : 0,
+          playersMax: Number.isSafeInteger(payload.players?.max) ? Math.max(0, payload.players!.max!) : 0,
+          sampleIds,
+          version: typeof payload.version?.name === 'string' && /^\d+(?:\.\d+){1,3}$/.test(payload.version.name)
+            ? payload.version.name : undefined,
           checkedAt,
         };
 
@@ -217,7 +195,7 @@ export async function pingMinecraftServer(
         ping.writeBigInt64BE(pending.sentAt, 2);
         socket.write(ping);
       } catch (err) {
-        fail(err instanceof Error ? err.message : String(err));
+        fail('Не удалось прочитать ответ сервера');
       }
     });
 

@@ -2,9 +2,11 @@ import { GRAPHICS } from '../shared/graphics';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Bell, Cpu, Download, ExternalLink, Map as MapIcon, RefreshCw, WifiOff, X } from 'lucide-react';
 import { LauncherHeader, type QuickPanel, type Workspace } from './components/LauncherHeader';
-import { AccountPanel, HelpPanel, LaunchOptions, Panel, SkinViewer3D } from './components/QuickPanels';
+import { AccountPanel, HelpPanel, Panel, SkinViewer3D } from './components/QuickPanels';
 import { LaunchControls, ServerLine } from './components/LaunchControls';
 import type { SettingsSection } from './components/SettingsModal';
+import { PackChanges } from './components/PackChanges';
+import { SessionReview } from './components/SessionReview';
 import { WorldBar } from './components/WorldBar';
 import './navigation.css';
 import type {
@@ -14,7 +16,7 @@ import type {
   DiagReportCategory,
   DiagReportTrigger,
   LaunchProgress,
-  LogEntry,
+  LaunchDestination,
   MapViewState,
   VoiceBridgeState,
 } from '../shared/types';
@@ -26,8 +28,9 @@ import {
 } from '../shared/constants';
 import logoImg from './assets/logo.png';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { isReadyStatus, launchSummary } from './utils/launch-summary';
+import { launchSummary } from './utils/launch-summary';
 import { Airship, Foothills, ForestSymbols, Snowfall } from './components/ForestVignette';
+import { useServerStatus } from './hooks/useServerStatus';
 import { useWindowActive } from './hooks/useWindowActive';
 import { HeroBackground, usesFortressScene } from './components/HeroBackground';
 import { lightingMode, resolveLighting } from './utils/lighting';
@@ -61,9 +64,9 @@ const ContentBrowserPanel = React.lazy(() =>
 const AdminPanel = React.lazy(() =>
   import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })),
 );
-const ScreenshotGalleryModal = React.lazy(() =>
-  import('./components/ScreenshotGalleryModal').then((m) => ({
-    default: m.ScreenshotGalleryModal,
+const ScreenshotGallery = React.lazy(() =>
+  import('./components/ScreenshotGallery').then((m) => ({
+    default: m.ScreenshotGallery,
   })),
 );
 
@@ -116,7 +119,6 @@ export const App: React.FC = () => {
     message: 'Готов к запуску',
     percent: 0,
   });
-  const [logs, setLogs] = useState<LogEntry[]>([]);
   const [newsOpen, setNewsOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginInitialUser, setLoginInitialUser] = useState('');
@@ -140,12 +142,15 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!hasNews) setNewsOpen(false);
   }, [hasNews]);
+  useEffect(() => {
+    if (!state?.lastSession && panel === 'session') setPanel(null);
+    if ((!state?.updateDiff?.available || state.packProblem) && panel === 'changes') setPanel(null);
+  }, [state?.lastSession, state?.updateDiff?.available, state?.packProblem, panel]);
   const [perfReportOpen, setPerfReportOpen] = useState(false);
   const [perfReportPreset, setPerfReportPreset] = useState<{
     category: DiagReportCategory;
     trigger: DiagReportTrigger;
   }>({ category: 'low-fps', trigger: 'manual' });
-  const [screenshotsOpen, setScreenshotsOpen] = useState(false);
   const [refreshingSkin, setRefreshingSkin] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
@@ -154,6 +159,7 @@ export const App: React.FC = () => {
   const [displacedExpanded, setDisplacedExpanded] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const [mapState, setMapState] = useState<MapViewState>({ loading: false, error: null });
+  const heroRef = useRef<HTMLDivElement>(null);
   const [runOrigin, setRunOrigin] = useState<DOMRect | null>(null);
   const [voiceState, setVoiceState] = useState<VoiceBridgeState>({
     status: 'disconnected',
@@ -173,9 +179,8 @@ export const App: React.FC = () => {
   const pendingPlayAfterLoginRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
-  const logsBufRef = useRef<LogEntry[]>([]);
-  const logsOpenRef = useRef(false);
-  const logsFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDestination = useRef<LaunchDestination | undefined>(undefined);
+  const bootstrapVersion = useRef(0);
   const [toast, setToast] = useState<string | null>(null);
 
   const manifestStats = useMemo(() => {
@@ -189,14 +194,6 @@ export const App: React.FC = () => {
     }
     return { modCount: count, modsBytes: bytes };
   }, [state?.activeManifest]);
-
-  // Keep logsOpenRef synced and hydrate LogsDrawer state only when open (0 App re-renders while closed!)
-  useEffect(() => {
-    logsOpenRef.current = logsOpen;
-    if (logsOpen) {
-      setLogs([...logsBufRef.current]);
-    }
-  }, [logsOpen]);
 
   const showToast = useCallback((msg: string) => {
     if (!mountedRef.current) return;
@@ -218,10 +215,6 @@ export const App: React.FC = () => {
         clearTimeout(toastTimerRef.current);
         toastTimerRef.current = null;
       }
-      if (logsFlushTimerRef.current) {
-        clearTimeout(logsFlushTimerRef.current);
-        logsFlushTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -231,10 +224,11 @@ export const App: React.FC = () => {
       setBootstrapError('Мост IPC лаунчера недоступен. Перезапустите приложение.');
       return;
     }
+    const version = ++bootstrapVersion.current;
     setBootstrapError(null);
     try {
       const st = await api.getBootstrapState();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || bootstrapVersion.current !== version) return;
       setState(st);
       setProgress(st.progress);
       if (typeof st.isWindowMaximized === 'boolean') {
@@ -243,7 +237,7 @@ export const App: React.FC = () => {
       wasGameRunningRef.current = st.isGameRunning;
       wasWindowReadyRef.current = st.isGameWindowReady;
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || bootstrapVersion.current !== version) return;
       setBootstrapError(
         err instanceof Error ? err.message : 'Не удалось инициализировать состояние лаунчера.',
       );
@@ -257,43 +251,13 @@ export const App: React.FC = () => {
       return;
     }
 
-    let cancelled = false;
-    fetchBootstrap();
-    api
-      .getRecentLogs()
-      .then((entries) => {
-        if (!cancelled) {
-          logsBufRef.current = entries.length > 500 ? entries.slice(entries.length - 500) : entries;
-          if (logsOpenRef.current) {
-            setLogs([...logsBufRef.current]);
-          }
-        }
-      })
-      .catch(() => {});
-    api
-      .getWindowMaximized?.()
-      .then((maximized) => {
-        if (!cancelled) setIsMaximized(Boolean(maximized));
-      })
-      .catch(() => {});
-
-    const offProg = api.onProgress((p) => setProgress(p));
-    const offLog = api.onLog((entry) => {
-      const buf = logsBufRef.current;
-      buf.push(entry);
-      if (buf.length > 500) {
-        logsBufRef.current = buf.slice(buf.length - 500);
-      }
-      if (logsOpenRef.current && !logsFlushTimerRef.current) {
-        logsFlushTimerRef.current = setTimeout(() => {
-          logsFlushTimerRef.current = null;
-          if (mountedRef.current && logsOpenRef.current) {
-            setLogs([...logsBufRef.current]);
-          }
-        }, 150);
-      }
+    void fetchBootstrap();
+    const offProg = api.onProgress((p) => {
+      if (p.stage === 'error') setRunOrigin(null);
+      setProgress(p);
     });
     const offState = api.onStateChanged((st) => {
+      bootstrapVersion.current++;
       setState(st);
       setProgress(st.progress);
       if (typeof st.isWindowMaximized === 'boolean') {
@@ -303,7 +267,6 @@ export const App: React.FC = () => {
         setConfirmKill(false);
       }
       const started = st.isGameRunning && !wasGameRunningRef.current;
-      if (started) setPanel(open => open === 'launch' ? null : open);
       if (st.lastCrash || (st.isGameWindowReady && !wasWindowReadyRef.current)) setRunOrigin(null);
       setWorkspace(page => {
         if (started && (page === 'map' || page === 'voice')) return 'home';
@@ -322,9 +285,8 @@ export const App: React.FC = () => {
     });
 
     return () => {
-      cancelled = true;
+      bootstrapVersion.current++;
       offProg();
-      offLog();
       offState();
       offMap();
       offVoice();
@@ -336,6 +298,9 @@ export const App: React.FC = () => {
   const activeServer = state?.activeManifest?.server ?? DEFAULT_SERVER;
   const canUseVoiceBridge = isVoiceBridgeAllowedAccount(state?.account);
   const canAccessAdmin = isAdminAccount(state?.account);
+  useEffect(()=>{
+    if (!canAccessAdmin || workspace!=='admin') setAdminState({status:'disconnected',error:null,snapshot:null});
+  },[canAccessAdmin,workspace,state?.account?.uuid,state?.activeManifest?.profileId]);
   const canOpenInstanceFolder = canAccessAdmin;
   const activeBluemapUrl = activeServer.bluemapUrl;
 
@@ -417,11 +382,15 @@ export const App: React.FC = () => {
     Boolean(people) ||
     perfReportOpen ||
     loginOpen ||
-    Boolean(runOrigin) ||
-    screenshotsOpen;
+    Boolean(runOrigin);
   // Let the player finish editing before presenting a crash. Only one dialog should own Escape.
   const anyModalOpen = playerDialogOpen || Boolean(state?.lastCrash);
 
+  const { ping, refresh: refreshServer, checking: checkingServer } = useServerStatus(
+    state ? JSON.stringify([state.account?.uuid, state.activeManifest?.profileId, state.activeManifest?.instanceId, activeServer.host, activeServer.port, state.isGameRunning]) : '',
+    windowActive && (Boolean(people) || (onHome && !anyModalOpen && !state?.isGameRunning)),
+    state?.serverPing ?? null,
+  );
   const hasMapOverlay = anyModalOpen || Boolean(mapState.error);
 
   useEffect(() => {
@@ -453,8 +422,9 @@ export const App: React.FC = () => {
   const isPreparingGame = isBusy || (Boolean(state?.isGameRunning) && !state?.isGameWindowReady);
 
   const openLoginDialog = useCallback(
-    (opts?: { continueToPlay?: boolean; username?: string; notice?: string | null }) => {
+    (opts?: { continueToPlay?: boolean; destination?: LaunchDestination; username?: string; notice?: string | null }) => {
       pendingPlayAfterLoginRef.current = Boolean(opts?.continueToPlay);
+      pendingDestination.current = opts?.destination;
       setLoginInitialUser(opts?.username ?? '');
       setLoginInitialNotice(opts?.notice ?? null);
       setLoginOpen(true);
@@ -462,15 +432,15 @@ export const App: React.FC = () => {
     [],
   );
 
-  const executePlay = useCallback(async () => {
+  const executePlay = useCallback(async (destination?: LaunchDestination) => {
     if (playRequested.current) return;
     playRequested.current = true;
     try {
-      const res = await window.sredizemye.play();
+      const res = await window.sredizemye.play(destination);
       if (!mountedRef.current) return;
       if (res.sessionExpired) {
         openLoginDialog({
-          continueToPlay: true,
+          continueToPlay: true, destination,
           username: state?.account?.username ?? '',
           notice: res.error || 'Сессия Ely.by истекла — введите пароль заново.',
         });
@@ -488,13 +458,13 @@ export const App: React.FC = () => {
     }
   }, [openLoginDialog, showToast, state?.account?.username]);
 
-  const handlePlayClick = async () => {
+  const handlePlayClick = async (destination?: LaunchDestination) => {
     if (!state || isBusy || state.isGameRunning) return;
     if (!state.account) {
-      openLoginDialog({ continueToPlay: true });
+      openLoginDialog({ continueToPlay: true, destination });
       return;
     }
-    await executePlay();
+    await executePlay(destination);
   };
 
   const handleRefreshSkin = async () => {
@@ -525,9 +495,10 @@ export const App: React.FC = () => {
       if (mountedRef.current) {
         showToast(next.offlineModeBanner || (next.launcherUpdate?.available
           ? 'Доступно обновление лаунчера'
-          : next.updateDiff?.available ? 'Доступна сборка ' + next.updateDiff.latestVersion : 'Проверка обновлений завершена'));
+          : next.updateDiff?.available ? 'Доступна сборка ' + next.updateDiff.latestVersion
+          : next.launcherUpdate?.error ? 'Сборка проверена. Версию лаунчера проверить не удалось.'
+          : 'Установлены последние версии сборки и лаунчера'));
       }
-      await window.sredizemye.pingServer();
     } catch (err) {
       if (mountedRef.current) {
         showToast(err instanceof Error ? err.message : 'Ошибка проверки обновлений');
@@ -725,7 +696,6 @@ export const App: React.FC = () => {
 
   const manifest = state.activeManifest;
   const { modCount, modsBytes } = manifestStats;
-  const ping = state.serverPing;
   const diff = state.updateDiff;
   const isMac = state.platform === 'darwin';
   const operationsLocked = isBusy || state.isGameRunning;
@@ -734,6 +704,8 @@ export const App: React.FC = () => {
   const openingGame = state.isGameRunning && !state.isGameWindowReady;
   const { retry: needsDownloadRetry, status: statusHeadline, action } = launchSummary({
     firstInstall: isFirstInstall,
+    packProblem: state.packProblem,
+    launcherUpdateAvailable: state.launcherUpdate?.available,
     offline: Boolean(state.offlineModeBanner),
     signedIn: Boolean(state.account),
     packBytes: manifest ? modsBytes : null,
@@ -760,12 +732,21 @@ export const App: React.FC = () => {
     state.weakPcAdvice && !operationsLocked && 'Совет по графике',
   ].filter(Boolean);
   const showNotice = panel === 'notices';
-  const ready = !isFirstInstall && !hasPackUpdate && state.account && isReadyStatus(progress);
+  const ready = !isFirstInstall && !hasPackUpdate && !needsDownloadRetry && state.account && progress.stage === 'idle';
+  const needsLauncher = state.packProblem === 'launcher-required' && state.launcherUpdate?.available;
   const launchControls = (
     <LaunchControls progress={progress} opening={openingGame} busy={isBusy} running={state.isGameRunning}
       checking={checkingUpdates} confirmKill={confirmKill} setConfirmKill={setConfirmKill}
       onError={showToast} onLogs={() => setLogsOpen(true)}
-      onPlay={needsDownloadRetry ? handleCheckUpdates : handlePlayClick} onOptions={() => setPanel('launch')}
+      ping={ping} quickConnect={Boolean(state.settings.quickPlayOnLaunch)}
+      lastSession={state.lastSession} onSession={() => setPanel('session')}
+      onChanges={hasPackUpdate && manifest ? () => setPanel('changes') : undefined}
+      onMenuOnce={() => void handlePlayClick('menu')}
+      onRun={onHome && !applyingUpdate && !state.isGameRunning ? () => {
+        const canvas = heroRef.current?.querySelector('canvas.home-avatar');
+        if (canvas) setRunOrigin(canvas.getBoundingClientRect());
+      } : undefined}
+      onPlay={needsLauncher ? () => setPanel('notices') : needsDownloadRetry ? handleCheckUpdates : () => void handlePlayClick()}
       retry={needsDownloadRetry} action={primaryCtaLabel} headline={statusHeadline}
       mode={ready ? (state.settings.quickPlayOnLaunch ? 'server' : 'menu') : undefined}
       detail={needsDownloadRetry ? state.offlineModeBanner : progress.stage === 'error' ? progress.detail : packDetails}/>
@@ -774,7 +755,7 @@ export const App: React.FC = () => {
   return (
     <div className="winter-launcher" data-light={lighting} data-resting={pauseAnimations}>
       <ForestSymbols/>
-      <div className="launch-scene" data-paused={pauseHeavyVisuals} data-launching={operationsLocked}>
+      <div className="launch-scene" data-run={Boolean(runOrigin)} data-quiet={Boolean(state.settings.reduceEffects)} data-paused={pauseHeavyVisuals} data-launching={operationsLocked}>
         {onHome && (
           <div className="landscape" aria-hidden="true">
             <div className={fortressScene ? 'fortress-film' : 'absolute inset-0'}>
@@ -783,7 +764,7 @@ export const App: React.FC = () => {
                 imageUrl={manifest?.backgroundUrl}
                 videoUrl={manifest?.backgroundVideoUrl}
                 paused={pauseHeavyVisuals}
-                unmountVideo={state.isGameRunning}
+                unmountVideo={state.isGameRunning || state.settings.reduceEffects}
               />
             </div>
             <div className="winter-shade" />
@@ -791,13 +772,12 @@ export const App: React.FC = () => {
               <div className="polar-sky"/>
               <Foothills/>
               <Airship/>
-              <Snowfall/>
+              {!state.settings.reduceEffects && <Snowfall/>}
             </>}
           </div>
         )}
         <LauncherHeader isMac={isMac} maximized={isMaximized} workspace={workspace} account={state.account}
           hasMap={Boolean(activeBluemapUrl)} navigate={setWorkspace} toggleMaximize={handleToggleMaximize}
-          gallery={screenshotsOpen} showGallery={() => setScreenshotsOpen(true)}
           showSettings={() => setSettingsPage('Графика')} showHelp={() => setPanel('help')}
           showAccount={() => state.account ? setPanel('profile') : openLoginDialog()}/>
         <main className="launch-workspace" data-page={workspace}>
@@ -805,12 +785,21 @@ export const App: React.FC = () => {
             <ErrorBoundary scope="panel" onReset={home}>
               <Suspense fallback={<PanelLoadingFallback label="Загрузка админ-панели…" />}>
                 <AdminPanel
+                  key={JSON.stringify([state.account?.uuid,manifest?.profileId,manifest?.instanceId])}
+                  active={windowActive && !anyModalOpen}
                   adminState={adminState}
                   activeProfileId={manifest?.profileId}
                   onBack={home}
                   onToast={showToast}
                   onRefreshLauncherUpdates={handleCheckUpdates}
                 />
+              </Suspense>
+            </ErrorBoundary>
+          ) : workspace === 'gallery' ? (
+            <ErrorBoundary scope="panel" onReset={home}>
+              <Suspense fallback={<PanelLoadingFallback label="Загрузка галереи…" />}>
+                <ScreenshotGallery key={manifest?.instanceId ?? 'default'} profileId={manifest?.profileId}
+                  onToast={showToast} isMac={isMac} active={!anyModalOpen} />
               </Suspense>
             </ErrorBoundary>
           ) : workspace === 'content' ? (
@@ -917,7 +906,7 @@ export const App: React.FC = () => {
               {notices.length > 0 && <button type="button" className="notice-link" onClick={() => setPanel('notices')} aria-haspopup="dialog">
                 <Bell size={15}/> {notices[0]}{notices.length > 1 && ' +' + (notices.length - 1)}
               </button>}
-              <div className="hero-content">
+              <div ref={heroRef} className="hero-content">
                 <div className="hero-copy">
                   <div className="hero-heading">
                     {manifest?.wordmarkUrl === '' ||
@@ -940,14 +929,14 @@ export const App: React.FC = () => {
                       {manifest?.subtitle || 'Дирижабли, заводы Create, 3D-карта и голосовой чат'}
                     </p>
                   </div>
-                  <ServerLine ping={ping} showPlayers={() => setPeople('players')}
+                  <ServerLine ping={ping} checking={checkingServer} onRefresh={refreshServer} showServer={() => setPeople('server')}
                     showFriends={canShowFriends ? () => setPeople('friends') : undefined}/>
                   {launchControls}
                 </div>
                 <Suspense fallback={null}>
                   <SkinViewer3D home width={500} height={500}
                     paused={anyModalOpen || !windowActive || applyingUpdate || (state.isGameRunning && !openingGame)}
-                    onRun={setRunOrigin}
+                    reduceEffects={state.settings.reduceEffects} onRun={setRunOrigin}
                     run={runOrigin ? { origin: runOrigin, onClose: () => setRunOrigin(null),
                       account: state.account,
                       progress: isPreparingGame ? progress : undefined, opening: openingGame, isMac } : undefined}
@@ -967,9 +956,17 @@ export const App: React.FC = () => {
         </main>
       </div>
 
+      {panel === 'changes' && manifest && diff?.available && (
+        <PackChanges diff={diff} minecraft={manifest.minecraft}
+          loader={formatLoaderLabel(manifest.loader.type, manifest.loader.version)}
+          onClose={closePanel} action={primaryCtaLabel}
+          onPlay={operationsLocked ? undefined : () => { closePanel(); void handlePlayClick(); }}/>
+      )}
+      {panel === 'session' && state.lastSession && <SessionReview summary={state.lastSession}
+        onClose={closePanel} onGraphics={() => { closePanel(); setSettingsPage('Графика'); }}/>}
       {panel === 'profile' && state.account && (
         <AccountPanel account={state.account} locked={operationsLocked} refreshing={refreshingSkin}
-          paused={pauseAnimations} onClose={closePanel} onRefresh={handleRefreshSkin} onLogout={handleLogout}
+          paused={pauseAnimations} reduceEffects={state.settings.reduceEffects} onClose={closePanel} onRefresh={handleRefreshSkin} onLogout={handleLogout}
           onError={showToast}/>
       )}
       {panel === 'help' && (
@@ -988,8 +985,6 @@ export const App: React.FC = () => {
             window.sredizemye.openInstanceFolder().catch(() => showToast('Не удалось открыть папку'));
           } : undefined}/>
       )}
-      {panel === 'launch' && <LaunchOptions state={state} onClose={closePanel} onSelect={handleSelectProfile}
-        onSettings={() => { closePanel(); setSettingsPage('Запуск'); }}/>}
       {showNotice && <Panel name="notices" title="Уведомления" onClose={closePanel}>
         {notices.length === 0 && <p className="panel-footnote">Новых уведомлений нет.</p>}
         <div className="space-y-2">
@@ -1120,18 +1115,21 @@ export const App: React.FC = () => {
             open={loginOpen}
             authMode={manifest?.authMode}
             nextAction={pendingPlayAfterLoginRef.current
-              ? isFirstInstall ? 'После входа начнётся установка игры' : 'После входа запустим Minecraft'
+              ? isFirstInstall ? 'После входа начнётся установка игры'
+              : (pendingDestination.current ?? (state.settings.quickPlayOnLaunch ? 'server' : 'menu')) === 'server'
+                ? 'После входа подключимся к серверу' : 'После входа откроем меню Minecraft'
               : undefined}
             initialUsername={loginInitialUser}
             initialNotice={loginInitialNotice}
             onClose={() => {
               setLoginOpen(false);
               pendingPlayAfterLoginRef.current = false;
+              pendingDestination.current = undefined;
             }}
             onSuccess={() => {
               if (pendingPlayAfterLoginRef.current) {
                 pendingPlayAfterLoginRef.current = false;
-                executePlay();
+                void executePlay(pendingDestination.current);
               }
             }}
             onLoginEly={(u, p, t) =>
@@ -1180,7 +1178,9 @@ export const App: React.FC = () => {
             onExportDiagnostics={handleExportDiagnostics}
             canOpenInstanceFolder={canOpenInstanceFolder}
             onOpenFolder={() => window.sredizemye.openInstanceFolder().catch(() => {})}
-            onOpenScreenshotsGallery={() => setScreenshotsOpen(true)}
+            onOpenScreenshotsGallery={() => setWorkspace('gallery')}
+            seasons={state.channel?.profiles}
+            onSelectSeason={handleSelectProfile}
             onToast={showToast}
           />
         </Suspense>
@@ -1191,7 +1191,6 @@ export const App: React.FC = () => {
           <LogsDrawer
             open={logsOpen}
             onClose={() => setLogsOpen(false)}
-            logs={logs}
             onExportDiagnostics={handleExportDiagnostics}
             onOpenPerfReport={() => {
               setPerfReportPreset({ category: 'low-fps', trigger: 'manual' });
@@ -1225,6 +1224,8 @@ export const App: React.FC = () => {
         <FriendsDialog
           key={[state.account?.uuid, manifest?.profileId, manifest?.instanceId, activeServer.host, activeServer.port].join(':')}
           initial={people} onClose={() => setPeople(null)} canShowFriends={canShowFriends}
+          refreshing={checkingServer} onRefresh={refreshServer} signedIn={Boolean(state.account)}
+          onJoin={operationsLocked || needsDownloadRetry ? undefined : () => { setPeople(null); void handlePlayClick('server'); }}
           lastPing={ping} address={activeServer.host + ':' + activeServer.port}/>
       )}
       {perfReportOpen && (
@@ -1244,19 +1245,6 @@ export const App: React.FC = () => {
         </Suspense>
       )}
 
-      {screenshotsOpen && (
-        <ErrorBoundary scope="panel" onReset={() => setScreenshotsOpen(false)}>
-          <Suspense fallback={null}>
-            <ScreenshotGalleryModal
-              open={screenshotsOpen}
-              profileId={manifest?.profileId}
-              onClose={() => setScreenshotsOpen(false)}
-              onOpenFolder={() => window.sredizemye.openScreenshotsFolder()}
-              onToast={showToast}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
     </div>
   );
 };

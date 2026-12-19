@@ -34,6 +34,14 @@ describe('Player-facing launch states', () => {
     expect(ready.status).not.toContain('мин');
   });
 
+  it('offers an update or a new verification instead of treating a blocked pack as a network outage', () => {
+    const installed = { ...guest, firstInstall: false, signedIn: true };
+    expect(launchSummary({ ...installed, packProblem:'launcher-required', launcherUpdateAvailable:true }))
+      .toMatchObject({retry:true,action:'К обновлению'});
+    expect(launchSummary({ ...installed, packProblem:'verification' }))
+      .toMatchObject({retry:true,action:'Проверить ещё раз'});
+  });
+
   it('preserves cached play and distinguishes updating a pack from installing it', () => {
     const installed = { ...guest, firstInstall: false, signedIn: true };
     expect(launchSummary({ ...installed, offline: true })).toMatchObject({ retry: false, action: 'Играть' });
@@ -60,6 +68,19 @@ describe('Player-facing launch states', () => {
     expect(render(20)).toContain('40% · ≈ 30 сек');
     expect(render(0)).toContain('40%');
     expect(render()).not.toContain('≈');
+  });
+
+  it('hides outdated speed and ETA while a mirror has stopped sending data', () => {
+    const html = renderToStaticMarkup(createElement(LaunchProgressBar, {
+      opening: false,
+      progress: {
+        stage: 'syncing-pack', message: 'Моды', percent: 40, bytesTotal: 1000,
+        bytesDownloaded: 400, speedBps: 20, transferAt: Date.now() - 5_001,
+      },
+    }));
+    expect(html).toContain('Ждём данные');
+    expect(html).toContain('40%');
+    expect(html).not.toMatch(/≈|КБ\/с/);
   });
 
   it('preserves the next action for guests with a generic idle message', () => {
@@ -107,8 +128,8 @@ describe('Player-facing launch states', () => {
 describe('Launcher navigation', () => {
   const noop = () => {};
   const header = {
-    isMac: true, maximized: false, workspace: 'home' as const, account: null, hasMap: false, gallery: false,
-    navigate: noop, showGallery: noop, showSettings: noop, showAccount: noop, showHelp: noop, toggleMaximize: noop,
+    isMac: true, maximized: false, workspace: 'home' as const, account: null, hasMap: false,
+    navigate: noop, showSettings: noop, showAccount: noop, showHelp: noop, toggleMaximize: noop,
   };
 
   it('renders only the tools available for this account, manifest and OS', () => {
@@ -134,22 +155,22 @@ describe('Launcher navigation', () => {
   it('distinguishes an unknown count from an empty server, and hides friends for guests', () => {
     const ping = { online: true, playersOnline: 0, playersMax: 25, checkedAt: new Date().toISOString() };
     const unknown = renderToStaticMarkup(createElement(ServerLine, {
-      ping: { ...ping, playerCountKnown: false }, showPlayers: noop,
+      ping: { ...ping, playerCountKnown: false }, showServer: noop,
     }));
     expect(unknown).toContain('Сервер онлайн');
     expect(unknown).not.toMatch(/0 \/ 25|Друзья/);
-    const empty = renderToStaticMarkup(createElement(ServerLine, { ping, showPlayers: noop, showFriends: noop }));
+    const empty = renderToStaticMarkup(createElement(ServerLine, { ping, showServer: noop, showFriends: noop }));
     expect(empty).toContain('0 / 25');
     expect(empty).toContain('Друзья');
   });
 
-  it('shows the same ping on the home screen and in the player list, even when only status is available', () => {
+  it('shows the same ping on the home screen and in the server details, even when only status is available', () => {
     const render = (latencyMs?: number, online = true) => {
       const ping = { online, playersOnline: 2, playersMax: 25, latencyMs, checkedAt: new Date().toISOString() };
       return [
-        renderToStaticMarkup(createElement(ServerLine, { ping, showPlayers: noop })),
+        renderToStaticMarkup(createElement(ServerLine, { ping, showServer: noop })),
         renderToStaticMarkup(createElement(FriendsDialog, {
-          initial: 'players', canShowFriends: false, address: 'localhost', lastPing: ping, onClose: noop,
+          initial: 'server', canShowFriends: false, address: 'localhost', lastPing: ping, onClose: noop,
         })),
       ];
     };
@@ -166,11 +187,11 @@ describe('Launcher navigation', () => {
   it('keeps the launch destination next to play and separates running controls from failure recovery', () => {
     const props = {
       busy: false, opening: false, running: false, checking: false, confirmKill: false, setConfirmKill: noop,
-      onError: noop, onPlay: noop, onOptions: noop, onLogs: noop, retry: false, action: 'Играть',
+      onError: noop, onPlay: noop, onLogs: noop, retry: false, action: 'Играть',
       headline: 'Готов к запуску', progress: guest.progress,
     };
     const idle = renderToStaticMarkup(createElement(LaunchControls, { ...props, mode: 'server' }));
-    expect(idle).toContain('Способ запуска');
+    expect(idle).not.toMatch(/Способ запуска|play-options/);
     expect(idle).toContain('Сразу на сервер');
     const running = renderToStaticMarkup(createElement(LaunchControls, { ...props, running: true, confirmKill: true }));
     expect(running).toContain('Закрыть принудительно?');

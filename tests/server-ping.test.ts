@@ -3,10 +3,15 @@ import { once } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import { pingMinecraftServer } from '../src/main/network/server-ping';
 
-const json = Buffer.from(JSON.stringify({ players: { online: 2, max: 25 } }));
-const status = Buffer.concat([Buffer.from([json.length + 2, 0, json.length]), json]);
+function statusFrame(players: unknown) {
+  const json = Buffer.from(JSON.stringify({ players }));
+  if (json.length > 125) throw Error('Test packet requires multi-byte lengths');
+  return Buffer.concat([Buffer.from([json.length + 2, 0, json.length]), json]);
+}
 
-async function probe(reply: (socket: net.Socket, ping: Buffer) => void, statusDelay = 0, timeout = 2000) {
+async function probe(reply: (socket: net.Socket, ping: Buffer) => void, statusDelay = 0, timeout = 2000,
+  players: unknown = { online: 2, max: 25 }) {
+  const status = statusFrame(players);
   let request: Buffer | undefined;
   const server = net.createServer(socket => {
     let received = Buffer.alloc(0);
@@ -48,6 +53,15 @@ describe('Minecraft server list latency', () => {
     expect(result).toMatchObject({ online: true, playersOnline: 2, playersMax: 25 });
     expect(result.latencyMs).toBeGreaterThanOrEqual(20);
     expect(elapsed - result.latencyMs!).toBeGreaterThan(110);
+  });
+
+  it('keeps unknown counts distinct from zero and filters duplicate or missing players', async () => {
+    const {result} = await probe((socket, ping) => socket.end(ping), 0, 2000, {
+      online: '2', max: -1, sample: [null, {}, { name:' Test ' }, { name:'Test' }],
+    });
+    expect(result).toMatchObject({
+      online: true, playersOnline:0, playerCountKnown:false, playersMax:0, sampleIds:[],
+    });
   });
 
   it.each(['wrong echo', 'wrong ID', 'short packet', 'timeout'])('preserves status without a latency on %s', async kind => {

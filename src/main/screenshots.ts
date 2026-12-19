@@ -1,138 +1,177 @@
-import fs from 'fs';
-import path from 'path';
-import type { ScreenshotItem } from '../shared/types';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { ScreenshotItem, ScreenshotTransfer, ScreenshotTransferResult } from '../shared/types';
 import { assertNoSymlinkSegments } from './content/game-content-config';
 
-const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
-const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
-const MAX_SCREENSHOTS = 48;
+const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+const extensions = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const maxSize = 96 * 1024 ** 2;
 
 export function assertSafeScreenshotFilename(raw: unknown): string {
-  if (typeof raw !== 'string') {
-    throw new Error('Некорректное имя файла скриншота');
-  }
-  const name = raw;
   if (
-    !name ||
-    name === '.' ||
-    name === '..' ||
-    name !== name.trim() ||
-    name.includes('/') ||
-    name.includes('\\') ||
-    name.includes('\0') ||
-    /[\x00-\x1f\x7f]/.test(name) ||
-    WINDOWS_RESERVED_NAMES.test(name)
+    typeof raw !== 'string' ||
+    !raw ||
+    raw.startsWith('.') ||
+    raw !== raw.trim() ||
+    /[<>:"/\\|?*\x00-\x1f\x7f]/.test(raw) ||
+    reserved.test(raw) ||
+    !extensions.has(path.extname(raw).toLowerCase())
   ) {
-    throw new Error(`Недопустимое имя файла скриншота: ${raw}`);
+    throw new Error('Выберите файл PNG, JPEG или WebP с допустимым именем.');
   }
-  const ext = path.extname(name).toLowerCase();
-  if (!ALLOWED_IMAGE_EXTS.has(ext)) {
-    throw new Error(`Неподдерживаемый формат скриншота: ${name}`);
-  }
-  return name;
+  return raw;
 }
 
-export function resolveSafeScreenshotPath(gameDir: string, filename: unknown): string {
-  const safeName = assertSafeScreenshotFilename(filename);
-  const abs = assertNoSymlinkSegments(gameDir, ['screenshots', safeName]);
-  if (!fs.existsSync(abs) || !fs.lstatSync(abs).isFile()) {
-    throw new Error(`Скриншот не найден: ${safeName}`);
-  }
-  return abs;
+export function screenshotDirectory(gameDir: string, create = false) {
+  const dir = assertNoSymlinkSegments(gameDir, ['screenshots']);
+  const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (st && !st.isDirectory()) throw new Error('Каталог снимков недоступен');
+  if (!st && create) fs.mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
-export type ThumbnailBuilder = (absPath: string) => string;
-
-const MAX_THUMBNAIL_CACHE_ENTRIES = 128;
-const thumbnailCache = new Map<string, string>();
-
-function getCachedThumbnail(
-  absPath: string,
-  sizeBytes: number,
-  mtimeMs: number,
-  buildThumbnail: ThumbnailBuilder,
-): string {
-  const key = `${absPath}|${sizeBytes}|${Math.trunc(mtimeMs)}`;
-  const cached = thumbnailCache.get(key);
-  if (cached !== undefined) {
-    // Refresh LRU order
-    thumbnailCache.delete(key);
-    thumbnailCache.set(key, cached);
-    return cached;
+function checkFile(file: string, expected?: ScreenshotItem) {
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!st?.isFile() || !st.size) throw new Error('Снимок не найден. Обновите галерею.');
+  if (st.size > maxSize) throw new Error('Изображение больше 96 МБ. Откройте его в папке.');
+  if (expected && (expected.sizeBytes !== st.size || expected.mtimeMs !== st.mtimeMs)) {
+    throw new Error('Снимок изменился. Обновите галерею.');
   }
-  const built = buildThumbnail(absPath);
-  if (built) {
-    thumbnailCache.set(key, built);
-    if (thumbnailCache.size > MAX_THUMBNAIL_CACHE_ENTRIES) {
-      const oldest = thumbnailCache.keys().next().value;
-      if (oldest !== undefined) thumbnailCache.delete(oldest);
+  return st;
+}
+
+export function resolveSafeScreenshotPath(gameDir: string, filename: unknown, expected?: ScreenshotItem) {
+  const name = assertSafeScreenshotFilename(filename);
+  const file = assertNoSymlinkSegments(gameDir, ['screenshots', name]);
+  checkFile(file, expected);
+  return file;
+}
+
+export function screenshotFile(gameDir: string, item: ScreenshotItem) {
+  return resolveSafeScreenshotPath(gameDir, item?.filename, item);
+}
+
+// Metadata only. No decoding, blocking reads per entry or hard cutoff at 48.
+export async function listScreenshotsInGameDir(gameDir: string): Promise<ScreenshotItem[]> {
+  const dir = screenshotDirectory(gameDir);
+  if (!fs.existsSync(dir)) return [];
+  const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  const items: ScreenshotItem[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < entries.length) {
+      const entry = entries[next++];
+      if (!entry.isFile()) continue;
+      try {
+        const filename = assertSafeScreenshotFilename(entry.name);
+        const st = await fs.promises.lstat(path.join(dir, filename));
+        if (st.isFile() && st.size) items.push({ filename, sizeBytes: st.size, mtimeMs: st.mtimeMs });
+      } catch {
+        /* A screenshot may be removed while the folder is being listed. */
+      }
     }
-  }
-  return built;
+  };
+  await Promise.all(Array.from({ length: Math.min(8, entries.length) }, worker));
+  return items.sort((a, b) => b.mtimeMs - a.mtimeMs || b.filename.localeCompare(a.filename));
 }
 
-export function listScreenshotsInGameDir(
-  gameDir: string,
-  buildThumbnail: ThumbnailBuilder,
-  limit = MAX_SCREENSHOTS,
-): ScreenshotItem[] {
-  let screenshotsDir: string;
+function sameFile(a: fs.Stats, b: fs.Stats) {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
+
+export async function readScreenshot(file: string, expected?: ScreenshotItem) {
+  const before = checkFile(file, expected);
+  const handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   try {
-    screenshotsDir = assertNoSymlinkSegments(gameDir, ['screenshots']);
-  } catch {
-    return [];
+    const actual = await handle.stat();
+    if (!actual.isFile() || !sameFile(before, actual)) throw new Error('Снимок изменился.');
+    const bytes = await handle.readFile();
+    if (!sameFile(before, await handle.stat()) || bytes.length !== before.size)
+      throw new Error('Снимок ещё записывается.');
+    const ext = path.extname(file).toLowerCase();
+    const valid =
+      ext === '.png'
+        ? bytes.length >= 24 && bytes.toString('hex', 0, 8) === '89504e470d0a1a0a'
+        : ext === '.webp'
+          ? bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP'
+          : bytes.length >= 4 && bytes.toString('hex', 0, 3) === 'ffd8ff';
+    if (!valid) throw new Error('Не удалось прочитать изображение.');
+    if (ext === '.png' && bytes.readUInt32BE(16) * bytes.readUInt32BE(20) > 100_000_000) {
+      throw new Error('Изображение слишком велико для предпросмотра.');
+    }
+    return { bytes, before };
+  } finally {
+    await handle.close();
   }
-  if (!fs.existsSync(screenshotsDir)) return [];
+}
 
-  const maxItems = Math.max(1, Math.min(MAX_SCREENSHOTS, limit));
-  const candidates: Array<{ filename: string; absPath: string; sizeBytes: number; mtimeMs: number }> = [];
-
-  for (const entry of fs.readdirSync(screenshotsDir)) {
-    if (entry.startsWith('.')) continue;
-    let safeName: string;
+async function writeUnique(dir: string, name: string, bytes: Buffer) {
+  const { name: base, ext } = path.parse(name);
+  for (let suffix = 0; suffix < 10_000; suffix++) {
+    const dest = path.join(dir, suffix ? base + ' (' + suffix + ')' + ext : name);
+    let file: fs.promises.FileHandle;
     try {
-      safeName = assertSafeScreenshotFilename(entry);
-    } catch {
-      continue;
+      file = await fs.promises.open(dest, 'wx');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw err;
     }
-    let abs: string;
     try {
-      abs = assertNoSymlinkSegments(gameDir, ['screenshots', safeName]);
-    } catch {
-      continue;
+      await file.writeFile(bytes);
+      await file.sync();
+    } catch (err) {
+      await file.close().catch(() => {});
+      await fs.promises.unlink(dest).catch(() => {});
+      throw err;
     }
-    let st: fs.Stats;
-    try {
-      st = fs.lstatSync(abs);
-    } catch {
-      continue;
-    }
-    if (!st.isFile() || st.size <= 0) continue;
-    candidates.push({
-      filename: safeName,
-      absPath: abs,
-      sizeBytes: st.size,
-      mtimeMs: st.mtimeMs,
-    });
+    await file.close();
+    return dest;
   }
+  throw new Error('Слишком много файлов с одинаковым именем.');
+}
 
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.filename.localeCompare(a.filename));
+export type TransferSource =
+  | { path: string; expected?: ScreenshotItem }
+  | { gameDir: string; expected: ScreenshotItem };
 
-  const out: ScreenshotItem[] = [];
-  for (const item of candidates.slice(0, maxItems)) {
-    let thumbnailDataUrl = '';
+function resolveSource(source: TransferSource) {
+  return 'gameDir' in source ? screenshotFile(source.gameDir, source.expected) : source.path;
+}
+
+export async function transferImages(
+  mode: ScreenshotTransfer,
+  sources: TransferSource[],
+  dir: string,
+): Promise<ScreenshotTransferResult> {
+  const to = await fs.promises.lstat(dir);
+  if (!to.isDirectory()) throw new Error('Выберите папку назначения.');
+  const result: ScreenshotTransferResult = { completed: 0, failed: 0, added: [] };
+  // Serialise large files to keep peak memory bounded, also across volumes.
+  for (const source of sources) {
     try {
-      thumbnailDataUrl = getCachedThumbnail(item.absPath, item.sizeBytes, item.mtimeMs, buildThumbnail);
-    } catch {
-      thumbnailDataUrl = '';
+      // Resolve one entry at a time. A deleted or replaced photo must not
+      // invalidate the rest of the batch or block the main thread up front.
+      const file = resolveSource(source);
+      const name = assertSafeScreenshotFilename(path.basename(file));
+      const parent = await fs.promises.stat(path.dirname(file));
+      if (parent.dev === to.dev && parent.ino === to.ino) throw new Error('Файл уже находится в этой папке.');
+      const { bytes, before } = await readScreenshot(file, source.expected);
+      const dest = await writeUnique(dir, name, bytes);
+      if (mode === 'move') {
+        const saved = await readScreenshot(dest);
+        if (!saved.bytes.equals(bytes) || !sameFile(before, checkFile(resolveSource(source)))) {
+          throw new Error('Не удалось подтвердить копию. Исходный файл сохранён.');
+        }
+        await fs.promises.unlink(file);
+      }
+      if (mode === 'import') result.added!.push(path.basename(dest));
+      result.completed++;
+    } catch (err) {
+      result.failed++;
+      if (source.expected) (result.skipped ??= []).push(source.expected.filename);
+      result.firstError ??=
+        err instanceof Error && !('code' in err) ? err.message : 'Проверьте права доступа и свободное место.';
     }
-    out.push({
-      filename: item.filename,
-      path: item.absPath,
-      sizeBytes: item.sizeBytes,
-      mtimeMs: item.mtimeMs,
-      thumbnailDataUrl,
-    });
   }
-  return out;
+  return result;
 }

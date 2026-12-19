@@ -11,6 +11,7 @@ export function ServerLatency({ ping, className = '' }: {
   const value = measured ? (ms < 1 ? '<1' : ms) : '—';
   return (
     <span className={`ping ${className}`.trim()}
+      data-quality={!measured ? 'unknown' : ms > 250 ? 'poor' : ms > 150 ? 'fair' : 'good'}
       title={measured ? 'Пинг до игрового сервера' : 'Сервер онлайн, но измерить пинг не удалось'}>
       <svg width="14" height="13" viewBox="0 0 14 13" fill="currentColor" aria-hidden="true">
         {thresholds.map((limit, index) => (

@@ -9,6 +9,10 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
+// While panels overlap during navigation, only the topmost dialog owns
+// navigation until it closes, including when focus is inside a nested input.
+const dialogs: HTMLElement[] = [];
+
 /**
  * Provides desktop-grade modal accessibility:
  * - Closes on Escape (via stable ref so parent re-renders never steal focus)
@@ -33,20 +37,24 @@ export function useDialogA11y(
 
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const container = containerRef.current;
+    if (!container) return;
+    dialogs.push(container);
+    const isTop = () => dialogs.at(-1) === container;
 
     const getVisibleFocusables = (root: HTMLElement): HTMLElement[] =>
       Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-        (el) => el.offsetParent !== null,
+        (el) => el.getClientRects().length > 0 && !el.matches(':disabled, [tabindex="-1"]') &&
+          !el.closest('[inert], [aria-hidden=true]') && getComputedStyle(el).visibility === 'visible',
       );
 
     const focusInitial = () => {
+      if (!isTop()) return;
       const preferred = initialFocusRefHolder.current?.current;
       // A visible fixed-position surface has no offsetParent in Chromium.
       if (preferred && preferred.getClientRects().length) {
         preferred.focus();
         return;
       }
-      if (!container) return;
       const focusables = getVisibleFocusables(container);
       if (focusables.length > 0) {
         focusables[0].focus();
@@ -58,7 +66,7 @@ export function useDialogA11y(
     const rafId = requestAnimationFrame(focusInitial);
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (!isTop() || e.defaultPrevented || e.isComposing) return;
       if (e.key === 'Escape') {
         if (e.repeat) return;
         e.preventDefault();
@@ -67,7 +75,7 @@ export function useDialogA11y(
         return;
       }
 
-      if (e.key === 'Tab' && container) {
+      if (e.key === 'Tab') {
         const focusables = getVisibleFocusables(container);
         if (focusables.length === 0) {
           e.preventDefault();
@@ -96,7 +104,9 @@ export function useDialogA11y(
     return () => {
       cancelAnimationFrame(rafId);
       document.removeEventListener('keydown', onKeyDown, true);
-      if (previouslyFocused && typeof previouslyFocused.focus === 'function' && previouslyFocused.isConnected) {
+      const restore = isTop();
+      dialogs.splice(dialogs.lastIndexOf(container), 1);
+      if (restore && previouslyFocused && typeof previouslyFocused.focus === 'function' && previouslyFocused.isConnected) {
         previouslyFocused.focus();
       }
     };
