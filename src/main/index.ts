@@ -22,6 +22,7 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron';
 import { APP_NAME, DEFAULT_SERVER, isAdminAccount, isVoiceBridgeAllowedAccount } from '../shared/constants';
+import { isMapLocked, MAP_LOCKED_MESSAGE } from '../shared/map-access';
 import type {
   AdminPublishRequest,
   AdminSecretsPatch,
@@ -44,11 +45,10 @@ import {
   APP_PROTOCOL_SCHEME,
   buildAppCspHeader,
   isExactAllowedOrigin,
-  parseSafeExternalHttpUrl,
   resolveAppProtocolFilePath,
 } from './security-guards';
 
-import { restrictMapPlayers } from './map-privacy';
+import { resolveExternalUrl, restrictMapPlayers } from './map-privacy';
 
 // Register custom privileged `app://sredizemye/` scheme BEFORE `app.whenReady()` so
 // packaged renderer receives true HTTP `Content-Security-Policy` headers & secure-context APIs (H1 + H2).
@@ -248,8 +248,14 @@ function destroyMapView(): void {
   mapViewDesiredVisible = true;
 }
 
-function resolveTrustedBluemapUrl(): string | null {
-  const candidate = orchestrator?.getBootstrapState().activeManifest?.server?.bluemapUrl || DEFAULT_SERVER.bluemapUrl;
+async function openExternal(raw: unknown): Promise<void> {
+  if (!orchestrator) return;
+  const url = resolveExternalUrl(raw, orchestrator.getBootstrapState());
+  if (url) await shell.openExternal(url);
+}
+
+function resolveTrustedBluemapUrl(activeUrl?: string): string | null {
+  const candidate = activeUrl || DEFAULT_SERVER.bluemapUrl;
   if (!candidate || !/^https?:\/\//i.test(candidate.trim())) return null;
   try {
     return new URL(candidate.trim()).toString();
@@ -443,10 +449,7 @@ function createWindow(): BrowserWindow {
   win.webContents.on('will-navigate', (event, targetUrl) => {
     if (!isExactAllowedOrigin(targetUrl, allowedAppOrigin)) {
       event.preventDefault();
-      const safeExternal = parseSafeExternalHttpUrl(targetUrl);
-      if (safeExternal) {
-        shell.openExternal(safeExternal);
-      }
+      void openExternal(targetUrl).catch(() => {});
     }
   });
 
@@ -461,10 +464,7 @@ function createWindow(): BrowserWindow {
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    const safeExternal = parseSafeExternalHttpUrl(url);
-    if (safeExternal) {
-      shell.openExternal(safeExternal);
-    }
+    void openExternal(url).catch(() => {});
     return { action: 'deny' };
   });
 
@@ -677,6 +677,8 @@ if (!gotSingleLock) {
 
     let taskbarProgress = -1;
     orchestrator.onProgress((p) => {
+      // Drop the native view even when the renderer is suspended or hidden.
+      if (mapView && isMapLocked(p)) destroyMapView();
       // Mirror measurable transfers in the Dock / taskbar, including while minimized.
       const fraction = p.bytesTotal && p.percent >= 0 && p.percent < 100 ? Math.floor(p.percent) / 100 : -1;
       if (taskbarProgress !== fraction && mainWindow && !mainWindow.isDestroyed()) {
@@ -686,6 +688,7 @@ if (!gotSingleLock) {
       sendToRenderer('launcher:progress', p);
     });
     orchestrator.onStateChanged((st) => {
+      if (mapView && isMapLocked(st.progress, st.isGameRunning)) destroyMapView();
       sendToRenderer('launcher:stateChanged', st);
     });
     orchestrator.voiceBridge.onState((vs) => {
@@ -800,12 +803,7 @@ if (!gotSingleLock) {
       }
     });
 
-    handleTrusted('launcher:openExternal', async (url) => {
-      const safeExternal = parseSafeExternalHttpUrl(url);
-      if (safeExternal) {
-        await shell.openExternal(safeExternal);
-      }
-    });
+    handleTrusted('launcher:openExternal', openExternal);
 
     handleTrusted('launcher:openInstanceFolder', async () => {
       if (!isAdminAccount(orchestrator!.auth.getCurrentAccount())) return;
@@ -865,7 +863,9 @@ if (!gotSingleLock) {
       if (!mainWindow || mainWindow.isDestroyed()) {
         return { ok: false, error: 'Окно лаунчера недоступно' };
       }
-      const targetUrl = resolveTrustedBluemapUrl();
+      const state = orchestrator!.getBootstrapState();
+      if (isMapLocked(state.progress, state.isGameRunning)) return { ok: false, error: MAP_LOCKED_MESSAGE };
+      const targetUrl = resolveTrustedBluemapUrl(state.activeManifest?.server.bluemapUrl);
       if (!targetUrl) {
         const error = 'URL 3D-карты не настроен';
         sendMapState({ loading: false, error });
@@ -920,26 +920,25 @@ if (!gotSingleLock) {
         });
 
         view.webContents.setWindowOpenHandler(({ url: popupUrl }) => {
-          const safeExternal = parseSafeExternalHttpUrl(popupUrl);
-          if (safeExternal) {
-            shell.openExternal(safeExternal);
-          }
+          if (mapView === view) void openExternal(popupUrl).catch(() => {});
           return { action: 'deny' };
         });
 
         view.webContents.on('did-start-loading', () => {
+          if (mapView !== view) return;
           mapViewLoaded = false;
           sendMapState({ loading: true, url: mapViewUrl ?? targetUrl, error: null });
         });
 
         view.webContents.on('did-finish-load', () => {
+          if (mapView !== view) return;
           mapViewLoaded = true;
           view.setVisible(mapViewDesiredVisible);
           sendMapState({ loading: false, url: mapViewUrl ?? targetUrl, error: null });
         });
 
         view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
-          if (!isMainFrame || errorCode === -3) return;
+          if (mapView !== view || !isMainFrame || errorCode === -3) return;
           mapViewLoaded = false;
           view.setVisible(false);
           const errUrl = validatedUrl || mapViewUrl || targetUrl;
@@ -965,6 +964,7 @@ if (!gotSingleLock) {
         view.setVisible(false);
         sendMapState({ loading: true, url: targetUrl, error: null });
         view.webContents.loadURL(targetUrl).catch((err) => {
+          if (mapView !== view) return;
           mapViewLoaded = false;
           view.setVisible(false);
           const msg = err instanceof Error ? err.message : String(err);
@@ -996,7 +996,9 @@ if (!gotSingleLock) {
 
     handleTrusted('launcher:reloadMapView', () => {
       if (!mapView || mapView.webContents.isDestroyed()) return;
-      const targetUrl = resolveTrustedBluemapUrl();
+      const state = orchestrator!.getBootstrapState();
+      if (isMapLocked(state.progress, state.isGameRunning)) return destroyMapView();
+      const targetUrl = resolveTrustedBluemapUrl(state.activeManifest?.server.bluemapUrl);
       mapViewLoaded = false;
       mapView.setVisible(false);
       if (targetUrl) {

@@ -17,7 +17,6 @@ activeProfileId: aeronautics-s1
 profiles:
   - profileId: aeronautics-s1
     displayName: "Средиземье"
-    subtitle: "Дирижабли, заводы Create, 3D-карта и голосовой чат"
     backgroundUrl: "https://winxcy.github.io/sredizemye-launcher/branding/fortress.jpg"
     backgroundVideoUrl: "https://winxcy.github.io/sredizemye-launcher/branding/fortress-loop.webm"
     wordmarkUrl: "https://winxcy.github.io/sredizemye-launcher/branding/wordmark-moss.png"

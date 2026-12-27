@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { reviewMods } from '../src/shared/mod-compatibility';
+import { REPLAY_MOD } from '../src/shared/replay-mod';
 import { readFriends, statusForLauncher } from '../src/main/friends';
 import { friendPresence } from '../src/shared/friends';
 import { SessionTiming } from '../src/renderer/components/SessionTiming';
@@ -23,6 +24,11 @@ function onServer(...files: PackFileEntry[]) {
 }
 
 describe('pack review using final selection', () => {
+  it('keeps Replay Mod out of the shared feed, even under a different filename', () => {
+    expect(reviewMods([jar('ReplayMod-1.21')]).errors.join()).toContain('Replay Mod');
+    expect(reviewMods([{ ...REPLAY_MOD, path: 'mods/renamed.jar' }]).errors.join()).toContain('Replay Mod');
+  });
+
   const sable = jar('sable-neoforge-1.21.1-2.0.6');
   const fixer = jar('sablesublevelholdingchunkfix-1.5.3');
 

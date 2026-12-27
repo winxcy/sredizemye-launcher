@@ -1,4 +1,5 @@
 import { GRAPHICS } from '../shared/graphics';
+import { isMapLocked } from '../shared/map-access';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Bell, Cpu, Download, ExternalLink, Map as MapIcon, RefreshCw, WifiOff, X } from 'lucide-react';
 import { LauncherHeader, type QuickPanel, type Workspace } from './components/LauncherHeader';
@@ -36,6 +37,7 @@ import { HeroBackground, usesFortressScene } from './components/HeroBackground';
 import { lightingMode, resolveLighting } from './utils/lighting';
 import { WinterWordmark } from './components/WinterWordmark';
 import { FriendsDialog, type PeopleView } from './components/FriendsDialog';
+import { TelegramLinks } from './components/TelegramLinks';
 
 // Keep workspace panels outside the startup bundle.
 const LoginModal = React.lazy(() =>
@@ -128,7 +130,9 @@ export const App: React.FC = () => {
   const [people, setPeople] = useState<PeopleView | null>(null);
   const [panel, setPanel] = useState<QuickPanel | null>(null);
   const [workspace, setWorkspace] = useState<Workspace>('home');
-  const mapOpen = workspace === 'map';
+  const mapLocked = isMapLocked(progress, state?.isGameRunning);
+  const mapSelected = workspace === 'map';
+  const mapOpen = mapSelected && !mapLocked;
   const onHome = workspace === 'home';
   const closePanel = () => setPanel(null);
   const home = () => setWorkspace('home');
@@ -269,7 +273,7 @@ export const App: React.FC = () => {
       const started = st.isGameRunning && !wasGameRunningRef.current;
       if (st.lastCrash || (st.isGameWindowReady && !wasWindowReadyRef.current)) setRunOrigin(null);
       setWorkspace(page => {
-        if (started && (page === 'map' || page === 'voice')) return 'home';
+        if (started && page === 'voice') return 'home';
         if (page === 'voice' && !isVoiceBridgeAllowedAccount(st.account)) return 'home';
         if (page === 'admin' && !isAdminAccount(st.account)) return 'home';
         return page;
@@ -312,7 +316,7 @@ export const App: React.FC = () => {
     const api = window.sredizemye;
     if (!api) return;
     if (!mapOpen || !activeBluemapUrl) {
-      if (mapOpen && !activeBluemapUrl) setWorkspace('home');
+      if (mapSelected) setWorkspace('home');
       api.closeMapView().catch(() => {});
       return;
     }
@@ -359,7 +363,7 @@ export const App: React.FC = () => {
       window.removeEventListener('resize', syncBounds);
       api.closeMapView().catch(() => {});
     };
-  }, [mapOpen, activeBluemapUrl]);
+  }, [mapSelected, mapOpen, activeBluemapUrl]);
 
   const theme = lightingMode(state?.settings);
   const [hour, setHour] = useState(() => new Date().getHours());
@@ -695,6 +699,8 @@ export const App: React.FC = () => {
   }
 
   const manifest = state.activeManifest;
+  // Older signed manifests may still carry the retired default tagline.
+  const subtitle = manifest?.subtitle?.trim();
   const { modCount, modsBytes } = manifestStats;
   const diff = state.updateDiff;
   const isMac = state.platform === 'darwin';
@@ -777,7 +783,7 @@ export const App: React.FC = () => {
           </div>
         )}
         <LauncherHeader isMac={isMac} maximized={isMaximized} workspace={workspace} account={state.account}
-          hasMap={Boolean(activeBluemapUrl)} navigate={setWorkspace} toggleMaximize={handleToggleMaximize}
+          hasMap={Boolean(activeBluemapUrl)} mapLocked={mapLocked} navigate={setWorkspace} toggleMaximize={handleToggleMaximize}
           showSettings={() => setSettingsPage('Графика')} showHelp={() => setPanel('help')}
           showAccount={() => state.account ? setPanel('profile') : openLoginDialog()}/>
         <main className="launch-workspace" data-page={workspace}>
@@ -925,9 +931,8 @@ export const App: React.FC = () => {
                         />
                       </h1>
                     )}
-                    <p className="text-sm text-[#eef1ef]/90 font-medium drop-shadow-[0_2px_8px_rgba(0,0,0,0.92)]">
-                      {manifest?.subtitle || 'Дирижабли, заводы Create, 3D-карта и голосовой чат'}
-                    </p>
+                    {subtitle && subtitle !== 'Дирижабли, заводы Create, 3D-карта и голосовой чат' && <p>{subtitle}</p>}
+                    <TelegramLinks onError={showToast}/>
                   </div>
                   <ServerLine ping={ping} checking={checkingServer} onRefresh={refreshServer} showServer={() => setPeople('server')}
                     showFriends={canShowFriends ? () => setPeople('friends') : undefined}/>

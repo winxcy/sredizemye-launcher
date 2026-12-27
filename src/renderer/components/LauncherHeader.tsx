@@ -1,6 +1,7 @@
 import { ChevronDown, CircleHelp, Headphones, LogIn, Maximize2, Minimize2, Minus, Settings, Shield, X } from 'lucide-react';
 import type { AccountProfile } from '../../shared/types';
 import { isAdminAccount, isVoiceBridgeAllowedAccount } from '../../shared/constants';
+import { MAP_LOCKED_MESSAGE } from '../../shared/map-access';
 import logo from '../assets/logo.png';
 import { PlayerHeadAvatar } from './PlayerHeadAvatar';
 
@@ -13,6 +14,7 @@ interface Props {
   workspace: Workspace;
   account: AccountProfile | null;
   hasMap: boolean;
+  mapLocked: boolean;
   navigate: (page: Workspace) => void;
   showSettings: () => void;
   showAccount: () => void;
@@ -45,7 +47,7 @@ function WorldGlyph({ name }: { name: 'map' | 'packs' | 'photos' }) {
 }
 
 export function LauncherHeader({
-  isMac, maximized, workspace, account, hasMap, navigate, showSettings, showAccount, showHelp, toggleMaximize,
+  isMac, maximized, workspace, account, hasMap, mapLocked, navigate, showSettings, showAccount, showHelp, toggleMaximize,
 }: Props) {
   const admin = isAdminAccount(account);
   const canUseVoice = isVoiceBridgeAllowedAccount(account);
@@ -57,7 +59,8 @@ export function LauncherHeader({
           <img src={logo} alt="" draggable={false} width="32" height="32" />
           Главная
         </button>
-        {hasMap && <button type="button" aria-current={workspace === 'map' ? 'page' : undefined} onClick={() => navigate('map')}>
+        {hasMap && <button type="button" disabled={mapLocked} title={mapLocked ? MAP_LOCKED_MESSAGE : undefined}
+          aria-current={workspace === 'map' ? 'page' : undefined} onClick={() => navigate('map')}>
           <WorldGlyph name="map"/>Карта мира
         </button>}
         <button type="button" aria-current={workspace === 'content' ? 'page' : undefined} onClick={() => navigate('content')}>

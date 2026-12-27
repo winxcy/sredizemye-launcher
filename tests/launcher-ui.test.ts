@@ -128,7 +128,7 @@ describe('Player-facing launch states', () => {
 describe('Launcher navigation', () => {
   const noop = () => {};
   const header = {
-    isMac: true, maximized: false, workspace: 'home' as const, account: null, hasMap: false,
+    isMac: true, maximized: false, workspace: 'home' as const, account: null, hasMap: false, mapLocked: false,
     navigate: noop, showSettings: noop, showAccount: noop, showHelp: noop, toggleMaximize: noop,
   };
 

@@ -11,7 +11,8 @@ import { LauncherOrchestrator } from '../src/main/orchestrator';
 import { findMissingFiles } from '../src/main/runtime/xmcl-engine';
 import { type FetchedPackBundle, LauncherUpdateRequiredError, ManifestSecurityError } from '../src/main/sync/manifest';
 import * as network from '../src/main/network/server-ping';
-import { DEFAULT_SERVER } from '../src/shared/constants';
+import { DEFAULT_SERVER, isAdminAccount, isVoiceBridgeAllowedAccount } from '../src/shared/constants';
+import { packForSession } from '../src/main/sync/replay-mod';
 import { isFreshPing, isServerFull } from '../src/shared/friends';
 import type { LaunchProgress } from '../src/shared/types';
 
@@ -87,8 +88,68 @@ function prepare(app: LauncherOrchestrator) {
   });
   const proc = new ChildProcess();
   const launch = vi.spyOn(app.gameEngine, 'launchGame').mockResolvedValue(proc);
-  return { launch, proc };
+  return { launch, proc, bundle };
 }
+
+describe('Replay Mod for the two Ely.by players', () => {
+  const winxcy = { username: 'winxcy', uuid: 'd859c12d-e361-4242-92c8-c870c010eb02', type: 'ely', skinModel: 'classic' } as const;
+  const t0nuki = { ...winxcy, username: 't0nuki', uuid: '24A4FAF341B247B89AEDF61E7D12EE79' };
+  const player = { ...winxcy, uuid: '12345678-1234-4321-8123-123456789abc' };
+  const valid = { status: 'valid', account: t0nuki, accessToken: 'test' } as const;
+
+  it('requires a live session, the correct UUID and a compatible pack without granting extra privileges', () => {
+    const { bundle } = prepare(launcher());
+    const manifest = { ...bundle.manifest, packId: 'sredizemye-pack' };
+    const [mod] = packForSession(manifest, valid).files;
+    expect(mod.path).toMatch(/^mods\/replaymod-.*\.jar$/);
+    expect(mod.policy).toBe('managed');
+    expect(mod.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(packForSession(manifest, { ...valid, account: winxcy }).files).toEqual([mod]);
+    expect(isAdminAccount(t0nuki)).toBe(false);
+    expect(isVoiceBridgeAllowedAccount(t0nuki)).toBe(false);
+    expect(manifest.files).toEqual([]);
+    expect(packForSession(manifest, { ...valid, account: player }).files).toEqual([]);
+    expect(packForSession(manifest, { ...valid, status: 'offline-cached' }).files).toEqual([]);
+    expect(packForSession(manifest, { status: 'offline-account', account: { ...winxcy, type: 'offline' } }).files).toEqual([]);
+    expect(packForSession({ ...manifest, minecraft: '1.21.4' }, valid).files).toEqual([]);
+    expect(packForSession({ ...manifest, loader: { type: 'fabric', version: '0.16' } }, valid).files).toEqual([]);
+    const duplicate = { ...manifest, files: [mod, { ...mod, path: 'mods/copy.jar' }] };
+    expect(packForSession(duplicate, valid).files).toEqual([mod]);
+    expect(packForSession(duplicate, { ...valid, account: player }).files).toEqual([]);
+  });
+
+  it('removes the managed jar on account switch before launch, preserving recordings and the public update list', async () => {
+    const app = launcher();
+    const { launch, bundle } = prepare(app);
+    bundle.manifest.packId = 'sredizemye-pack';
+    const game = app.getInstanceGameDir(bundle.manifest.instanceId);
+    vi.mocked(app.syncer.sync).mockRestore();
+    const download = vi.spyOn(app.net, 'downloadFile').mockImplementation(async opts => {
+      fs.writeFileSync(opts.destPath, 'test jar');
+      return { sourceLabel: 'test', sha256: opts.expectedSha256!, size: opts.expectedSize! };
+    });
+    app.tokenStore.saveNewAccount(t0nuki, 'test');
+    vi.spyOn(app.auth, 'ensureSessionForLaunch').mockResolvedValueOnce(valid);
+    expect(await app.repairPack()).toEqual({ ok: true });
+    const [jar] = fs.readdirSync(path.join(game, 'mods'));
+    expect(jar).toMatch(/^replaymod-/);
+    expect(download).toHaveBeenCalledOnce();
+    expect(bundle.manifest.files).toEqual([]);
+    vi.spyOn(app.updater, 'checkForUpdate').mockResolvedValue({ available: false, currentVersion:'1', latestVersion:'1' });
+    expect((await app.checkForUpdates()).updateDiff?.available).toBe(false);
+    const recordings = path.join(game, 'replay_recordings');
+    fs.mkdirSync(recordings);
+    fs.writeFileSync(path.join(recordings, 'demo.mcpr'), 'saved');
+    expect(app.loginOffline('t0nuki').ok).toBe(true);
+    app.updateSettings({ verifyBeforeLaunch: false });
+    expect(await app.play()).toEqual({ ok: true });
+    expect(launch.mock.calls[0][0].manifest.files).toEqual([]);
+    expect(fs.readdirSync(path.join(game, 'mods'))).toEqual([]);
+    expect(download).toHaveBeenCalledOnce();
+    expect(fs.readFileSync(path.join(recordings, 'demo.mcpr'), 'utf8')).toBe('saved');
+    launch.mock.calls[0][0].onExit?.({ code: 0, signal: null });
+  });
+});
 
 describe('The launcher owns one game session', () => {
   it.each([

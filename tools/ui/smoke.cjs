@@ -440,6 +440,18 @@ async function run() {
     await until('!demo.state.settings.quickPlayOnLaunch');
     await js("window.dispatchEvent(new Event('focus'))");
     await shot('home');
+    assert.equal(await js("document.querySelector('.hero-heading').innerText.includes('Дирижабли')"), false);
+    const telegram = ['https://t.me/winxcy', 'https://t.me/t0nuki', 'https://t.me/belopoli'];
+    assert.deepEqual(await js("[...document.querySelectorAll('.telegram-links a')].map(a => a.href)"), telegram);
+    for (const url of telegram) await click('.telegram-links a[href="' + url + '"]');
+    assert.deepEqual(await js('demo.externalLinks'), telegram);
+    const mapButton = '.main-links button:nth-child(2)';
+    await click(mapButton);
+    await until("!!document.querySelector('[data-page=map]')");
+    await emitted("{progress:{...demo.activity,stage:'launching'}}");
+    await until("!!document.querySelector('[data-page=home]') && " + q(mapButton) + '.disabled');
+    await emitted('{progress:demo.idle}');
+    await until('!' + q(mapButton) + '.disabled');
     await click('.server-status');
     assert.equal(
       await js("!!document.querySelector('.play-options,.server-status .heads,.people-panel li')"),
@@ -496,6 +508,9 @@ async function run() {
     await until("!document.querySelector('.run-hud')");
     await shot('opening');
     await emitted("{isGameWindowReady:true,progress:{...demo.activity,stage:'running',percent:100}}");
+    await until(q(mapButton) + '.disabled');
+    await js(q(mapButton) + '.click()');
+    assert(await js("!!document.querySelector('[data-page=home]')"));
     await click('.activity-actions .mc-btn-matte');
     await shot('confirm');
     await key('Escape');
@@ -503,9 +518,12 @@ async function run() {
     await click('.activity-actions .mc-btn-matte');
     await click('.activity-actions .mc-btn-danger');
     await until("!!document.querySelector('.launch-button')");
+    await click(mapButton);
+    await until("!!document.querySelector('[data-page=map]')");
     win.setSize(960, 620);
     await load('guest');
     await shot('guest');
+    assert.equal(await js("document.querySelectorAll('.telegram-links a').length"), 3);
     await click('.server-status');
     await click('.people-footer button');
     await js('demo.twoFactor=true');

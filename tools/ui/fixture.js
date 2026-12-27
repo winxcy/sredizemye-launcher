@@ -33,7 +33,7 @@
   };
   const idle = { stage: 'idle', percent: 0, message: 'Готов к запуску' };
   const state = {
-    appVersion: '1.8.1',
+    appVersion: '1.8.2',
     totalRamMb: 16384,
     platform: 'darwin',
     arch: 'arm64',
@@ -42,6 +42,7 @@
     activeManifest: {
       profileId: 'demo',
       instanceId: 'example',
+      subtitle: 'Дирижабли, заводы Create, 3D-карта и голосовой чат',
       authMode: 'ely-online',
       version: '1.0.31',
       minecraft: '1.21.1',
@@ -93,6 +94,7 @@
     }),
   );
   const test = (window.demo = {
+    externalLinks: [],
     state,
     emit,
     account,
@@ -239,6 +241,7 @@
     );
   };
   window.sredizemye = {
+    openExternal: async (url) => { test.externalLinks.push(url); },
     runnerBoard: async () => ({
       day: new Date().toISOString().slice(0, 10),
       hasFriends: true,

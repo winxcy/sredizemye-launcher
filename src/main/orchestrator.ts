@@ -42,6 +42,7 @@ import { ElyAuthService } from './auth/ely-yggdrasil';
 import { DownloadRate } from '../shared/download-rate';
 import { computePackDiff, type FetchedPackBundle, LauncherUpdateRequiredError, ManifestSecurityError, ManifestService } from './sync/manifest';
 import { PackSyncer } from './sync/pack-syncer';
+import { packForSession, sharedPack } from './sync/replay-mod';
 import { ensureServerEntryName } from './sync/servers-dat';
 import { JavaRuntimeManager } from './runtime/java-manager';
 import { validateCustomJvmArgs, XmclGameEngine } from './runtime/xmcl-engine';
@@ -406,11 +407,11 @@ export class LauncherOrchestrator {
     if (!ref) return;
     const cachedManifest = this.manifestService.getCachedManifest(ref.manifestSha256);
     if (cachedManifest) {
-      this.activeManifest = cachedManifest;
+      this.activeManifest = sharedPack(cachedManifest);
       this.activeManifestSha256 = ref.manifestSha256;
       this.activeEngineLock = this.manifestService.getCachedEngineLock(cachedManifest.engineLockSha256);
       const installed = this.syncer.getInstalledManifest(cachedManifest.instanceId);
-      this.updateDiff = computePackDiff(installed, cachedManifest, true);
+      this.updateDiff = computePackDiff(installed && sharedPack(installed), this.activeManifest, true);
     }
   }
 
@@ -1025,13 +1026,13 @@ export class LauncherOrchestrator {
       this.lastSession = undefined;
     }
     this.channel = channel;
-    this.activeManifest = manifest;
+    this.activeManifest = sharedPack(manifest);
     this.activeManifestSha256 = profileRef.manifestSha256;
     this.activeEngineLock = engineLock;
     const installed = this.syncer.getInstalledManifest(manifest.instanceId);
     this.packProblem = undefined;
     this.offlineModeBanner = fromCache ? this.offlineMessage(installed) : null;
-    this.updateDiff = computePackDiff(installed, manifest, fromCache);
+    this.updateDiff = computePackDiff(installed && sharedPack(installed), this.activeManifest, fromCache);
     return installed;
   }
 
@@ -1254,7 +1255,9 @@ export class LauncherOrchestrator {
       checkAborted();
 
       const installedBefore = this.adoptPack(bundle);
-      const manifest = bundle.manifest;
+      // Sync the session-specific file list even for repair and warm launches.
+      // PackSyncer removes a previously managed Replay Mod before a different user plays.
+      const manifest = packForSession(bundle.manifest, session);
       const gameDir = this.getInstanceGameDir(manifest.instanceId);
 
       // 3. Recover interrupted journal if any

@@ -1,5 +1,6 @@
 import type { AdminServerModEntry, PackFileEntry } from './types';
 import { isKnownServerOnlyModFilename } from './admin-mod-plan';
+import { isReplayMod } from './replay-mod';
 
 export interface ModMetadata {
   projectId: string;
@@ -61,6 +62,9 @@ export function reviewMods(
   const remote = server?.map(f => index(f.filename, f.sha256, f.sha1));
   if (remote && !remote.length && client.length) errors.push('Сервер вернул пустой список модов. Повторите сверку.');
   for (const c of client) {
+    if (isReplayMod({ path: 'mods/' + c.name, sha256: c.hash })) {
+      errors.push('Replay Mod устанавливается лаунчером для отдельных аккаунтов. Уберите его из общей сборки.');
+    }
     if (isKnownServerOnlyModFilename(c.name) || c.meta?.clientSide === 'unsupported') {
       errors.push(`Серверный мод попал в клиентскую сборку — ${c.name}`);
     }
